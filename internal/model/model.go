@@ -27,6 +27,10 @@ type Settings struct {
 	// DelayTestIntervalSec is how often proxy groups re-test latency
 	// (FR-9.1).
 	DelayTestIntervalSec int `json:"delay_test_interval_sec"`
+	// DelayTestURL is the target URL of the per-server delay test
+	// (GET /api/v1/servers/{id}/delay → mihomo /proxies/{name}/delay).
+	// Empty = DefaultDelayTestURL.
+	DelayTestURL string `json:"delay_test_url,omitempty"`
 	// DefaultPolicy is the MATCH policy for traffic matched by no rule
 	// (FR-4.6, decision Q3: user-configurable, default DIRECT).
 	DefaultPolicy Target `json:"default_policy"`
@@ -56,6 +60,11 @@ type Settings struct {
 	DisabledTemplates []string `json:"disabled_templates,omitempty"`
 }
 
+// DefaultDelayTestURL is the fallback target of the per-server delay
+// test when Settings.DelayTestURL is empty (same 204 endpoint mihomo
+// uses for url-test groups).
+const DefaultDelayTestURL = "http://www.gstatic.com/generate_204"
+
 // SourceKind distinguishes subscriptions from the manual entry source.
 type SourceKind string
 
@@ -76,6 +85,8 @@ type Source struct {
 	Disabled          bool        `json:"disabled,omitempty"`
 	UpdateIntervalSec int         `json:"update_interval_sec,omitempty"`
 	LastUpdate        string      `json:"last_update,omitempty"`
+	FailCount         int         `json:"fail_count,omitempty"`
+	NextRetryAt       string      `json:"next_retry_at,omitempty"`
 	LastError         *string     `json:"last_error,omitempty"`
 	UserInfo          *UserInfo   `json:"userinfo,omitempty"`
 	HWIDStatus        *HWIDStatus `json:"hwid_status,omitempty"`
@@ -120,6 +131,8 @@ type Server struct {
 	// (initial TZ 5.7.5: delete after 3). Reset when it reappears.
 	// Schema v2 (Phase 2); migrated from the Phase 1 raw-map encoding.
 	StaleMisses int `json:"stale_misses,omitempty"`
+	// Pinned protects the server from subscription cleanup and renaming.
+	Pinned bool `json:"pinned,omitempty"`
 }
 
 // GroupType is the mihomo proxy-group strategy (FR-3.3).

@@ -23,6 +23,8 @@ export interface Source {
   disabled?: boolean
   update_interval_sec?: number
   last_update?: string
+  fail_count?: number
+  next_retry_at?: string
   last_error?: string | null
   userinfo?: UserInfo | null
   hwid_status?: HWIDStatus | null
@@ -37,6 +39,7 @@ export interface ServerNode {
   delay_ms?: number
   stale?: boolean
   disabled?: boolean
+  pinned?: boolean
   // raw is the mihomo proxy map (PUT /servers/{id} patches entries).
   raw?: { server?: string; [key: string]: unknown }
 }
@@ -82,6 +85,7 @@ export interface Settings {
   geodata_additions?: Record<string, string[]>
   default_policy: Target
   delay_test_interval_sec: number
+  delay_test_url?: string
   disabled_templates?: string[]
   // A3: masked sources list for the settings page (the full
   // URL is a secret and is not sent to this screen).
@@ -194,6 +198,21 @@ export interface Diagnostics {
 // Phase 5: logs (FR-9.2).
 export interface Logs {
   lines: string[]
+}
+
+// Per-server delay test (OPE-4115): GET /api/v1/servers/{id}/delay.
+export interface DelayTestResult {
+  id: string
+  name: string
+  delay_ms: number
+  url: string
+}
+
+// formatDelay renders a measured latency for the servers table
+// (unit-tested; the view never formats inline).
+export function formatDelay(ms: number | null | undefined): string {
+  if (ms == null || ms <= 0) return ''
+  return `${ms} ms`
 }
 
 // APIError is the JSON error body returned by writeError ({error: "..."}).

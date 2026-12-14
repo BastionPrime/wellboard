@@ -4,19 +4,20 @@ import { t } from '../i18n'
 import { usePoolStore } from '../stores/pool'
 import { useSourcesStore } from '../stores/sources'
 
-// Servers (FR-3): read-only pool view with delay and stale flags, plus
-// manual server entry (FR-1.3): paste one or more share links
-// (vless://, trojan://, ss://, vmess://, hysteria2://, tuic://) — the
-// server parses them with the mihomo converter (POST /api/v1/servers).
-// Honest about the API: no per-server latency-test endpoint exists in
-// phase 3 (the scheduler runs periodic group tests); we show the last
-// measured delay_ms and say so.
+// Servers (FR-3): pool view with delay and stale flags, manual server
+// entry (FR-1.3), and an on-demand per-server delay test (OPE-4115):
+// the button calls GET /api/v1/servers/{id}/delay (mihomo
+// /proxies/{name}/delay server-side) and shows ms or the error inline —
+// no detour into the monitoring tab.
 const pool = usePoolStore()
 const sources = useSourcesStore()
 const search = ref('')
 const addError = ref('')
 const addOk = ref('')
 const adding = ref(false)
+// Per-server delay-test state: id → 'loading' | error message.
+const delayBusy = reactive(new Set<string>())
+const delayError = reactive(new Map<string, string>())
 
 const editError = ref('')
 const editOk = ref('')
@@ -98,14 +99,25 @@ async function addManual() {
     adding.value = false
   }
 }
+
+async function testDelay(id: string) {
+  if (delayBusy.has(id)) return
+  delayBusy.add(id)
+  delayError.delete(id)
+  try {
+    await pool.testServerDelay(id)
+  } catch (e) {
+    delayError.set(id, e instanceof Error ? e.message : String(e))
+  } finally {
+    delayBusy.delete(id)
+  }
+}
 </script>
 
 <template>
   <section>
     <h1>{{ t('servers.title') }}</h1>
     <p class="muted">{{ t('servers.subtitle') }}</p>
-
-    <p class="note">{{ t('servers.delayTestNote') }}</p>
 
     <form class="manual-form" @submit.prevent="addManual">
       <label>
@@ -158,13 +170,28 @@ async function addManual() {
         <tr v-for="s in filtered()" :key="s.id" :class="{ stale: s.stale, off: s.disabled }">
           <td>
             <div>{{ s.name }}</div>
-            <div class="sub">{{ s.type }} · {{ t('servers.bySource', { name: sourceName(s.source_id) }) }}</div>
+            <div class="sub">
+              {{ s.type }} · {{ t('servers.bySource', { name: sourceName(s.source_id) }) }}
+              <span v-if="s.pinned" class="pin-label">📌 {{ t('servers.pinned') }}</span>
+            </div>
             <div v-if="s.stale" class="sub err">⚠ {{ t('servers.stale') }} — {{ t('servers.staleHint') }}</div>
             <div v-if="s.disabled" class="sub muted">⏸ {{ t('servers.disabled') }} — {{ t('servers.disabledHint') }}</div>
           </td>
           <td>
-            <template v-if="s.delay_ms">{{ s.delay_ms }} ms</template>
-            <template v-else>{{ t('servers.delayNotTested') }}</template>
+            <div class="delay-cell">
+              <span v-if="delayBusy.has(s.id)" class="spinner" :title="t('servers.delayTesting')"></span>
+              <template v-else-if="s.delay_ms">{{ s.delay_ms }} ms</template>
+              <template v-else>{{ t('servers.delayNotTested') }}</template>
+              <button
+                class="delay-test"
+                :disabled="delayBusy.has(s.id)"
+                :title="t('servers.delayTestHint')"
+                @click="testDelay(s.id)"
+              >
+                {{ delayBusy.has(s.id) ? t('servers.delayTesting') : t('servers.delayTest') }}
+              </button>
+            </div>
+            <div v-if="delayError.get(s.id)" class="sub err">{{ delayError.get(s.id) }}</div>
           </td>
           <td class="actions">
             <label class="switch">
@@ -176,6 +203,14 @@ async function addManual() {
               />
               <span>{{ !s.disabled ? t('common.on') : t('common.off') }}</span>
             </label>
+            <button
+              class="pin"
+              :class="{ pinned: s.pinned }"
+              :title="t('servers.pinnedHint')"
+              @click="pool.setServerPinned(s.id, !s.pinned).catch(() => {})"
+            >
+              {{ s.pinned ? t('servers.unpin') : t('servers.pin') }}
+            </button>
             <button class="edit" @click="startEdit(s)">{{ t('common.edit') }}</button>
             <button class="danger" @click="pool.deleteServer(s.id).catch(() => {})">{{ t('common.delete') }}</button>
           </td>
@@ -200,6 +235,39 @@ h1 {
   color: #888;
   font-size: 0.8rem;
   margin: 0 0 10px;
+}
+.delay-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.delay-test {
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid #1d4ed8;
+  background: #fff;
+  color: #1d4ed8;
+  cursor: pointer;
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+.delay-test:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid #1d4ed8;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .manual-form {
   display: grid;
@@ -333,6 +401,23 @@ tr.stale td {
   font-size: 0.9rem;
   cursor: pointer;
 }
+.pin {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #b45309;
+  background: #fff;
+  color: #b45309;
+  cursor: pointer;
+  font-size: 0.8rem;
+}
+.pin.pinned {
+  background: #b45309;
+  color: #fff;
+}
+.pin-label {
+  color: #b45309;
+}
+
 .danger {
   background: #fff;
   color: #b91c1c;
