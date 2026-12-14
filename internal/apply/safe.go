@@ -1,0 +1,339 @@
+package apply
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/store"
+)
+
+var (
+	ErrBusy        = errors.New("transaction in progress or recovery required")
+	ErrRevision    = errors.New("profile revision conflict")
+	ErrTransaction = errors.New("unknown or expired transaction")
+)
+
+// Runtime must honor context deadlines. Validate captures baseline health and
+// checks schema, Core, rules, priorities and resources without changing them.
+// Install is idempotent and must also work offline after a cold start.
+type Runtime interface {
+	Validate(context.Context, Plan) error
+	Install(context.Context, Plan) error
+	Health(context.Context, Plan) error
+	SafeMode(context.Context) error
+}
+
+type Plan struct {
+	Profile json.RawMessage   `json:"profile"`
+	Sources map[string]string `json:"sources"`
+}
+type Change struct {
+	Plan
+	Blobs             map[string][]byte
+	Reason, Initiator string
+}
+type Status struct {
+	ID           string     `json:"id"`
+	ProfileID    string     `json:"profile_id"`
+	BaseRevision uint64     `json:"base_revision"`
+	Revision     uint64     `json:"revision"`
+	State        string     `json:"state"`
+	StartedAt    time.Time  `json:"started_at"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	Deadline     *time.Time `json:"deadline,omitempty"`
+}
+
+// SafeManager is a singleton per vault. Call Recover before serving requests.
+type SafeManager struct {
+	mu      sync.Mutex
+	status  atomic.Pointer[Status]
+	vault   store.Vault
+	runtime Runtime
+	pending store.Snapshot
+	timer   *time.Timer
+	window  time.Duration
+}
+
+func NewSafe(v store.Vault, r Runtime) *SafeManager {
+	m := &SafeManager{vault: v, runtime: r, window: time.Minute}
+	m.status.Store(&Status{State: "DRAFT"})
+	return m
+}
+
+func (m *SafeManager) Status() Status {
+	s := *m.status.Load()
+	if s.Deadline != nil {
+		t := *s.Deadline
+		s.Deadline = &t
+	}
+	if s.CompletedAt != nil {
+		t := *s.CompletedAt
+		s.CompletedAt = &t
+	}
+	return s
+}
+
+func (m *SafeManager) state(name string) {
+	s := m.Status()
+	s.State = name
+	s.Deadline = nil
+	switch name {
+	case "WAITING_CONFIRMATION":
+		d := time.Now().Add(m.window)
+		s.Deadline = &d
+	case "COMMITTED", "ROLLED_BACK", "RECOVERY_REQUIRED":
+		t := time.Now()
+		s.CompletedAt = &t
+	}
+	m.status.Store(&s)
+}
+
+func prepare(c Change, rev uint64) (store.Snapshot, Plan, error) {
+	var fields map[string]json.RawMessage
+	var id string
+	var schema int
+	if len(c.Profile) > 524288 || json.Unmarshal(c.Profile, &fields) != nil || json.Unmarshal(fields["id"], &id) != nil || id == "" || json.Unmarshal(fields["schema_version"], &schema) != nil || schema != 1 || rev == 0 {
+		return store.Snapshot{}, Plan{}, errors.New("invalid profile header")
+	}
+	fields["revision"], _ = json.Marshal(rev)
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return store.Snapshot{}, Plan{}, err
+	}
+	s := store.Snapshot{ID: id, Revision: rev, Schema: schema, At: time.Now().UTC(), Reason: c.Reason, Initiator: c.Initiator, Digest: store.Digest(b), Sources: maps.Clone(c.Sources)}
+	return s, Plan{b, maps.Clone(s.Sources)}, nil
+}
+
+// Bootstrap records an already running, verified baseline, never a draft.
+func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.vault.Read(); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("vault not empty or unreadable")
+	}
+	s, p, err := prepare(c, rev)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err = m.vault.Stage(s, p.Profile, c.Blobs, nil); err != nil {
+		return err
+	}
+	if err = m.runtime.Validate(ctx, p); err != nil {
+		return err
+	}
+	if err = m.runtime.Health(ctx, p); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return m.vault.Write(store.Journal{History: []store.Snapshot{s}, Result: "COMMITTED"})
+}
+
+func (m *SafeManager) Restore(base uint64, steps int, actor string) (Status, error) {
+	j, err := m.vault.Read()
+	if err != nil {
+		return m.Status(), err
+	}
+	if steps < 1 || steps >= len(j.History) {
+		return m.Status(), errors.New("unknown snapshot")
+	}
+	s := j.History[steps]
+	b, err := m.vault.Profile(s)
+	if err != nil {
+		return m.Status(), err
+	}
+	return m.Begin(base, Change{Plan: Plan{b, s.Sources}, Reason: "restore", Initiator: actor}, false)
+}
+
+// automatic is for trusted scheduler updates only. No request context owns the timer.
+func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, error) {
+	if !m.mu.TryLock() {
+		return m.Status(), ErrBusy
+	}
+	defer m.mu.Unlock()
+	if m.timer != nil || m.Status().State == "RECOVERY_REQUIRED" {
+		return m.Status(), ErrBusy
+	}
+	j, err := m.vault.Read()
+	if err != nil {
+		return m.Status(), err
+	}
+	if j.Pending {
+		return m.Status(), ErrBusy
+	}
+	if j.History[0].Revision != base {
+		return m.Status(), ErrRevision
+	}
+	var nonce [16]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return m.Status(), err
+	}
+	id := hex.EncodeToString(nonce[:])
+	m.status.Store(&Status{ID: id, BaseRevision: base, Revision: base + 1, StartedAt: time.Now(), State: "VALIDATING"})
+	check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, p, err := prepare(c, base+1)
+	if err == nil {
+		err = m.vault.Stage(s, p.Profile, c.Blobs, j.History)
+	}
+	if err == nil {
+		err = m.runtime.Validate(check, p)
+	}
+	if err == nil {
+		err = check.Err()
+	}
+	if err != nil {
+		m.state("DRAFT")
+		return m.Status(), errors.Join(err, m.vault.Collect(j.History))
+	}
+	st := m.Status()
+	st.ProfileID = s.ID
+	m.status.Store(&st)
+	m.state("PREPARED")
+	j.Pending = true
+	j.Transaction = id
+	j.Result = "PREPARED"
+	if err = m.vault.Write(j); err != nil {
+		m.state("DRAFT")
+		return m.Status(), errors.Join(err, m.vault.Collect(j.History))
+	}
+	m.pending = s
+	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	m.state("APPLYING")
+	err = m.runtime.Install(ctx, p)
+	if err == nil && ctx.Err() == nil {
+		m.state("HEALTH_CHECK")
+		err = m.runtime.Health(ctx, p)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		err = errors.Join(err, m.rollback(j))
+		return m.Status(), err
+	}
+	if automatic {
+		err = m.commit(j)
+	} else {
+		m.state("WAITING_CONFIRMATION")
+		m.timer = time.AfterFunc(time.Until(*m.Status().Deadline), func() { _ = m.Decide(id, false) })
+	}
+	return m.Status(), err
+}
+
+func (m *SafeManager) Decide(id string, confirm bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.Status()
+	if m.timer == nil || s.ID != id {
+		return ErrTransaction
+	}
+	m.timer.Stop()
+	m.timer = nil
+	j, err := m.vault.Read()
+	if err != nil || !j.Pending || j.Transaction != id {
+		return m.emergency(errors.Join(ErrTransaction, err))
+	}
+	if !confirm {
+		return m.rollback(j)
+	}
+	if !time.Now().Before(*s.Deadline) {
+		return errors.Join(ErrTransaction, m.rollback(j))
+	}
+	return m.commit(j)
+}
+
+func (m *SafeManager) commit(j store.Journal) error {
+	next := j
+	next.History = append([]store.Snapshot{m.pending}, j.History...)
+	if len(next.History) > 6 {
+		next.History = next.History[:6]
+	}
+	if err := m.vault.Check(next.History); err != nil {
+		return errors.Join(err, m.rollback(j))
+	}
+	next.Pending = false
+	next.Result = "COMMITTED"
+	if err := m.vault.Write(next); err != nil {
+		// A failed directory sync can follow a successful rename. Reassert the
+		// rollback marker before changing runtime or collecting any objects.
+		if e := m.vault.Write(j); e != nil {
+			return m.emergency(errors.Join(err, e))
+		}
+		return errors.Join(err, m.rollback(j))
+	}
+	m.state(next.Result)
+	return m.vault.Collect(next.History)
+}
+
+func (m *SafeManager) emergency(cause error) error {
+	m.state("RECOVERY_REQUIRED")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return errors.Join(cause, m.runtime.SafeMode(ctx))
+}
+
+func (m *SafeManager) rollback(j store.Journal) error {
+	m.state("ROLLING_BACK")
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	s := j.History[0]
+	err := m.vault.Check(j.History[:1])
+	if err != nil {
+		return m.emergency(err)
+	}
+	b, err := m.vault.Profile(s)
+	if err != nil {
+		return m.emergency(err)
+	}
+	p := Plan{b, maps.Clone(s.Sources)}
+	if err = m.runtime.Install(ctx, p); err == nil {
+		err = m.runtime.Health(ctx, p)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return m.emergency(err)
+	}
+	j.Pending = false
+	j.Result = "ROLLED_BACK"
+	if err = m.vault.Write(j); err != nil {
+		return m.emergency(err)
+	}
+	m.state(j.Result)
+	return m.vault.Collect(j.History)
+}
+
+func (m *SafeManager) Recover() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.timer != nil {
+		return ErrBusy
+	}
+	j, err := m.vault.Read()
+	if err != nil {
+		return m.emergency(err)
+	}
+	s := j.History[0]
+	m.status.Store(&Status{ID: j.Transaction, ProfileID: s.ID, Revision: s.Revision, State: j.Result})
+	if j.Pending {
+		return m.rollback(j)
+	}
+	if err = m.vault.Check(j.History[:1]); err != nil {
+		return m.emergency(err)
+	}
+	return m.vault.Collect(j.History)
+}
