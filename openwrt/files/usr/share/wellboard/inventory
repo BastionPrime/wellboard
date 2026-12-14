@@ -1,0 +1,37 @@
+#!/bin/sh
+# Local administrative diagnostics only. Do not collect UCI secrets or process arguments.
+probe() {
+    command -v "$1" >/dev/null || return 0
+    printf '\n[%s]\n' "$*"
+    "$@" || printf 'unavailable: %s\n' "$*"
+}
+probe ubus call system board
+probe uname -m
+probe free
+probe df -k / /tmp
+probe lsmod
+probe ss -lnut
+probe ss -neap
+probe ubus call service list | sed -n '/^\s*"[^"]*": {$/p' | cut -c1-80
+probe ubus call network.interface dump | sed -n '/"interface":\|"l3_device":\|"up":/p'
+probe mwan3 status
+probe wg show all fwmark
+probe tc qdisc show
+for path in /sys/class/net/*; do
+    probe tc filter show dev "${path##*/}" ingress
+    probe tc filter show dev "${path##*/}" egress
+done
+probe ip -d link show
+probe ip addr show
+for family in -4 -6; do
+    probe ip "$family" -N rule show
+    probe ip "$family" -N route show table all
+done
+probe sysctl -a 2>/dev/null | grep -E 'rp_filter|src_valid_mark|forwarding|mtu|accept_ra'
+probe nft list ruleset
+for cmd in iptables-save ip6tables-save iptables-legacy-save ip6tables-legacy-save; do probe "$cmd"; done
+probe uci -q get mwan3.globals.mmx_mask
+probe uci -q get 'firewall.@defaults[0].flow_offloading'
+probe uci -q get 'firewall.@defaults[0].flow_offloading_hw'
+probe opkg list-installed | grep -E 'nikki|mihomo|wellboard|nft|mwan3|ip-full|wireguard'
+exit 0

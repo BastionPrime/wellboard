@@ -1,0 +1,143 @@
+#!/bin/sh
+set -eu
+umask 077
+lib=$(dirname "$0")
+state=${WB_RUN:-/var/run/wellboard-net}
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -w 15 9
+fail() { echo "wellboard: $*" >&2; exit 1; }
+plan=$state/validated
+value() { jq -er "$1" "$plan"; }
+load() {
+    jq -es 'if length==1 then .[0] else error("expected one plan") end' "$1" >"$state/input"
+    jq -e -f "$lib/plan.jq" "$state/input" >"$plan"
+    mesh=0x64
+    if [ "$(value .mode)" = masked ]; then mesh=0x64/0xff; fi
+    first=$(value .wan1.table)
+    second=$(value .wan2.table)
+}
+
+wan() {
+    network=$(value ".$1.network")
+    info=$(ubus call "network.interface.$network" status 2>/dev/null) || info=null
+    device=$(echo "$info" | jq -er 'select(.up==true)|.l3_device|strings|select(test("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}\\z"))') || { echo null; return; }
+    ip -j addr show dev "$device" 2>/dev/null | jq -sc '.[0][0] | if .==null then null else
+        {name:.ifname,index:.ifindex,up:(.flags|index("UP")!=null),
+         addr:[.addr_info[]|select(.scope=="global" and (.tentative|not))|.local]} end'
+}
+render() {
+    tables=$(nft list tables)
+    if echo "$tables" | grep -qx 'table inet wellboard'; then
+        nft list table inet wellboard | grep -q '^\s*comment "wellboard:network:v1"' || fail 'foreign nft table'
+    fi
+    one=null two=null
+    if [ "$1" = false ]; then
+        one=$(wan wan1); two=$(wan wan2)
+        if [ "$one" != null ] && [ "$one" = "$two" ]; then fail 'WAN overlap'; fi
+    fi
+    jq -r --argjson guard "$1" --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
+    nft -c -f "$state/batch"
+}
+
+# Numeric ip-full output: prohibit=8, local=2. Never replace a foreign priority.
+rule() {
+    pref=$1 mark=$2 target=$3
+    actual=$(awk -v key="$pref:" '$1==key {$1=$1;print}' "$state/rules")
+    if [ "$target" = prohibit ]; then text=8; else text="lookup $target"; fi
+    if [ -n "$actual" ]; then
+        [ "$actual" = "$pref: from all fwmark $mark $text proto 196" ] || fail "conflict $actual"
+        [ "$action" = del ] || return 0
+    elif [ "$action" != add ]; then return 0; fi
+    if [ "$target" = prohibit ]; then set -- prohibit; else set -- lookup "$target"; fi
+    ip "$family" rule "$action" pref "$pref" fwmark "$mark" protocol 196 "$@"
+}
+policy() {
+    action=$1
+    for family in -4 -6; do
+        ip "$family" -N rule show >"$state/rules"
+        ip "$family" -N route show table all >"$state/routes"
+        current=$(awk '/ table 196 / {$1=$1;print}' "$state/routes")
+        expected='2 default dev lo table 196 proto 196'
+        case "$current" in
+            '') if [ "$action" = add ]; then ip "$family" route add local default dev lo table 196 proto 196; fi;;
+            "$expected scope 254"|"$expected metric 1024 pref medium")
+                if [ "$action" = del ]; then ip "$family" route del local default dev lo table 196 proto 196; fi;;
+            *) fail "foreign route: $current";;
+        esac
+        if [ "$action" != del ]; then
+            awk '$1+0<=123 && $1 !~ /^(0|100|101|110|111|120|121|122|123):$/ {exit 1}
+                $1=="0:" && $4=="lookup" && $5==255 {localrule++}
+                END {if(localrule!=1)exit 1}' "$state/rules" || fail 'unexpected early RPDB selector'
+            existing=$(awk '$1=="110:" {$1=$1;print}' "$state/rules")
+            if [ -n "$existing" ]; then
+                [ "${existing% proto *}" = "110: from all fwmark $mesh lookup 200" ] || fail 'mesh mismatch'
+            elif [ "$family" = -4 ]; then fail 'missing mesh selector'; fi
+        fi
+        rule 101 0x10000/0xf0000 prohibit
+        rule 111 "$mesh" prohibit
+        rule 122 0x60000/0xf0000 prohibit
+        rule 123 0xa0000/0xf0000 prohibit
+        rule 100 0x10000/0xf0000 196
+        rule 120 0x60000/0xf0000 "$first"
+        rule 121 0xa0000/0xf0000 "$second"
+    done
+}
+check() {
+    policy check
+    mask=$(uci -q get mwan3.globals.mmx_mask 2>/dev/null || true)
+    case $mask in ''|0x3f00|0x3F00|16128) :;; *) fail 'unreviewed mwan3 mask';; esac
+    nft list ruleset >"$state/firewall"
+    if grep -Eq 'flow (add|offload)|flowtable |mark set 0x0*2000([ ;]|$)' "$state/firewall"; then fail 'offloading or legacy mark requires review'; fi
+    render false
+}
+install_guard() {
+    render true
+    nft -f "$state/batch"
+    cp "$plan" "$state/new"
+    mv "$state/new" "$state/current"
+    echo guard >"$state/phase"
+}
+activate() {
+    check
+    policy add
+    policy check
+    nft -f "$state/batch"
+    echo active >"$state/phase"
+}
+case ${1:-} in
+    check) load "$2"; check;;
+    guard|prepare|restore)
+        load "$2"
+        if [ -f "$state/current" ]; then
+            jq -e --slurpfile old "$state/current" 'def topology: [.lan,.mode,.wan1,.wan2,.mesh]; topology==($old[0]|topology)' "$plan" >/dev/null || fail 'topology change requires migration'
+        fi
+        install_guard
+        case $1 in
+            prepare) check; policy add;;
+            restore) activate;;
+        esac;;
+    hold)
+        [ -f "$state/current" ] || exit 0
+        load "$state/current"; install_guard;;
+    resume|activate)
+        load "$state/current"
+        if [ "$1" = resume ]; then echo pending >"$state/phase"; fi
+        activate;;
+    reconcile)
+        [ -f "$state/current" ] || exit 0
+        load "$state/current"
+        if grep -Eqx 'active|pending' "$state/phase"; then
+            activate
+        else install_guard; fi;;
+    remove)
+        [ -f "$state/current" ] || exit 0
+        load "$state/current"; install_guard; policy del
+        nft delete table inet wellboard
+        rm -f "$state/current" "$state/phase";;
+    status)
+        phase=$(sed -n '1p' "$state/phase" 2>/dev/null || echo absent)
+        jq -n --arg phase "$phase" --argjson nft "$(nft -j list table inet wellboard 2>/dev/null || echo null)" '{phase:$phase,nft:$nft}' ;;
+    inventory) exec "$lib/inventory";;
+    *) fail 'check|guard|prepare|restore PLAN; activate|resume|hold|reconcile|status|inventory|remove';;
+esac
