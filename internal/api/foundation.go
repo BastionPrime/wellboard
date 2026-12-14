@@ -1,0 +1,302 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"github.com/wellboard/wellboard/internal/auth"
+	c "github.com/wellboard/wellboard/internal/contracts"
+	"github.com/wellboard/wellboard/internal/model"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+var catalog = c.Methods()
+
+type job struct {
+	owner   [32]byte
+	method  string
+	task    c.Task
+	expires time.Time
+}
+type Manager struct {
+	access         c.Access
+	store          c.Store
+	modules        map[string]c.Module
+	mu             sync.Mutex
+	jobs           map[string]job
+	slots          chan struct{}
+	edit           sync.Mutex
+	draft          *model.Profile
+	base, sequence uint64
+}
+
+func NewManager(a c.Access, s c.Store) *Manager {
+	return &Manager{access: a, store: s, modules: map[string]c.Module{}, jobs: map[string]job{}, slots: make(chan struct{}, 4)}
+}
+
+var moduleTypes = map[string]any{"status": c.Status{}, "diagnostics.run": c.Diagnostics{}, "servers.check": c.Check{}, "subscriptions.refresh": c.Revision{}, "connections.list": c.Connections{}, "connections.close": c.Closed{}, "routes.explain": c.Route{}, "backup.export_secrets": c.EncryptedBackup{}}
+
+// Register during startup, before serving calls.
+func (m *Manager) Register(method string, module c.Module) error {
+	if _, ok := moduleTypes[method]; !ok || module == nil || m.modules[method] != nil {
+		return errors.New("invalid module registration")
+	}
+	m.modules[method] = module
+	return nil
+}
+func fault(code string) c.Reply { return c.Reply{Error: &c.Fault{Code: code}} }
+func answer(data any, err error) c.Reply {
+	switch {
+	case errors.Is(err, c.ErrConflict):
+		return fault("conflict")
+	case errors.Is(err, context.DeadlineExceeded):
+		return fault("timeout")
+	case err != nil || data == nil:
+		return fault("unavailable")
+	}
+	b, e := json.Marshal(data)
+	if e != nil || len(b) > 1<<20 {
+		return fault("too_large")
+	}
+	return c.Reply{Data: data}
+}
+func validJSON(d *json.Decoder, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	tok, e := d.Token()
+	if e != nil || tok == nil {
+		return false
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for d.More() {
+			key, e := d.Token()
+			k, ok := key.(string)
+			if k != strings.ToLower(k) {
+				return false
+			}
+			if e != nil || !ok || seen[k] || !validJSON(d, depth+1) {
+				return false
+			}
+			seen[k] = true
+		}
+		_, e = d.Token()
+	case json.Delim('['):
+		for d.More() {
+			if !validJSON(d, depth+1) {
+				return false
+			}
+		}
+		_, e = d.Token()
+	}
+	return e == nil
+}
+func decodeCall(method string, s c.Method, raw []byte) (c.Request, bool) {
+	var r c.Request
+	var fields map[string]json.RawMessage
+	if !utf8.Valid(raw) || !validJSON(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return r, false
+	}
+	for k := range fields {
+		if !slices.Contains(s.Fields, k) {
+			return r, false
+		}
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&r) != nil {
+		return r, false
+	}
+	for _, k := range s.Fields {
+		if fields[k] == nil && method != "connections.list" && k != "device_id" {
+			return r, false
+		}
+	}
+	for k, v := range map[string]string{"id": r.ID, "device_id": r.DeviceID, "server_id": r.ServerID, "rule_id": r.RuleID} {
+		if fields[k] != nil && !model.ValidID(v) {
+			return r, false
+		}
+	}
+	if fields["revision"] != nil && (r.Revision == 0 || r.Revision >= 1<<53) {
+		return r, false
+	}
+	if method == "routes.explain" && !model.ValidDomain(r.Destination) {
+		if _, e := netip.ParseAddr(r.Destination); e != nil {
+			return r, false
+		}
+	}
+	if r.IP != "" {
+		if _, e := netip.ParseAddr(r.IP); e != nil {
+			return r, false
+		}
+	}
+	if r.Domain != "" && !model.ValidDomain(r.Domain) || r.Protocol != "" && r.Protocol != "tcp" && r.Protocol != "udp" || r.Limit < 0 || r.Limit > 200 || r.Offset < 0 || r.Offset > 100000 {
+		return r, false
+	}
+	if method == "connections.list" && r.Limit == 0 {
+		r.Limit = 50
+	}
+	return r, r.Profile == nil || r.Profile.Validate() == nil
+}
+func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Reply {
+	spec, ok := catalog[method]
+	if !ok {
+		return fault("unknown_method")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if !auth.ValidSID(sid) || m.access == nil || !m.access.Allowed(ctx, sid, method) {
+		return fault("forbidden")
+	}
+	if len(raw) > spec.Max {
+		return fault("too_large")
+	}
+	r, ok := decodeCall(method, spec, raw)
+	if !ok {
+		return fault("invalid")
+	}
+	owner := sha256.Sum256([]byte(sid))
+	if method == "tasks.get" {
+		m.mu.Lock()
+		j, ok := m.jobs[r.ID]
+		m.mu.Unlock()
+		if !ok || owner != j.owner || time.Now().After(j.expires) || !m.access.Allowed(ctx, sid, j.method) {
+			return fault("forbidden")
+		}
+		return answer(j.task, nil)
+	}
+	if !spec.Async {
+		return m.execute(ctx, sid, method, r)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, j := range m.jobs {
+		if time.Now().After(j.expires) {
+			delete(m.jobs, id)
+		}
+	}
+	if len(m.jobs) >= 16 {
+		return fault("busy")
+	}
+	select {
+	case m.slots <- struct{}{}:
+	default:
+		return fault("busy")
+	}
+	task := c.Task{ID: model.NewID(), State: "running"}
+	j := job{owner, method, task, time.Now().Add(5 * time.Minute)}
+	m.jobs[task.ID] = j
+	go func(j job) {
+		defer func() { <-m.slots }()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(spec.Seconds)*time.Second)
+		defer cancel()
+		result := m.execute(ctx, sid, method, r)
+		j.task.State = "done"
+		j.task.Result = result.Data
+		if result.Error != nil {
+			j.task.State = "failed"
+			j.task.Error = result.Error
+		}
+		m.mu.Lock()
+		m.jobs[j.task.ID] = j
+		m.mu.Unlock()
+	}(j)
+	return answer(task, nil)
+}
+func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.Reply {
+	if name == "config.validate" {
+		return answer(c.Valid{Valid: true}, nil)
+	}
+	if mod := m.modules[name]; mod != nil {
+		data, err := mod.Run(ctx, name, r)
+		if ctx.Err() != nil {
+			return fault("timeout")
+		}
+		if err != nil {
+			return answer(nil, err)
+		}
+		if reflect.TypeOf(data) != reflect.TypeOf(moduleTypes[name]) {
+			return fault("unavailable")
+		}
+		return answer(data, nil)
+	}
+	if m.store == nil {
+		return fault("unavailable")
+	}
+	if !m.edit.TryLock() {
+		return fault("busy")
+	}
+	defer m.edit.Unlock()
+	p, e := m.store.Active(ctx)
+	if e != nil || p.Validate() != nil {
+		return fault("unavailable")
+	}
+	if p.Revision != m.base {
+		m.draft = nil
+		m.base = p.Revision
+	}
+	m.sequence = max(m.sequence, m.base)
+	switch name {
+	case "config.get", "backup.export":
+		return answer(p, nil)
+	case "servers.list":
+		return answer(c.Servers{Servers: p.Servers}, nil)
+	case "rules.list":
+		return answer(c.Rules{Rules: p.Rules}, nil)
+	case "config.rollback":
+		if r.Revision != m.base {
+			return fault("conflict")
+		}
+		return answer(m.store.Rollback(ctx, m.base))
+	}
+	rev := m.base
+	if m.draft != nil {
+		rev = m.draft.Revision
+	}
+	switch name {
+	case "config.save", "backup.import", "config.diff", "config.cancel", "config.apply":
+		if r.Revision != rev {
+			return fault("conflict")
+		}
+	default:
+		return fault("unavailable")
+	}
+	if name == "config.save" || name == "backup.import" {
+		if name == "config.save" && (r.Profile.ID != p.ID || r.Profile.Revision != rev) {
+			return fault("conflict")
+		}
+		if !slices.Equal(p.Subscriptions, r.Profile.Subscriptions) && !m.access.Allowed(ctx, sid, "subscriptions.refresh") {
+			return fault("forbidden")
+		}
+		m.sequence++
+		r.Profile.Revision = m.sequence
+		m.draft = r.Profile
+		return answer(c.Draft{Revision: m.sequence}, nil)
+	}
+	if m.draft == nil {
+		return fault("conflict")
+	}
+	switch name {
+	case "config.diff":
+		return answer(c.Diff{Active: p, Draft: *m.draft}, nil)
+	case "config.cancel":
+		m.draft = nil
+		return answer(c.Revision{Revision: m.base}, nil)
+	default:
+		tx, err := m.store.Commit(ctx, m.base, *m.draft)
+		if err == nil {
+			m.draft = nil
+		}
+		return answer(tx, err)
+	}
+}

@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	v0 "github.com/wellboard/wellboard/contracts/v0"
 	"github.com/wellboard/wellboard/internal/model"
 )
@@ -119,3 +120,5 @@ type Draft = Revision
 type Profile = model.Profile
 type Transaction = model.ApplyTransaction
 type Route = model.RouteAction
+
+var ErrConflict = errors.New("revision conflict")
