@@ -1,0 +1,198 @@
+{
+  "status": {
+    "role": "read",
+    "fields": [],
+    "response": "Status",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.get": {
+    "role": "read",
+    "fields": [],
+    "response": "Profile",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.validate": {
+    "role": "edit",
+    "fields": [
+      "profile"
+    ],
+    "response": "Valid",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 524288
+  },
+  "config.save": {
+    "role": "edit",
+    "fields": [
+      "revision",
+      "profile"
+    ],
+    "response": "Draft",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 524288
+  },
+  "config.diff": {
+    "role": "edit",
+    "fields": [
+      "revision"
+    ],
+    "response": "Diff",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.cancel": {
+    "role": "edit",
+    "fields": [
+      "revision"
+    ],
+    "response": "Revision",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.apply": {
+    "role": "apply",
+    "fields": [
+      "revision"
+    ],
+    "response": "Transaction",
+    "async_task": true,
+    "timeout_seconds": 120,
+    "max_bytes": 4096
+  },
+  "config.rollback": {
+    "role": "rollback",
+    "fields": [
+      "revision"
+    ],
+    "response": "Transaction",
+    "async_task": true,
+    "timeout_seconds": 120,
+    "max_bytes": 4096
+  },
+  "servers.list": {
+    "role": "read",
+    "fields": [],
+    "response": "Servers",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "servers.check": {
+    "role": "check",
+    "fields": [
+      "id"
+    ],
+    "response": "Check",
+    "async_task": true,
+    "timeout_seconds": 30,
+    "max_bytes": 4096
+  },
+  "subscriptions.refresh": {
+    "role": "subscriptions",
+    "fields": [
+      "id"
+    ],
+    "response": "Revision",
+    "async_task": true,
+    "timeout_seconds": 120,
+    "max_bytes": 4096
+  },
+  "rules.list": {
+    "role": "read",
+    "fields": [],
+    "response": "Rules",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "routes.explain": {
+    "role": "read",
+    "fields": [
+      "destination",
+      "device_id"
+    ],
+    "response": "Route",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "connections.list": {
+    "role": "connections",
+    "fields": [
+      "offset",
+      "limit",
+      "device_id",
+      "server_id",
+      "rule_id",
+      "domain",
+      "ip",
+      "protocol"
+    ],
+    "response": "Connections",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "connections.close": {
+    "role": "close",
+    "fields": [
+      "id"
+    ],
+    "response": "Closed",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "diagnostics.run": {
+    "role": "diagnostics",
+    "fields": [],
+    "response": "Diagnostics",
+    "async_task": true,
+    "timeout_seconds": 30,
+    "max_bytes": 4096
+  },
+  "backup.export": {
+    "role": "read",
+    "fields": [],
+    "response": "Profile",
+    "async_task": true,
+    "timeout_seconds": 30,
+    "max_bytes": 4096
+  },
+  "backup.export_secrets": {
+    "role": "secrets",
+    "fields": [],
+    "response": "EncryptedBackup",
+    "async_task": true,
+    "timeout_seconds": 30,
+    "max_bytes": 4096
+  },
+  "backup.import": {
+    "role": "edit",
+    "fields": [
+      "revision",
+      "profile"
+    ],
+    "response": "Draft",
+    "async_task": true,
+    "timeout_seconds": 30,
+    "max_bytes": 524288
+  },
+  "tasks.get": {
+    "role": "tasks",
+    "fields": [
+      "id"
+    ],
+    "response": "Task",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  }
+}
