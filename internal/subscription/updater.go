@@ -2,10 +2,13 @@ package subscription
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/wellboard/wellboard/internal/convert"
 	"github.com/wellboard/wellboard/internal/hwid"
 	"github.com/wellboard/wellboard/internal/model"
 )
@@ -22,6 +25,9 @@ type Store interface {
 // record last_error and KEEP their servers (5.7.4: network failure never
 // deletes the old list; NFR-5).
 type Updater struct {
+	mu sync.Mutex
+	// Submit delegates persistence and safe apply to the v2 coordinator.
+	Submit func(context.Context, *Candidate) error
 	// Fetcher pulls subscription bodies (production: *Client).
 	Fetcher Fetcher
 	// Store persists the merged state between rounds.
@@ -68,7 +74,7 @@ func (u *Updater) resolveHWID() (string, error) {
 		return "", fmt.Errorf("subscription: resolve hwid: %w", err)
 	}
 	if !hwid.ValidPattern.MatchString(id.HWID) {
-		return "", fmt.Errorf("subscription: hwid %q fails validation", id.HWID)
+		return "", errors.New("subscription: invalid HWID")
 	}
 	return id.HWID, nil
 }
@@ -106,159 +112,138 @@ func (u *Updater) UpdateForced(ctx context.Context) (*UpdateResult, error) {
 	return u.update(ctx, true)
 }
 
-func (u *Updater) update(ctx context.Context, force bool) (*UpdateResult, error) {
-	st, err := u.Store.Load()
-	if err != nil {
-		return nil, fmt.Errorf("subscription: load state: %w", err)
-	}
+var (
+	ErrRemoved = errors.New("subscription removed")
+	ErrRevoked = errors.New("subscription revoked")
+	ErrExpired = errors.New("subscription expired")
+)
 
-	hwidVal, err := u.resolveHWID()
+type Candidate struct {
+	State       *model.State `json:"-"`
+	Result      *UpdateResult
+	Changes     map[string]MergeResult
+	Unavailable map[string][]string
+}
+
+// Prepare never saves. The apply coordinator owns validation and publication.
+func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, force bool) (*Candidate, error) {
+	st := *base
+	st.Servers = append([]model.Server(nil), base.Servers...)
+	st.Sources = append([]model.Source(nil), base.Sources...)
+	hw, err := u.resolveHWID()
 	if err != nil {
 		return nil, err
 	}
 	dev := u.resolveDevice()
-
-	res := &UpdateResult{Errors: map[string]string{}, Servers: map[string]int{}}
 	now := u.now()
-	dirty := false
-
-	for i, src := range st.Sources {
-		if src.Kind != string(model.SourceSubscription) || !src.Enabled || src.Disabled || src.URL == "" {
+	res := &UpdateResult{Errors: map[string]string{}, Servers: map[string]int{}}
+	c := &Candidate{State: &st, Result: res, Changes: map[string]MergeResult{}, Unavailable: map[string][]string{}}
+	found := false
+	for i := range st.Sources {
+		src := &st.Sources[i]
+		if src.Kind != string(model.SourceSubscription) || only != "" && src.ID != only {
 			continue
 		}
-		// Scheduled cadence gate (B2): skip sources not yet due; manual
-		// rounds (force) and per-source UpdateOne bypass it.
-		if !force && !intervalElapsed(src, now) {
+		found = true
+		if only == "" && (!src.Enabled || src.Disabled || src.URL == "" || !force && !intervalElapsed(*src, now)) {
 			continue
 		}
-		body, hdr, err := u.Fetcher.Fetch(ctx, src.URL, hwidVal, dev)
-		if err != nil {
-			recordFailure(&st.Sources[i], now)
-			st.Sources[i].LastError = errString(err)
-			st.Sources[i].LastUpdate = now.UTC().Format(time.RFC3339)
-			res.Errors[src.ID] = redactError(err)
-			u.logf("source %s: fetch failed: %s", src.ID, redactError(err))
-			dirty = true
-			continue
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-
-		proxies, perr := ParseBody(body)
-		if perr != nil {
-			recordFailure(&st.Sources[i], now)
-			st.Sources[i].LastError = errString(perr)
-			st.Sources[i].LastUpdate = now.UTC().Format(time.RFC3339)
-			res.Errors[src.ID] = redactError(perr)
-			u.logf("source %s: parse failed: %s", src.ID, redactError(perr))
-			dirty = true
-			continue
+		body, h, e := u.Fetcher.Fetch(ctx, src.URL, hw, dev)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-
-		merge := Merge(st, src.ID, proxies)
-
-		st.Sources[i].LastError = nil
-		st.Sources[i].FailCount = 0
-		st.Sources[i].NextRetryAt = ""
-		st.Sources[i].LastUpdate = now.UTC().Format(time.RFC3339)
-		st.Sources[i].UserInfo = ParseUserInfo(hdr.Userinfo)
-		st.Sources[i].Announce = announcePtr(DecodeMaybeBase64(hdr.Announce))
-		st.Sources[i].HWIDStatus = hwidStatusOf(hdr)
-		// FR-1.1: the panel interval is the DEFAULT; a user-set value wins.
-		if st.Sources[i].UpdateIntervalSec == 0 {
-			if iv, ok := ParseIntervalSec(hdr.UpdateInterval); ok {
-				st.Sources[i].UpdateIntervalSec = iv
-			} else {
-				st.Sources[i].UpdateIntervalSec = DefaultIntervalSec
+		info := ParseUserInfo(h.Userinfo)
+		if e == nil && info != nil && info.Expire > 0 && now.Unix() >= info.Expire {
+			e = ErrExpired
+			src.UserInfo = info
+		}
+		var proxies []map[string]any
+		if e == nil {
+			proxies, e = ParseBody(body)
+		}
+		if e == nil {
+			for _, p := range proxies {
+				if convert.Validate(p) != nil {
+					e = ErrUnknownFormat
+					break
+				}
 			}
 		}
-		res.Servers[src.ID] = countLive(st, src.ID)
-		u.logf("source %s: +%d ~%d stale %d del %d", src.ID,
-			merge.Added, merge.Updated, merge.Stale, merge.Deleted)
-		dirty = true
+		if e != nil {
+			recordFailure(src, now)
+			src.LastError = errString(e)
+			res.Errors[src.ID] = *src.LastError
+			if errors.Is(e, ErrRevoked) || errors.Is(e, ErrRemoved) || errors.Is(e, ErrExpired) || src.UserInfo != nil && src.UserInfo.Expire > 0 && src.UserInfo.Expire <= now.Unix() {
+				for j := range st.Servers {
+					if st.Servers[j].SourceID == src.ID {
+						st.Servers[j].Stale = true
+					}
+				}
+			}
+			u.logf("source %s: update failed: %s", src.ID, *src.LastError)
+		} else {
+			merge := Merge(&st, src.ID, proxies)
+			c.Changes[src.ID] = merge
+			src.LastError = nil
+			src.FailCount = 0
+			src.NextRetryAt = ""
+			src.LastUpdate = now.UTC().Format(time.RFC3339)
+			src.UserInfo = info
+			src.Announce = announcePtr(DecodeMaybeBase64(h.Announce))
+			src.HWIDStatus = hwidStatusOf(h)
+			if src.UpdateIntervalSec == 0 {
+				src.UpdateIntervalSec = DefaultIntervalSec
+				if iv, ok := ParseIntervalSec(h.UpdateInterval); ok {
+					src.UpdateIntervalSec = iv
+				}
+			}
+			res.Servers[src.ID] = countLive(&st, src.ID)
+			u.logf("source %s: +%d ~%d stale %d del %d", src.ID, merge.Added, merge.Updated, merge.Stale, merge.Deleted)
+		}
+		c.Unavailable[src.ID] = StaleServerIDs(&st, src.ID)
 	}
-
-	if !dirty {
-		return res, nil
+	if only != "" && !found {
+		return nil, errors.New("subscription not found")
 	}
-	if err := u.Store.Save(st); err != nil {
-		return res, fmt.Errorf("subscription: save state: %w", err)
-	}
-	return res, nil
+	return c, nil
 }
 
-// UpdateOne refreshes a single subscription source by ID (manual update
-// button, FR-1.4). A source-level failure records last_error and returns
-// nil error (state is still saved).
-func (u *Updater) UpdateOne(ctx context.Context, sourceID string) (*UpdateResult, error) {
-	st, err := u.Store.Load()
-	if err != nil {
-		return nil, fmt.Errorf("subscription: load state: %w", err)
+func (u *Updater) update(ctx context.Context, force bool) (*UpdateResult, error) {
+	return u.syncStore(ctx, "", force)
+}
+func (u *Updater) UpdateOne(ctx context.Context, id string) (*UpdateResult, error) {
+	if id == "" {
+		return nil, ErrNotFound
 	}
-	idx := -1
-	for i, src := range st.Sources {
-		if src.ID == sourceID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil, fmt.Errorf("subscription: source %s not found", sourceID)
-	}
-	if st.Sources[idx].Kind != string(model.SourceSubscription) {
-		return nil, fmt.Errorf("subscription: source %s is not a subscription", sourceID)
-	}
+	return u.syncStore(ctx, id, true)
+}
 
-	hwidVal, err := u.resolveHWID()
+// Compatibility adapter for the v1 source store, not an active profile.
+func (u *Updater) syncStore(ctx context.Context, id string, force bool) (*UpdateResult, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	base, err := u.Store.Load()
 	if err != nil {
 		return nil, err
 	}
-	dev := u.resolveDevice()
-
-	res := &UpdateResult{Errors: map[string]string{}, Servers: map[string]int{}}
-	src := st.Sources[idx]
-
-	body, hdr, ferr := u.Fetcher.Fetch(ctx, src.URL, hwidVal, dev)
-	if ferr != nil {
-		recordFailure(&st.Sources[idx], u.now())
-		st.Sources[idx].LastError = errString(ferr)
-		st.Sources[idx].LastUpdate = u.now().UTC().Format(time.RFC3339)
-		_ = u.Store.Save(st)
-		res.Errors[sourceID] = redactError(ferr)
-		return res, nil
+	c, err := u.Prepare(ctx, base, id, force)
+	if err != nil {
+		return nil, err
 	}
-	proxies, perr := ParseBody(body)
-	if perr != nil {
-		recordFailure(&st.Sources[idx], u.now())
-		st.Sources[idx].LastError = errString(perr)
-		st.Sources[idx].LastUpdate = u.now().UTC().Format(time.RFC3339)
-		_ = u.Store.Save(st)
-		res.Errors[sourceID] = redactError(perr)
-		return res, nil
-	}
-
-	Merge(st, sourceID, proxies)
-	st.Sources[idx].LastError = nil
-	st.Sources[idx].FailCount = 0
-	st.Sources[idx].NextRetryAt = ""
-	st.Sources[idx].LastUpdate = u.now().UTC().Format(time.RFC3339)
-	st.Sources[idx].UserInfo = ParseUserInfo(hdr.Userinfo)
-	st.Sources[idx].Announce = announcePtr(DecodeMaybeBase64(hdr.Announce))
-	st.Sources[idx].HWIDStatus = hwidStatusOf(hdr)
-	if st.Sources[idx].UpdateIntervalSec == 0 {
-		if iv, ok := ParseIntervalSec(hdr.UpdateInterval); ok {
-			st.Sources[idx].UpdateIntervalSec = iv
-		} else {
-			st.Sources[idx].UpdateIntervalSec = DefaultIntervalSec
+	if len(c.Unavailable) > 0 {
+		if u.Submit != nil {
+			return c.Result, u.Submit(ctx, c)
+		}
+		if err = u.Store.Save(c.State); err == nil {
+			*base = *c.State
 		}
 	}
-	res.Servers[sourceID] = countLive(st, sourceID)
-
-	if err := u.Store.Save(st); err != nil {
-		return res, fmt.Errorf("subscription: save state: %w", err)
-	}
-	return res, nil
+	return c.Result, err
 }
 
-// hwidStatusOf maps the parsed x-hwid-* headers onto the model (FR-2.4).
 func hwidStatusOf(hdr ResponseHeaders) *model.HWIDStatus {
 	st := &model.HWIDStatus{
 		Active:       hdr.HWIDActive,
@@ -304,11 +289,15 @@ func errString(err error) *string {
 // and the Log callback, so a secret token can never reach logs or the API
 // surface).
 func redactError(err error) string {
-	s := err.Error()
-	if i := strings.Index(s, "http"); i >= 0 {
-		s = s[:i] + "[url redacted]"
+	for _, safe := range []error{ErrExpired, ErrRemoved, ErrRevoked, ErrHWIDLimit, ErrForbidden, ErrNotFound, ErrEmptySubscription, ErrBodyTooLarge, ErrUnknownFormat} {
+		if errors.Is(err, safe) {
+			return safe.Error()
+		}
 	}
-	return s
+	if strings.Contains(err.Error(), "http") {
+		return "subscription failed [url redacted]"
+	}
+	return "temporary subscription failure"
 }
 
 // intervalElapsed reports whether src is due for a scheduled update at

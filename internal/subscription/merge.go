@@ -51,8 +51,8 @@ func ServerID(sourceID string, key MatchKey) string {
 //   - present servers are updated in place — ID, DelayMS and Stale flag
 //     reset (FR-3.4 stable IDs; FR-4.8 routes keep working);
 //   - previously-known servers absent now become Stale (consecutive miss
-//     counter +1) and are deleted after StaleAfterUpdates misses; routes
-//     on deleted IDs then surface "target lost" via the generator;
+//     counter +1) and are deleted after StaleAfterUpdates misses only
+//     if no route or group still references them;
 //   - new servers get stable derived IDs;
 //   - servers of OTHER sources are untouched.
 //
@@ -127,6 +127,15 @@ func Merge(st *model.State, sourceID string, proxies []map[string]any) MergeResu
 
 	// Rebuild: vanished servers go stale (miss counter), deleted at the
 	// window; everything else (incl. other sources) passes through.
+	referenced := map[string]bool{}
+	for _, r := range st.Routes {
+		referenced[r.Target.ID] = true
+	}
+	for _, g := range st.Groups {
+		for _, id := range g.Members {
+			referenced[id] = true
+		}
+	}
 	next := make([]model.Server, 0, len(st.Servers))
 	for i := range st.Servers {
 		s := st.Servers[i]
@@ -149,7 +158,7 @@ func Merge(st *model.State, sourceID string, proxies []map[string]any) MergeResu
 			continue
 		}
 		miss := s.StaleMisses + 1
-		if miss >= StaleAfterUpdates {
+		if miss >= StaleAfterUpdates && !referenced[s.ID] {
 			res.Deleted++
 			continue
 		}
