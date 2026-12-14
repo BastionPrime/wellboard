@@ -1,71 +1,100 @@
-import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
-
-// Hash history: the embedded SPA is served by the Go binary from /, and
-// hash routing needs no server-side fallback for deep links.
-export const routes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/dashboard' },
-  { path: '/login', component: () => import('./views/LoginView.vue') },
-  { path: '/wizard', component: () => import('./views/WizardView.vue') },
-  { path: '/dashboard', component: () => import('./views/DashboardView.vue') },
-  { path: '/sources', component: () => import('./views/SourcesView.vue') },
-  { path: '/servers', component: () => import('./views/ServersView.vue') },
-  { path: '/routes', component: () => import('./views/RoutesView.vue') },
-  { path: '/groups', component: () => import('./views/GroupsView.vue') },
-  { path: '/templates', component: () => import('./views/TemplatesView.vue') },
-  { path: '/monitoring', component: () => import('./views/MonitoringView.vue') },
-  { path: '/logs', component: () => import('./views/LogsView.vue') },
-  { path: '/settings', component: () => import('./views/SettingsView.vue') },
+import {
+  createRouter,
+  createWebHashHistory,
+  type RouteRecordRaw,
+} from 'vue-router'
+import { useManager } from './stores/manager'
+const inventory = () => import('./views/infrastructure/Inventory.vue')
+const monitor = () => import('./views/monitor/Monitor.vue')
+const admin = () => import('./views/admin/Admin.vue')
+const config = () => import('./views/admin/Changes.vue')
+export const sections = [
+  ['Обзор', 'Overview'],
+  ['Инфраструктура', 'Infrastructure'],
+  ['Конфигурации', 'Configuration'],
+  ['Пользователи VPN', 'VPN users'],
+  ['Мониторинг', 'Monitoring'],
+  ['Администрирование', 'Administration'],
 ]
-
+export const pages: [
+  string,
+  string,
+  string,
+  number,
+  () => Promise<unknown>,
+  string?,
+][] = [
+  [
+    'overview',
+    'Обзор',
+    'Overview',
+    0,
+    () => import('./views/overview/Home.vue'),
+    'status',
+  ],
+  ['subscriptions', 'Подписки', 'Subscriptions', 1, inventory],
+  ['servers', 'Серверы', 'Servers', 1, inventory],
+  ['server-groups', 'Группы серверов', 'Server groups', 1, inventory],
+  ['network', 'Сеть', 'Network', 1, inventory],
+  ['devices', 'Устройства LAN', 'LAN devices', 1, inventory],
+  ['device-groups', 'Группы устройств', 'Device groups', 1, inventory],
+  ['routes/table', 'Маршруты', 'Routes', 2, config],
+  ['routes/graph', 'Граф', 'Graph', 2, config],
+  ['services', 'Сервисы', 'Services', 2, config],
+  ['lists', 'Свои списки', 'Lists', 2, config],
+  ['geo', 'GeoIP и источники', 'GeoIP and sources', 2, config],
+  ['changes', 'Изменения', 'Changes', 2, config],
+  [
+    'vpn-users',
+    'Remnawave',
+    'Remnawave',
+    3,
+    () => import('./views/users/Users.vue'),
+  ],
+  ['connections', 'Соединения', 'Connections', 4, monitor, 'connections.list'],
+  ['diagnostics', 'Маршрут', 'Route analysis', 4, monitor, 'routes.explain'],
+  ['checks', 'Проверки', 'Checks', 4, monitor, 'diagnostics.run'],
+  ['logs', 'Журнал', 'Logs', 4, monitor, 'status'],
+  ['settings', 'Настройки', 'Settings', 5, admin, 'session'],
+  ['profiles', 'Профили', 'Profiles', 5, admin],
+  ['backup', 'Данные', 'Backup', 5, admin],
+  ['system', 'Состояние системы', 'System', 5, admin, 'status'],
+]
+export const routes: RouteRecordRaw[] = [
+  { path: '/', redirect: '/overview' },
+  ...pages.map(
+    ([name, , , section, component, grant = 'config.get']) =>
+      ({
+        path: `/${name}/:id([A-Za-z0-9][A-Za-z0-9_.-]{0,63})?`,
+        name,
+        component,
+        meta: { section, grant },
+      }) as RouteRecordRaw,
+  ),
+  ...Object.entries({
+    dashboard: 'overview',
+    sources: 'subscriptions',
+    groups: 'server-groups',
+    routes: 'routes/table',
+    templates: 'services',
+    monitoring: 'connections',
+    wizard: 'subscriptions',
+    login: 'overview',
+  }).map(([path, target]) => ({ path: '/' + path, redirect: '/' + target })),
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'missing',
+    component: { render: () => null },
+  },
+]
 export const router = createRouter({
   history: createWebHashHistory(),
   routes,
+  scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
 })
-
-// Guard order: (1) login — when the deployment requires it, every
-// screen except /login waits for a verified session; (2) bootstrap —
-// read settings (locale), sources and the pool before any view mounts.
-// the first-run auto-redirect to /wizard is REMOVED — the
-// wizard is reachable only by explicit navigation (the button in
-// SettingsView); an empty state is handled by the per-screen hints.
-let bootstrapped = false
-
 router.beforeEach(async (to) => {
-  const { useAuthStore } = await import('./stores/auth')
-  const auth = useAuthStore()
-  if (!auth.checked) await auth.probe()
-
-  if (auth.required && !auth.authenticated) {
-    return to.path === '/login' ? true : { path: '/login' }
-  }
-  if (to.path === '/login') return { path: '/dashboard' }
-
-  if (bootstrapped) return true
-  bootstrapped = true
-
-  const { useSettingsStore } = await import('./stores/settings')
-  const { useSourcesStore } = await import('./stores/sources')
-  const { usePoolStore } = await import('./stores/pool')
-  const settings = useSettingsStore()
-  await settings.load().catch(() => {})
-  const { setLocale } = await import('./i18n')
-  setLocale(settings.lang)
-  const sources = useSourcesStore()
-  await sources.load().catch(() => {})
-  const pool = usePoolStore()
-  await pool.loadAll().catch(() => {})
-  return true
+  const m = useManager()
+  if (!m.ready) await m.connect()
+  if (to.hash || Object.keys(to.query).length)
+    return { path: to.path, replace: true }
 })
-
-// The API tells us when a session is gone (401): drop the local state
-// and send the browser to the login screen.
-export function installUnauthorizedRedirect() {
-  import('./api').then(({ setUnauthorizedHandler }) => {
-    setUnauthorizedHandler(() => {
-      import('./stores/auth').then(({ useAuthStore }) => {
-        useAuthStore().clear()
-        if (router.currentRoute.value.path !== '/login') router.push('/login').catch(() => {})
-      })
-    })
-  })
-}
