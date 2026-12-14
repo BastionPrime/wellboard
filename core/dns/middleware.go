@@ -20,7 +20,12 @@ type (
 	middleware func(next handler) handler
 )
 
-func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
+func clientMapping(ctx *icontext.DNSContext, ip netip.Addr) mappingKey {
+	client, _ := ctx.Value(dnsClientKey{}).(netip.Addr)
+	return mappingKey{client.Unmap(), ip.Unmap()}
+}
+
+func withHosts(mapping *lru.LruCache[mappingKey, string]) middleware {
 	return func(next handler) handler {
 		return func(ctx *icontext.DNSContext, r *D.Msg) (*D.Msg, error) {
 			q := r.Question[0]
@@ -62,7 +67,7 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
 						rr.A = ipAddr.AsSlice()
 						msg.Answer = append(msg.Answer, rr)
 						if mapping != nil {
-							mapping.SetWithExpire(ipAddr, host, time.Now().Add(time.Second*10))
+							mapping.SetWithExpire(clientMapping(ctx, ipAddr), host, time.Now().Add(time.Second*10))
 						}
 					} else if ipAddr.Is6() && q.Qtype == D.TypeAAAA {
 						rr := &D.AAAA{}
@@ -70,7 +75,7 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
 						rr.AAAA = ipAddr.AsSlice()
 						msg.Answer = append(msg.Answer, rr)
 						if mapping != nil {
-							mapping.SetWithExpire(ipAddr, host, time.Now().Add(time.Second*10))
+							mapping.SetWithExpire(clientMapping(ctx, ipAddr), host, time.Now().Add(time.Second*10))
 						}
 					}
 				}
@@ -96,7 +101,7 @@ func withHosts(mapping *lru.LruCache[netip.Addr, string]) middleware {
 	}
 }
 
-func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
+func withMapping(mapping *lru.LruCache[mappingKey, string]) middleware {
 	return func(next handler) handler {
 		return func(ctx *icontext.DNSContext, r *D.Msg) (*D.Msg, error) {
 			q := r.Question[0]
@@ -138,7 +143,7 @@ func withMapping(mapping *lru.LruCache[netip.Addr, string]) middleware {
 					ttl = 1
 				}
 
-				mapping.SetWithExpire(ip, host, time.Now().Add(time.Second*time.Duration(ttl)))
+				mapping.SetWithExpire(clientMapping(ctx, ip), host, time.Now().Add(time.Second*time.Duration(ttl)))
 			}
 
 			return msg, nil

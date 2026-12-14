@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/metacubex/mihomo/common/sockopt"
 	"github.com/metacubex/mihomo/component/resolver"
@@ -25,6 +26,8 @@ type Server struct {
 	udpServer *D.Server
 }
 
+type dnsClientKey struct{}
+
 type serverHandler struct {
 	*Server
 	isUDP bool
@@ -32,7 +35,11 @@ type serverHandler struct {
 
 // ServeDNS implement D.Handler ServeDNS
 func (s serverHandler) ServeDNS(w D.ResponseWriter, r *D.Msg) {
-	msg, err := s.service.ServeMsg(context.Background(), r)
+	ctx := context.Background()
+	if client, err := netip.ParseAddrPort(w.RemoteAddr().String()); err == nil {
+		ctx = context.WithValue(ctx, dnsClientKey{}, client.Addr().Unmap())
+	}
+	msg, err := s.service.ServeMsg(ctx, r)
 	if err != nil {
 		m := new(D.Msg)
 		m.SetRcode(r, D.RcodeServerFailure)
