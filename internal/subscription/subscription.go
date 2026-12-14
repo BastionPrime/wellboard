@@ -241,6 +241,8 @@ func mihomoPathCandidates(rawURL string) []string {
 // error (FR-2.4 messages).
 func classifyStatus(status int, hdr ResponseHeaders) error {
 	switch status {
+	case http.StatusGone:
+		return ErrRemoved
 	case http.StatusNotFound:
 		if hdr.HWIDMaxDevices || hdr.HWIDLimit || hdr.HWIDNotSupp {
 			return fmt.Errorf("%w; also check the link is current", ErrHWIDLimit)
@@ -265,7 +267,7 @@ func classifyStatus(status int, hdr ResponseHeaders) error {
 func (c *Client) requestOnce(ctx context.Context, url, hwid string, dev DeviceInfo, ua string) ([]byte, ResponseHeaders, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, ResponseHeaders{}, 0, fmt.Errorf("subscription: bad URL: %w", err)
+		return nil, ResponseHeaders{}, 0, errors.New("subscription: invalid URL")
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("x-hwid", hwid)
@@ -288,9 +290,11 @@ func (c *Client) requestOnce(ctx context.Context, url, hwid string, dev DeviceIn
 		hclient = &cp
 	}
 
-	resp, err := hclient.Do(req)
+	safe := *hclient
+	safe.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := safe.Do(req)
 	if err != nil {
-		return nil, ResponseHeaders{}, 0, fmt.Errorf("subscription: network: %w", err)
+		return nil, ResponseHeaders{}, 0, errors.New("subscription: network failure")
 	}
 	defer resp.Body.Close()
 
@@ -422,7 +426,7 @@ func ParseBody(body []byte) ([]map[string]any, error) {
 	if proxies, err := parseYAMLProxies(body); err == nil && len(proxies) > 0 {
 		return proxies, nil
 	}
-	if proxies, err := convert.Links(body); err == nil {
+	if proxies, err := convert.StrictLinks(body); err == nil {
 		return proxies, nil
 	}
 	return nil, fmt.Errorf("%w: neither clash YAML nor a share-link list", ErrUnknownFormat)
@@ -444,10 +448,10 @@ func parseYAMLProxies(body []byte) ([]map[string]any, error) {
 	out := make([]map[string]any, 0, len(doc.Proxies))
 	for _, p := range doc.Proxies {
 		if p == nil {
-			continue
+			return nil, ErrUnknownFormat
 		}
 		if _, ok := p["name"].(string); !ok {
-			return nil, fmt.Errorf("subscription: yaml proxy without a name: %v", p)
+			return nil, fmt.Errorf("subscription: yaml proxy without a name")
 		}
 		out = append(out, p)
 	}

@@ -185,7 +185,7 @@ type Identity struct {
 	// HWID is the 32-char upper-hex identifier.
 	HWID string
 	// Salt is the 64-char lower-hex salt.
-	Salt string
+	Salt string `json:"-"`
 	// MAC is the MAC the HWID was derived from.
 	MAC string
 }
@@ -282,7 +282,7 @@ func (m *Manager) readFile() (*Identity, error) {
 	}
 	hw, salt := lines[0], lines[1]
 	if !ValidPattern.MatchString(hw) {
-		return nil, fmt.Errorf("hwid: stored HWID %q fails ^[a-zA-Z0-9=-]{10,64}$", hw)
+		return nil, fmt.Errorf("hwid: stored HWID fails validation")
 	}
 	if _, err := hex.DecodeString(salt); err != nil || len(salt) != 2*saltLen {
 		return nil, fmt.Errorf("hwid: stored salt is not %d hex bytes", saltLen)

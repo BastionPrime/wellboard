@@ -16,18 +16,20 @@
 package convert
 
 import (
+	"encoding/base64"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/metacubex/mihomo/common/convert"
 )
 
 // SupportedSchemes is the share-link set WellBoard accepts for manual
-// servers (FR-1.3) and plain/base64 subscription lists (5.7.2). The
-// underlying converter handles a superset; anything else it can parse is
-// also accepted — this list only feeds user-facing validation messages.
+// servers (FR-1.3) and plain/base64 subscription lists (5.7.2). Other upstream schemes are excluded.
 var SupportedSchemes = []string{
-	"vless", "trojan", "ss", "vmess", "hysteria2", "tuic",
+	"vless", "trojan", "ss", "vmess", "hysteria2", "hy2", "tuic",
 }
 
 // ErrEmpty is returned when the input contains no share links at all.
@@ -38,29 +40,112 @@ var ErrUnknownFormat = fmt.Errorf("convert: unknown subscription format")
 
 // Links converts one or more share-link lines into mihomo proxy maps.
 // Input may be a plain newline-separated list of links or a whole-payload
-// base64 blob (the converter decodes base64 transparently). Malformed
-// lines are skipped by upstream; zero parsed proxies → ErrEmpty.
+// base64 blob. Non-link lines
+// are skipped in manual mode only.
 //
 // Ports and other numeric fields come back as strings/JSON-decoded
 // values; the generator normalizes them before YAML emission (G3).
-func Links(body []byte) ([]map[string]any, error) {
-	body = trimUTF8BOM(body)
-	proxies, err := convert.ConvertsV2Ray(body)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownFormat, err.Error())
+func Links(body []byte) ([]map[string]any, error) { return links(body, false) }
+
+// StrictLinks rejects partial conversions on subscription refresh.
+func StrictLinks(body []byte) ([]map[string]any, error) { return links(body, true) }
+func links(body []byte, strict bool) (out []map[string]any, err error) {
+	// The upstream parser uses unchecked assertions on untrusted VMess JSON.
+	defer func() {
+		if recover() != nil {
+			out = nil
+			err = ErrUnknownFormat
+		}
+	}()
+	text := strings.TrimSpace(string(trimUTF8BOM(body)))
+	if !strings.Contains(text, "://") {
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			if data, e := enc.DecodeString(text); e == nil {
+				text = string(trimUTF8BOM(data))
+				break
+			}
+		}
 	}
-	if len(proxies) == 0 {
-		return nil, ErrEmpty
-	}
-	for _, p := range proxies {
-		if p == nil {
+	var lines []string
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if _, ok := p["name"].(string); !ok {
-			return nil, fmt.Errorf("convert: proxy without a name: %v", p)
+		if !IsLinkLine(line) {
+			if strict {
+				return nil, fmt.Errorf("line %d: unsupported link", i+1)
+			}
+			continue
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return nil, ErrEmpty
+	}
+	out, err = convert.ConvertsV2Ray([]byte(strings.Join(lines, "\n")))
+	if err != nil || len(out) != len(lines) {
+		return nil, ErrUnknownFormat
+	}
+	for i, p := range out {
+		if p["type"] == "hysteria2" {
+			if pw, ok := p["password"].(string); ok {
+				decoded, e := url.PathUnescape(pw)
+				if e != nil {
+					return nil, ErrUnknownFormat
+				}
+				p["password"] = decoded
+			}
+		}
+		if p["name"] == "" {
+			p["name"] = fmt.Sprintf("%s-%d", p["server"], i+1)
+		}
+		if e := Validate(p); e != nil {
+			return nil, fmt.Errorf("link %d: %w", i+1, e)
 		}
 	}
-	return proxies, nil
+	return out, nil
+}
+
+func Validate(p map[string]any) error {
+	str := func(k string) string { s, _ := p[k].(string); return strings.TrimSpace(s) }
+	port, e := strconv.ParseUint(fmt.Sprint(p["port"]), 10, 16)
+	host := str("server")
+	if e != nil || port == 0 || host == "" || host != p["server"] || str("name") == "" || str("type") == "" {
+		return fmt.Errorf("invalid proxy endpoint or name")
+	}
+	if _, e := netip.ParseAddr(host); e != nil {
+		if len(host) > 253 || strings.Trim(host, "0123456789.") == "" {
+			return fmt.Errorf("invalid address")
+		}
+		for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return fmt.Errorf("invalid hostname")
+			}
+			for _, c := range strings.ToLower(label) {
+				if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+					return fmt.Errorf("invalid hostname")
+				}
+			}
+		}
+	}
+	missing := false
+	switch str("type") {
+	case "vless", "vmess":
+		missing = str("uuid") == ""
+	case "trojan", "hysteria2":
+		missing = str("password") == ""
+	case "ss":
+		missing = str("cipher") == "" || str("password") == ""
+	case "tuic":
+		missing = str("token") == "" && (str("uuid") == "" || str("password") == "")
+	default:
+		return fmt.Errorf("unsupported protocol")
+	}
+	if missing {
+		return fmt.Errorf("missing authentication")
+	}
+	return nil
 }
 
 // IsLinkLine reports whether a single line looks like a supported share
