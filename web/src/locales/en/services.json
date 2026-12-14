@@ -1,0 +1,14 @@
+{
+  "services": "Services",
+  "lists": "Lists",
+  "use": "Usage",
+  "template": "Use template",
+  "cdn": "Shared CDNs may match unrelated traffic",
+  "import": "Paste or import",
+  "accepted": "Accepted",
+  "dup": "Duplicates",
+  "bad": "Errors",
+  "unique": "Remove duplicates",
+  "compose": "Contents",
+  "origin": "Built-in catalog"
+}

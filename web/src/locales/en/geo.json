@@ -1,0 +1,13 @@
+{
+  "sources": "Sources",
+  "mapping": "Mappings",
+  "unknown": "Unknown country",
+  "schedule": "Schedule",
+  "next": "Next run",
+  "refresh": "Refresh",
+  "none": "No matches",
+  "country": "Destination country",
+  "same": "From same-country group",
+  "manual": "Manual",
+  "lookup": "Look up"
+}

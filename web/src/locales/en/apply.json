@@ -1,0 +1,18 @@
+{
+  "changes": "Changes",
+  "compare": "Compare",
+  "check": "Validate",
+  "apply": "Apply",
+  "new": "New connections only",
+  "terminate": "Close affected connections",
+  "confirm": "Confirm network",
+  "rollback": "Roll back now",
+  "wait": "Temporary changes active. Confirm if connectivity works.",
+  "conflict": "Revision conflict",
+  "discard": "Discard draft",
+  "rebase": "Rebase changes",
+  "offline": "Manager unavailable. Local draft only.",
+  "status": "Check status",
+  "cancel": "Cancel validation",
+  "unsafe": "Permissions and rollback required"
+}
