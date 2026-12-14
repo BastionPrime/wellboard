@@ -115,11 +115,17 @@ case ${1:-} in
             prepare) check; policy add;;
             restore) activate;;
         esac;;
-    activate) load "$state/current"; activate;;
+    hold)
+        [ -f "$state/current" ] || exit 0
+        load "$state/current"; install_guard;;
+    resume|activate)
+        load "$state/current"
+        if [ "$1" = resume ]; then echo pending >"$state/phase"; fi
+        activate;;
     reconcile)
         [ -f "$state/current" ] || exit 0
         load "$state/current"
-        if grep -qx active "$state/phase"; then
+        if grep -Eqx 'active|pending' "$state/phase"; then
             activate
         else install_guard; fi;;
     remove)
@@ -131,5 +137,5 @@ case ${1:-} in
         phase=$(sed -n '1p' "$state/phase" 2>/dev/null || echo absent)
         jq -n --arg phase "$phase" --argjson nft "$(nft -j list table inet wellboard 2>/dev/null || echo null)" '{phase:$phase,nft:$nft}' ;;
     inventory) exec "$lib/inventory";;
-    *) fail 'check|guard|prepare|restore PLAN; activate|reconcile|status|inventory|remove';;
+    *) fail 'check|guard|prepare|restore PLAN; activate|resume|hold|reconcile|status|inventory|remove';;
 esac

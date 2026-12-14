@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+START=18
+STOP=89
+USE_PROCD=1
+NET=/usr/share/wellboard/network
+
+start_service() {
+    local enabled bind port state templates auth plan
+    config_load wellboard
+    config_get_bool enabled main enabled 0
+    [ "$enabled" = 1 ] || return 0
+    config_get plan main plan /etc/wellboard/network.json
+    "$NET" guard "$plan" || return 1
+    "$NET" resume || logger -t wellboard 'network guarded, waiting for routing'
+    config_get bind main bind br-lan
+    config_get port main port 8090
+    config_get state main state_dir /etc/wellboard
+    config_get templates main templates_dir /usr/share/wellboard/templates
+    config_get_bool auth main auth 1
+    procd_open_instance wellboard
+    procd_set_param command /usr/bin/wellboard --state "$state" --templates "$templates" --bind "$bind"
+    procd_set_param env WELLBOARD_PORT="$port" WELLBOARD_AUTH="$auth"
+    procd_set_param respawn 3600 5 5
+    procd_set_param stderr 1
+    procd_set_param file /etc/config/wellboard "$plan"
+    procd_close_instance
+}
+
+stop_service() {
+    "$NET" hold
+}
+
+reload_service() {
+    stop && start
+}
+
+service_triggers() {
+    procd_add_reload_trigger wellboard
+    procd_add_raw_trigger 'firewall.*' 1000 "$NET" reconcile
+}
