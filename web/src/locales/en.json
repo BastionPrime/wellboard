@@ -87,6 +87,8 @@
   "servers.delayTestHint": "Measure delay via the mihomo API (up to 5 s)",
   "servers.stale": "lost from subscription",
   "servers.staleHint": "Excluded from generation: routes on it report “target lost”",
+  "servers.disabled": "disabled",
+  "servers.disabledHint": "Excluded from generation without deleting",
   "servers.delayTestNote": "The \"Test\" button measures a server's delay via the mihomo API; periodic group checks run on the scheduler (interval in settings).",
   "servers.bySource": "Source: {name}",
   "routes.title": "Routes",

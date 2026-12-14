@@ -109,6 +109,8 @@
   "servers.delayTestHint": "Замерить задержку через mihomo API (до 5 с)",
   "servers.stale": "исчез из подписки",
   "servers.staleHint": "Исключён из генерации: маршруты на него сообщат «цель потеряна»",
+  "servers.disabled": "отключён",
+  "servers.disabledHint": "Исключён из генерации без удаления",
   "servers.delayTestNote": "Кнопка «Тест» у сервера замеряет задержку через mihomo API; периодические проверки групп выполняет планировщик (интервал — в настройках).",
   "servers.bySource": "Источник: {name}",
   "routes.title": "Маршруты",
