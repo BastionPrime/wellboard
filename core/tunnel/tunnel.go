@@ -202,6 +202,13 @@ func Listeners() map[string]C.InboundListener {
 	return listeners
 }
 
+// Публикуем серверы и правила одной версии под общей блокировкой match.
+func UpdateRouting(p map[string]C.Proxy, pp map[string]P.ProxyProvider, r []C.Rule, sr map[string][]C.Rule, rp map[string]P.RuleProvider) {
+	configMux.Lock()
+	proxies, providers, rules, subRules, ruleProviders = p, pp, r, sr, rp
+	configMux.Unlock()
+}
+
 // UpdateRules handle update rules
 func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, rp map[string]P.RuleProvider) {
 	configMux.Lock()
@@ -661,6 +668,10 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 		var rematchRule C.Rule
 	GetRules:
 		for _, rule := range getRules(metadata) {
+			compiled, managed := rule.(*C.CompiledRule)
+			if managed && compiled.RequireDomain && metadata.RuleHost() == "" {
+				return proxies["REJECT"], rule, nil
+			}
 			if matched, ada := rule.Match(metadata, helper); matched {
 				adapter, ok := proxies[ada]
 				if !ok {
@@ -682,6 +693,9 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 				}
 
 				if metadata.NetWork == C.UDP && !adapter.SupportUDP() {
+					if managed {
+						return proxies["REJECT"], rule, nil
+					}
 					log.Debugln("%s UDP is not supported", adapter.Name())
 					continue
 				}
@@ -705,6 +719,11 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 			}
 			log.Debugln("[Rule] rematch proxy %s update metadata to rematch-name=%q sub-rule=%q", rematchProxy.Name(), metadata.InName, metadata.SpecialRules)
 			continue
+		}
+		if len(rules) > 0 {
+			if _, managed := rules[0].(*C.CompiledRule); managed {
+				return proxies["REJECT"], nil, nil
+			}
 		}
 		return proxies["DIRECT"], nil, nil
 	}
