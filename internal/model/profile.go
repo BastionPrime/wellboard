@@ -2,7 +2,6 @@ package model
 
 const ProfileSchema = 1
 
-// ProfileServer excludes the legacy Server.Raw credentials. Refs are opaque IDs.
 type Subscription struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
