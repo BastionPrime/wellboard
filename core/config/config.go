@@ -400,6 +400,7 @@ type RawTLS struct {
 }
 
 type RawConfig struct {
+	Routes                        []C.RouteInfo           `yaml:"wellboard-routes" json:"wellboard-routes"`
 	Port                          int                     `yaml:"port" json:"port"`
 	SocksPort                     int                     `yaml:"socks-port" json:"socks-port"`
 	RedirPort                     int                     `yaml:"redir-port" json:"redir-port"`
@@ -703,6 +704,20 @@ func ParseRawConfig(rawCfg *RawConfig) (*Config, error) {
 	rules, err := parseRules(rawCfg.Rule, proxies, ruleProviders, subRules, "rules")
 	if err != nil {
 		return nil, err
+	}
+	if routes := rawCfg.Routes; routes != nil {
+		if len(routes) != len(rules) || len(routes) == 0 || rules[len(rules)-1].RuleType() != C.MATCH || len(subRules) > 0 {
+			return nil, fmt.Errorf("wellboard-routes: нужны метаданные для каждого правила, без sub-rules и с завершающим MATCH")
+		}
+		for i, route := range routes {
+			if strings.TrimSpace(route.ID) == "" {
+				return nil, fmt.Errorf("wellboard-routes[%d]: нужен rule_id", i)
+			}
+			if route.Primary != "" && proxies[route.Primary] == nil {
+				return nil, fmt.Errorf("wellboard-routes[%d]: неизвестный основной сервер", i)
+			}
+			rules[i] = &C.CompiledRule{RuleWrapper: rules[i].(C.RuleWrapper), RouteInfo: route}
+		}
 	}
 	config.Rules = rules
 

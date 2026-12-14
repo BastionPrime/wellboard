@@ -131,6 +131,18 @@ type Rule interface {
 	ProviderNames() []string
 }
 
+type RouteInfo struct {
+	ID            string `yaml:"rule_id" json:"rule_id"`
+	Name          string `yaml:"name" json:"rule_name"`
+	Primary       string `yaml:"primary_server" json:"primary_server"`
+	RequireDomain bool   `yaml:"require_domain" json:"-"`
+}
+
+type CompiledRule struct {
+	RuleWrapper
+	RouteInfo
+}
+
 type RuleWrapper interface {
 	Rule
 

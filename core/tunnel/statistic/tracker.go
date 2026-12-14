@@ -22,6 +22,10 @@ type Tracker interface {
 }
 
 type TrackerInfo struct {
+	*C.RouteInfo
+	ActualServer  string       `json:"actual_server,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
+	Failover      string       `json:"fallback_action,omitempty"`
 	UUID          uuid.UUID    `json:"id"`
 	Metadata      *C.Metadata  `json:"metadata"`
 	UploadTotal   atomic.Int64 `json:"upload"`
@@ -145,8 +149,7 @@ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.R
 	}
 
 	if rule != nil {
-		t.TrackerInfo.Rule = rule.RuleType().String()
-		t.TrackerInfo.RulePayload = rule.Payload()
+		t.TrackerInfo.RecordRoute(rule)
 	}
 
 	manager.Join(t)
@@ -237,10 +240,40 @@ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, ru
 	}
 
 	if rule != nil {
-		ut.TrackerInfo.Rule = rule.RuleType().String()
-		ut.TrackerInfo.RulePayload = rule.Payload()
+		ut.TrackerInfo.RecordRoute(rule)
 	}
 
 	manager.Join(ut)
 	return ut
+}
+
+func (info *TrackerInfo) RecordRoute(rule C.Rule) {
+	info.Rule = rule.RuleType().String()
+	info.RulePayload = rule.Payload()
+	r, ok := rule.(*C.CompiledRule)
+	if !ok {
+		return
+	}
+	info.RouteInfo = &r.RouteInfo
+	info.Reason = info.Rule
+	actual := info.Chain.Last()
+	switch actual {
+	case "REJECT", "REJECT-DROP":
+		if r.RequireDomain && info.Metadata.RuleHost() == "" {
+			info.Reason = "unknown_domain"
+		}
+		if r.Primary != "" {
+			info.Failover = "BLOCK"
+		}
+	case "DIRECT":
+		if r.Primary != "" {
+			info.Failover = "DIRECT"
+		}
+	case "":
+	default:
+		info.ActualServer = actual
+		if r.Primary != "" && actual != r.Primary {
+			info.Failover = "FALLBACK"
+		}
+	}
 }
