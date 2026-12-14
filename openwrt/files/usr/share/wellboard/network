@@ -85,8 +85,10 @@ policy() {
 }
 check() {
     policy check
+    mask=$(uci -q get mwan3.globals.mmx_mask 2>/dev/null || true)
+    case $mask in ''|0x3f00|0x3F00|16128) :;; *) fail 'unreviewed mwan3 mask';; esac
     nft list ruleset >"$state/firewall"
-    if grep -Eq 'flow (add|offload)|flowtable ' "$state/firewall"; then fail 'offloading requires review'; fi
+    if grep -Eq 'flow (add|offload)|flowtable |mark set 0x0*2000([ ;]|$)' "$state/firewall"; then fail 'offloading or legacy mark requires review'; fi
     render false
 }
 install_guard() {

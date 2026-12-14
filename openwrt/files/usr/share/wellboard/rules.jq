@@ -19,7 +19,10 @@ def pin($mark;$dev):
 "comment \"wellboard:network:v1\"",
 "chain ingress { type filter hook prerouting priority -105; policy accept;",
 "iifname != { \(.lan|names) } return", bypass,
-"fib daddr type { local, broadcast, multicast } return",
+"fib daddr type { broadcast, multicast } return",
+(if .dns!=0 then
+   "fib daddr type local meta l4proto { tcp, udp } th dport 53 jump local_dns" else empty end),
+"fib daddr type local return",
 "ip6 daddr { fe80::/10, ff00::/8 } return",
 "meta mark & 0xf0000 == 0 meta \(mesh) return",
 "meta mark & 0xff == 0x64 counter drop",
@@ -28,6 +31,11 @@ def pin($mark;$dev):
 (if $guard then "counter drop" else
    (if .dns!=0 then intercept(.dns;"meta l4proto { tcp, udp } th dport 53") else empty end),
    intercept(.port;"meta l4proto { tcp, udp }"),"counter drop" end),
+"}",
+"chain local_dns {",
+"meta mark & 0xf0000 != 0 counter drop",
+(if (.ipv6|not) then "meta nfproto ipv6 counter drop" else empty end),
+(if $guard or .dns==0 then "counter drop" else intercept(.dns;"meta l4proto { tcp, udp }") end),
 "}",
 "chain shield { type filter hook forward priority -10; policy accept;",
 "iifname != { \(.lan|names) } return", bypass,

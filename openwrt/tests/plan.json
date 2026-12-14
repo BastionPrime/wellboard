@@ -1,5 +1,5 @@
 {
-  "version":1, "lan":["br-lan"], "bypass":["02:00:00:00:00:01"],
+  "version":1, "meshFailClosedApproved":true, "lan":["br-lan"], "bypass":["02:00:00:00:00:01"],
   "port":7893, "dns":1053, "ipv6":true,
   "mode":"exact", "mesh":["wg1","wg2"],
   "wan1":{"network":"wan","table":11},
