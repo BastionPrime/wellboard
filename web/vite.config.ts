@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue'
 // Development: `vite` serves the SPA on :5173 and proxies /api to the local
 // wellboard daemon started with `make run` (port 8090).
 export default defineConfig({
+  base: './',
   plugins: [vue()],
   build: {
     outDir: 'dist',
