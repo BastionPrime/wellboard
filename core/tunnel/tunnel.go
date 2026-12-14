@@ -289,7 +289,7 @@ func needLookupIP(metadata *C.Metadata) bool {
 func preHandleMetadata(metadata *C.Metadata) error {
 	// preprocess enhanced-mode metadata
 	if needLookupIP(metadata) {
-		host, exist := resolver.FindHostByIP(metadata.DstIP)
+		host, exist := resolver.FindClientHost(metadata.SrcIP, metadata.DstIP)
 		if exist {
 			metadata.Host = host
 			metadata.DNSMode = C.DNSMapping

@@ -62,6 +62,15 @@ func InsertHostByIP(ip netip.Addr, host string) {
 	}
 }
 
+func FindClientHost(client, ip netip.Addr) (string, bool) {
+	if m, ok := DefaultHostMapper.(interface {
+		FindClientHost(netip.Addr, netip.Addr) (string, bool)
+	}); ok {
+		return m.FindClientHost(client, ip)
+	}
+	return "", false
+}
+
 func FindHostByIP(ip netip.Addr) (string, bool) {
 	if mapper := DefaultHostMapper; mapper != nil {
 		return mapper.FindHostByIP(ip)

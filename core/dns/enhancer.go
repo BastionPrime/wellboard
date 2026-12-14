@@ -9,6 +9,8 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
+type mappingKey struct{ client, target netip.Addr }
+
 type ResolverEnhancer struct {
 	ipv6          bool
 	mode          C.DNSMode
@@ -16,7 +18,7 @@ type ResolverEnhancer struct {
 	fakeIPPool6   *fakeip.Pool
 	fakeIPSkipper *fakeip.Skipper
 	fakeIPTTL     int
-	mapping       *lru.LruCache[netip.Addr, string]
+	mapping       *lru.LruCache[mappingKey, string]
 	useHosts      bool
 }
 
@@ -89,6 +91,10 @@ func (h *ResolverEnhancer) IsFakeBroadcastIP(ip netip.Addr) bool {
 }
 
 func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
+	return h.FindClientHost(netip.Addr{}, ip)
+}
+
+func (h *ResolverEnhancer) FindClientHost(client, ip netip.Addr) (string, bool) {
 	if pool := h.fakeIPPool; pool != nil {
 		if host, existed := pool.LookBack(ip); existed {
 			return host, true
@@ -102,7 +108,7 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
 	}
 
 	if mapping := h.mapping; mapping != nil {
-		if host, existed := h.mapping.Get(ip); existed {
+		if host, existed := h.mapping.Get(mappingKey{client.Unmap(), ip.Unmap()}); existed {
 			return host, true
 		}
 	}
@@ -112,7 +118,7 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
 
 func (h *ResolverEnhancer) InsertHostByIP(ip netip.Addr, host string) {
 	if mapping := h.mapping; mapping != nil {
-		h.mapping.Set(ip, host)
+		h.mapping.Set(mappingKey{target: ip.Unmap()}, host)
 	}
 }
 
@@ -185,7 +191,7 @@ func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
 		if e.fakeIPTTL < 1 {
 			e.fakeIPTTL = 1
 		}
-		e.mapping = lru.New(lru.WithSize[netip.Addr, string](4096))
+		e.mapping = lru.New(lru.WithSize[mappingKey, string](4096))
 	}
 
 	return e
