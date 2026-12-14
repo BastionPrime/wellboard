@@ -1,0 +1,152 @@
+.wb8 {
+  color: var(--text, #142733);
+  background: var(--surface, #fff);
+  padding: clamp(8px, 2vw, 24px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  line-height: 1.45;
+  --edge: var(--line, #ccd9e0);
+  --ink: var(--accent, #005e71);
+}
+.wb8 * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.wb8 .bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.wb8 :is(input, button, select, textarea) {
+  font: inherit;
+  color: inherit;
+  background: var(--surface, #fff);
+  border: 1px solid var(--control, #687e89);
+  padding: 7px;
+  border-radius: 6px;
+  max-width: 100%;
+  min-height: 40px;
+}
+.wb8 input[type='checkbox'] {
+  min-height: 20px;
+  width: 20px;
+  vertical-align: middle;
+}
+.wb8 button {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 600;
+}
+.wb8 button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.wb8 button:is(:hover:not(:disabled), [aria-pressed='true'], .primary) {
+  background: var(--ink);
+  color: var(--on-accent, #fff);
+}
+.wb8 :focus-visible {
+  outline: 3px solid var(--focus, #164fd5);
+  outline-offset: 2px;
+}
+.wb8 .scroll {
+  overflow: auto;
+  max-height: 62vh;
+}
+.wb8 table {
+  border-collapse: collapse;
+  width: 100%;
+  text-align: left;
+}
+.wb8 :is(td, th) {
+  padding: 8px;
+  border-bottom: 1px solid var(--edge);
+}
+.wb8 th {
+  position: sticky;
+  top: 0;
+  background: var(--raised, #eaf1f5);
+  z-index: 1;
+}
+.wb8 :is(tr:hover, tr:focus-within, .active) {
+  background: var(--raised, #eaf1f5);
+}
+.wb8 .branch {
+  border-left: 2px solid var(--ink);
+  padding-left: clamp(4px, 1vw, 16px);
+}
+.wb8 article {
+  padding: 12px;
+  border-block-start: 1px solid var(--edge);
+  margin-top: 12px;
+}
+.wb8 .warn,
+.wb8 [role='alert'] {
+  color: var(--warn, #854600);
+  font-weight: 600;
+}
+.wb8 pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wb8 .split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 32%);
+  gap: 16px;
+}
+.wb8 small {
+  display: block;
+  color: var(--muted, #485e6c);
+}
+.wb8 summary {
+  cursor: pointer;
+  padding: 8px;
+}
+.wb8 footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface, #fff);
+  border-top: 2px solid var(--ink);
+  padding: 8px;
+  z-index: 2;
+}
+@media (max-width: 980px) {
+  .wb8 .split {
+    display: block;
+  }
+  .wb8 :is(button, input, select) {
+    min-height: 44px;
+  }
+}
+@media (max-width: 767px) {
+  .wb8 thead {
+    display: none;
+  }
+  .wb8 :is(table, tbody) {
+    display: block;
+  }
+  .wb8 tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+    border-bottom: 1px solid var(--edge);
+  }
+  .wb8 td {
+    display: block;
+    padding: 2px;
+    border: none;
+    max-width: 100%;
+  }
+  .wb8 td:before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.8em;
+  }
+  .wb8 .bar > * {
+    max-width: 100%;
+  }
+}
