@@ -1,0 +1,5 @@
+{
+  "profile_id":"lab", "revision":1, "mesh_mode":"legacy_exact",
+  "owned_mask":983040, "mwan_mask":16128, "mesh_mask":255, "fail_closed":true,
+  "wan_binding_ids":["wan","wanb"], "bypass_rule_ids":["pc2"]
+}

@@ -1,4 +1,5 @@
 """Run only from netns.sh. Inject LAN frames without a second namespace."""
+import errno
 import socket
 import struct
 import sys
@@ -43,6 +44,45 @@ def inject(mac, ipv6=False):
     time.sleep(.05)
 
 
+protected = '02:00:00:00:00:02'
+if sys.argv[1:] == ['mtu']:
+    for af, level, option, dst, size in (
+        (2, 0, 10, '203.0.113.1', 1492 - 28),
+        (10, 41, 23, '2001:db8:2::1', 1492 - 48),
+    ):
+        with socket.socket(af, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x60000)
+            sock.setsockopt(level, option, 2)  # Linux IP[V6]_PMTUDISC_DO
+            sock.connect((dst, 443))
+            assert sock.send(bytes(size)) == size
+            try:
+                sock.send(bytes(size + 1))
+            except OSError as exc:
+                assert exc.errno == errno.EMSGSIZE
+            else:
+                raise AssertionError('oversized UDP datagram escaped')
+    sys.exit(0)
+
+if sys.argv[1:] == ['guard']:
+    count = tx()
+    inject(protected)
+    assert tx() == count
+    inject('02:00:00:00:00:01')
+    assert tx() == count + 1
+    sys.exit(0)
+
+if len(sys.argv) == 4:
+    mark, addr, outcome = sys.argv[1:]
+    with socket.socket(10 if ':' in addr else 2, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, int(mark, 0))
+        try:
+            sock.sendto(b'path', (addr, 443))
+        except PermissionError:
+            assert outcome == 'drop'
+        else:
+            assert outcome == 'pass'
+    sys.exit(0)
+
 with socket.socket(2, socket.SOCK_DGRAM) as sock:
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x60000)
     try:
@@ -52,7 +92,6 @@ with socket.socket(2, socket.SOCK_DGRAM) as sock:
         sys.exit(0)
     assert len(sys.argv) == 1, 'PIN escaped'
 
-protected = '02:00:00:00:00:02'
 for family in (2, 10):
     with socket.socket(family, socket.SOCK_DGRAM) as listener:
         listener.setsockopt(0 if family == 2 else 41, 19 if family == 2 else 75, 1)

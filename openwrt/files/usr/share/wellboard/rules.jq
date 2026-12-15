@@ -7,7 +7,6 @@ def intercept($port;$match):
   "\($match) tproxy to :\($port) meta mark set meta mark | 0x10000 counter accept",
   "\($match) counter drop";
 def pin($mark;$dev):
-  "socket mark & 0xf0000 == \($mark) meta mark & 0xf0000 != \($mark) counter drop",
   "meta mark & 0xf0000 != \($mark) return",
   (if $dev!=null and $dev.up and ($dev.index>0) and ((.mesh+.lan+["lo"])|index($dev.name)==null) then
     ($dev.addr[] | "oif \($dev.index) oifname \($dev.name|@json) \(if contains(":") then "ip6" else "ip" end) saddr \(.) return")
@@ -47,9 +46,15 @@ def pin($mark;$dev):
 (if .dns!=0 then "iifname != \"lo\" meta l4proto { tcp, udp } th dport \(.dns) counter drop" else empty end),"}",
 "chain output { type filter hook output priority 250; policy accept;",
 (if .mode=="exact" then "socket mark 0x64 meta mark != 0x64 counter drop" else "socket mark & 0xff == 0x64 meta mark & 0xff != 0x64 counter drop" end),
+"socket mark & 0xf0000 == 0x60000 meta mark & 0xf0000 != 0x60000 counter drop",
+"socket mark & 0xf0000 == 0xa0000 meta mark & 0xf0000 != 0xa0000 counter drop",
 "meta mark & 0xff == 0x64 jump inferit",
 "meta mark & 0xf0000 != { 0, 0x20000, 0x60000, 0xa0000 } counter drop",
 "jump check1", "jump check2", "}",
+"chain final_path { type filter hook postrouting priority 300; policy accept;",
+"meta mark & 0xff == 0x64 jump inferit",
+"meta mark & 0xf0000 == 0x60000 jump check1",
+"meta mark & 0xf0000 == 0xa0000 jump check2", "}",
 "chain inferit {",
 (if .mode=="exact" then "meta mark != 0x64 counter drop" else "meta mark & 0xf0000 != { 0, 0x20000 } counter drop" end),
 "oifname != { \(.mesh|names) } counter drop", "}",
