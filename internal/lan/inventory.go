@@ -2,6 +2,7 @@ package lan
 
 import (
 	"bufio"
+
 	"io"
 	"net"
 	"net/netip"
@@ -36,6 +37,7 @@ func Identity(mac string) string {
 func Snapshot(previous Inventory, live []Observation, now time.Time) Inventory {
 	out := Inventory{}
 	ids := map[string]string{}
+	names := map[string]string{}
 	owners := map[netip.Addr]string{}
 	for id, d := range previous {
 		d.ID = id
@@ -59,7 +61,7 @@ func Snapshot(previous Inventory, live []Observation, now time.Time) Inventory {
 		}
 		id, ok := ids[mac]
 		if !ok {
-			id = mac
+			id = "lan-" + strings.ReplaceAll(mac, ":", "")
 			if _, reserved := previous[id]; reserved {
 				continue
 			}
@@ -74,7 +76,8 @@ func Snapshot(previous Inventory, live []Observation, now time.Time) Inventory {
 		if !ok {
 			d.MACs = []string{mac}
 		}
-		if o.Hostname != "" {
+		if o.Hostname != "" && (names[id] == "" || o.Hostname < names[id]) {
+			names[id] = o.Hostname
 			d.Hostname = o.Hostname
 		}
 		if o.Interface != "" {

@@ -1,0 +1,10 @@
+{
+  "pc1": [
+    {"domain":"www.youtube.com","rule":"R-010","action":{"kind":"SERVER","target":"fi"}},
+    {"domain":"media.googlevideo.com","rule":"R-020","action":{"kind":"SERVER","target":"de"}},
+    {"domain":"m.youtube.com","rule":"default","action":{"kind":"DIRECT"}},
+    {"domain":"www.netflix.com","rule":"R-030","action":{"kind":"SERVER","target":"nl"}},
+    {"domain":"control.test","rule":"default","action":{"kind":"DIRECT"}}
+  ],
+  "pc2": {"rule":"DEVICE-BYPASS","action":{"kind":"BYPASS"}}
+}

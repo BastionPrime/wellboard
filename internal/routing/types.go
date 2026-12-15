@@ -28,6 +28,7 @@ const (
 	Block   = "BLOCK"
 )
 
+// Local execution IR with stages, predicates and persisted positions.
 type Action struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
@@ -87,6 +88,7 @@ type Endpoint struct {
 type Pool struct {
 	Selected string
 	Members  []string
+	Ordered  bool
 }
 type Geography struct {
 	Routes  map[string]Action
@@ -98,7 +100,7 @@ type Sources struct {
 	Groups          map[string]Pool
 	Geo             map[string]Geography
 	Services, Lists map[string]Expr
-	// Shared, already validated data snapshots. Never serialized into profiles.
+	// Copied by Compile for simulation. Never serialized into profiles.
 	GeoIP   map[netip.Prefix]string
 	GeoSite map[string][]string
 }
@@ -144,6 +146,8 @@ type CompileResult struct {
 	RuleMap                    map[string]string
 	Errors, Warnings, Affected []string
 	countryGuard               string
+	countries                  []string
+	adapters                   map[string]Action
 	program                    []compiledRule
 	sources                    Sources
 }

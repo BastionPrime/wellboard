@@ -43,7 +43,7 @@ func valid(t *testing.T, p Profile, i Inventory, s Sources) CompileResult {
 	}
 	return c
 }
-func TestAcceptance183(t *testing.T) {
+func TestCatalogRouting(t *testing.T) {
 	p, i, s := scenario()
 	c := valid(t, p, i, s)
 	if len(c.NetworkPlan.PreRouting) != 1 || !c.NetworkPlan.PreRouting[0].SkipFakeIP || len(c.RuleMap) != len(c.CoreConfig.Rules)+1 {
@@ -54,15 +54,15 @@ func TestAcceptance183(t *testing.T) {
 			t.Fatal(line)
 		}
 	}
-	raw, _ := json.Marshal(p)
+	raw := mustJSON(t, p)
 	var graph Profile
 	if err := json.Unmarshal(raw, &graph); err != nil {
 		t.Fatal(err)
 	}
 	slices.Reverse(graph.Rules)
 	other := valid(t, graph, i, s)
-	a, _ := json.Marshal(c)
-	b, _ := json.Marshal(other)
+	a := mustJSON(t, c)
+	b := mustJSON(t, other)
 	if string(a) != string(b) {
 		t.Fatal("unstable round trip")
 	}
@@ -211,7 +211,7 @@ func TestStagesAndShadow(t *testing.T) {
 func TestRuleMapGolden(t *testing.T) {
 	p, i, s := scenario()
 	c := valid(t, p, i, s)
-	got, _ := json.Marshal(c.RuleMap)
+	got := mustJSON(t, c.RuleMap)
 	want, err := os.ReadFile("../../test/golden/routing/rulemap.json")
 	if err != nil || strings.TrimSpace(string(want)) != string(got) {
 		t.Fatal(string(got), err)

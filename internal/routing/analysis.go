@@ -43,6 +43,14 @@ func (c *CompileResult) covers(a, b *node) bool {
 		}
 		return false
 	}
+	if a.op == "group" && b.op == "group" {
+		for _, id := range c.NetworkPlan.Groups[b.value] {
+			if !slices.Contains(c.NetworkPlan.Groups[a.value], id) {
+				return false
+			}
+		}
+		return true
+	}
 	if a.op == "group" && b.op == "device" {
 		return slices.Contains(c.NetworkPlan.Groups[a.value], b.value)
 	}
@@ -88,6 +96,13 @@ func (c *CompileResult) disjoint(a, b *node) bool {
 		return false
 	}
 	switch a.op {
+	case "group":
+		for _, id := range c.NetworkPlan.Groups[a.value] {
+			if slices.Contains(c.NetworkPlan.Groups[b.value], id) {
+				return false
+			}
+		}
+		return true
 	case "device", "domain", "protocol", "geoip":
 		return a.value != b.value
 	case "source", "ip":
