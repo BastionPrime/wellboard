@@ -183,7 +183,7 @@ func NewManager(dir string, prod bool) *Manager {
 // Identity is a loaded (or freshly generated) HWID record.
 type Identity struct {
 	// HWID is the 32-char upper-hex identifier.
-	HWID string
+	HWID string `json:"-"`
 	// Salt is the 64-char lower-hex salt.
 	Salt string `json:"-"`
 	// MAC is the MAC the HWID was derived from.
@@ -200,8 +200,8 @@ func (m *Manager) Path() string {
 // (env WELLBOARD_DEV_MAC, <dir>/wellboard-dev-mac) apply only when Dev is
 // set; production always uses real MAC discovery.
 func (m *Manager) Load() (*Identity, error) {
-	if id, err := m.readFile(); err == nil {
-		return id, nil
+	if id, err := m.readFile(); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return id, err
 	}
 	return m.Generate()
 }
@@ -268,9 +268,7 @@ func (m *Manager) mac() (string, error) {
 	return DiscoverMAC()
 }
 
-// readFile loads a previously stored identity. A malformed file is an
-// error (the caller falls back to Generate); a missing file is too — Load
-// treats both as "generate the first one".
+// A damaged identity requires explicit recovery, not another device slot.
 func (m *Manager) readFile() (*Identity, error) {
 	data, err := os.ReadFile(m.Path())
 	if err != nil {

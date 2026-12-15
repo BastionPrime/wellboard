@@ -24,7 +24,7 @@ type Source struct {
 }
 type Version struct {
 	Path               string `json:"-"`
-	ETag, LastModified string
+	ETag, LastModified string `json:"-"`
 	Size               int64
 	SHA256             string
 	Checked            time.Time
@@ -84,6 +84,22 @@ func (l Loader) Stage(ctx context.Context, s Source, old Version) (Version, erro
 		}
 		if resp.StatusCode == 304 && conditional {
 			resp.Body.Close()
+			if old.Size > s.MaxExpanded {
+				return old, ErrSize
+			}
+			f, err := os.Open(old.Path)
+			if err != nil {
+				return old, ErrInvalid
+			}
+			hash := sha256.New()
+			n, err := io.Copy(hash, io.LimitReader(f, old.Size+1))
+			f.Close()
+			if err != nil || n != old.Size || !strings.EqualFold(old.SHA256, fmt.Sprintf("%x", hash.Sum(nil))) || l.Validate(ctx, s.Format, old.Path) != nil {
+				return old, ErrInvalid
+			}
+			if ctx.Err() != nil {
+				return old, ctx.Err()
+			}
 			old.Checked = time.Now().UTC()
 			return old, nil
 		}
@@ -136,6 +152,9 @@ func (l Loader) Stage(ctx context.Context, s Source, old Version) (Version, erro
 	}
 	if l.Validate(ctx, s.Format, v.Path) != nil {
 		return old, ErrInvalid
+	}
+	if ctx.Err() != nil {
+		return old, ctx.Err()
 	}
 	v.Checked = time.Now().UTC()
 	keep = true

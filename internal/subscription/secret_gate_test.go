@@ -35,7 +35,7 @@ func TestUpdateRoundTokenedURLLogsNoSecret(t *testing.T) {
 	f := &mockFetcher{err: errors.New(`subscription: network: Get "` + tokenedURL + `": dial tcp 1.2.3.4:443: connect: connection refused`)}
 	r := &applog.RedactedLogger{}
 	u := &Updater{
-		Fetcher: f, Store: &fakeStore{st},
+		Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st),
 		HWID: "ABCDEFGHJKLM0123456789",
 		Log:  r.Log,
 	}
@@ -58,7 +58,7 @@ func TestUpdateOneTokenedURLLogsNoSecret(t *testing.T) {
 	f := &mockFetcher{err: errors.New(`subscription: network: Get "` + tokenedURL + `": x509: certificate signed by unknown authority`)}
 	r := &applog.RedactedLogger{}
 	u := &Updater{
-		Fetcher: f, Store: &fakeStore{st},
+		Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st),
 		HWID: "ABCDEFGHJKLM0123456789",
 		Log:  r.Log,
 	}
@@ -80,7 +80,7 @@ func TestUpdateRoundSuccessTokenedURLLogsCountsOnly(t *testing.T) {
 	f := &mockFetcher{body: []byte(yamlBody)}
 	r := &applog.RedactedLogger{}
 	u := &Updater{
-		Fetcher: f, Store: &fakeStore{st},
+		Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st),
 		HWID: "ABCDEFGHJKLM0123456789",
 		Log:  r.Log,
 	}

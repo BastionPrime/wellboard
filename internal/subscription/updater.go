@@ -2,6 +2,8 @@ package subscription
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,24 +19,25 @@ import (
 // *store.Store).
 type Store interface {
 	Load() (*model.State, error)
-	Save(st *model.State) error
 }
 
 // Updater performs subscription update rounds: fetch every enabled
-// subscription, parse, merge into the state, persist. Failed sources
+// subscription, parse, merge into a private candidate, submit. Failed sources
 // record last_error and KEEP their servers (5.7.4: network failure never
 // deletes the old list; NFR-5).
 type Updater struct {
 	mu sync.Mutex
 	// Submit delegates persistence and safe apply to the v2 coordinator.
 	Submit func(context.Context, *Candidate) error
+	// ExpectedSHA256 is supplied by trusted source configuration, not the response.
+	ExpectedSHA256 map[string]string `json:"-"`
 	// Fetcher pulls subscription bodies (production: *Client).
 	Fetcher Fetcher
-	// Store persists the merged state between rounds.
+	// Store provides the current state; only the coordinator may publish.
 	Store Store
 	// HWID is the device hardware ID sent with every request (FR-2.3).
 	// When empty, the updater lazily resolves it via the hwid Manager.
-	HWID string
+	HWID string `json:"-"`
 	// HWIDManager resolves the HWID when HWID is empty; nil disables
 	// lazy resolution (Update then fails with errNoHWID).
 	HWIDManager *hwid.Manager
@@ -113,13 +116,20 @@ func (u *Updater) UpdateForced(ctx context.Context) (*UpdateResult, error) {
 }
 
 var (
-	ErrRemoved = errors.New("subscription removed")
-	ErrRevoked = errors.New("subscription revoked")
-	ErrExpired = errors.New("subscription expired")
+	ErrIntegrity = errors.New("subscription integrity failure")
+	ErrRemoved   = errors.New("subscription removed")
+	ErrRevoked   = errors.New("subscription revoked")
+	ErrExpired   = errors.New("subscription expired")
 )
 
+type SourceVersion struct {
+	Size   int    `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
 type Candidate struct {
-	State       *model.State `json:"-"`
+	Versions    map[string]SourceVersion `json:"versions"`
+	State       *model.State             `json:"-"`
 	Result      *UpdateResult
 	Changes     map[string]MergeResult
 	Unavailable map[string][]string
@@ -127,9 +137,15 @@ type Candidate struct {
 
 // Prepare never saves. The apply coordinator owns validation and publication.
 func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, force bool) (*Candidate, error) {
-	st := *base
-	st.Servers = append([]model.Server(nil), base.Servers...)
-	st.Sources = append([]model.Source(nil), base.Sources...)
+	// Detach nested routes, groups, source pointers and proxy maps before handing off.
+	data, err := json.Marshal(base)
+	if err != nil || base == nil {
+		return nil, errors.New("invalid subscription snapshot")
+	}
+	var st model.State
+	if json.Unmarshal(data, &st) != nil {
+		return nil, errors.New("invalid subscription snapshot")
+	}
 	hw, err := u.resolveHWID()
 	if err != nil {
 		return nil, err
@@ -137,7 +153,7 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 	dev := u.resolveDevice()
 	now := u.now()
 	res := &UpdateResult{Errors: map[string]string{}, Servers: map[string]int{}}
-	c := &Candidate{State: &st, Result: res, Changes: map[string]MergeResult{}, Unavailable: map[string][]string{}}
+	c := &Candidate{Versions: map[string]SourceVersion{}, State: &st, Result: res, Changes: map[string]MergeResult{}, Unavailable: map[string][]string{}}
 	found := false
 	for i := range st.Sources {
 		src := &st.Sources[i]
@@ -154,6 +170,16 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 		body, h, e := u.Fetcher.Fetch(ctx, src.URL, hw, dev)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if e == nil && len(body) > maxBodyBytes {
+			e = ErrBodyTooLarge
+		}
+		var version SourceVersion
+		if e == nil {
+			version = SourceVersion{Size: len(body), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+			if want := u.ExpectedSHA256[src.ID]; want != "" && !strings.EqualFold(want, version.SHA256) {
+				e = ErrIntegrity
+			}
 		}
 		info := ParseUserInfo(h.Userinfo)
 		if e == nil && info != nil && info.Expire > 0 && now.Unix() >= info.Expire {
@@ -185,6 +211,7 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 			}
 			u.logf("source %s: update failed: %s", src.ID, *src.LastError)
 		} else {
+			c.Versions[src.ID] = version
 			merge := Merge(&st, src.ID, proxies)
 			c.Changes[src.ID] = merge
 			src.LastError = nil
@@ -221,7 +248,8 @@ func (u *Updater) UpdateOne(ctx context.Context, id string) (*UpdateResult, erro
 	return u.syncStore(ctx, id, true)
 }
 
-// Compatibility adapter for the v1 source store, not an active profile.
+var ErrNoCoordinator = errors.New("subscription candidate coordinator unavailable")
+
 func (u *Updater) syncStore(ctx context.Context, id string, force bool) (*UpdateResult, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -234,12 +262,14 @@ func (u *Updater) syncStore(ctx context.Context, id string, force bool) (*Update
 		return nil, err
 	}
 	if len(c.Unavailable) > 0 {
-		if u.Submit != nil {
-			return c.Result, u.Submit(ctx, c)
+		if u.Submit == nil {
+			return c.Result, ErrNoCoordinator
 		}
-		if err = u.Store.Save(c.State); err == nil {
-			*base = *c.State
+		if ctx.Err() != nil {
+			return c.Result, ctx.Err()
 		}
+		return c.Result, u.Submit(ctx, c)
+
 	}
 	return c.Result, err
 }
@@ -289,7 +319,7 @@ func errString(err error) *string {
 // and the Log callback, so a secret token can never reach logs or the API
 // surface).
 func redactError(err error) string {
-	for _, safe := range []error{ErrExpired, ErrRemoved, ErrRevoked, ErrHWIDLimit, ErrForbidden, ErrNotFound, ErrEmptySubscription, ErrBodyTooLarge, ErrUnknownFormat} {
+	for _, safe := range []error{ErrIntegrity, ErrExpired, ErrRemoved, ErrRevoked, ErrHWIDLimit, ErrForbidden, ErrNotFound, ErrEmptySubscription, ErrBodyTooLarge, ErrUnknownFormat} {
 		if errors.Is(err, safe) {
 			return safe.Error()
 		}

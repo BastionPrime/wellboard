@@ -145,11 +145,8 @@ func (m *Monitor) check(ctx context.Context, c Card) Health {
 	case "", "AUTO":
 		b = Binding{Mode: "AUTO"}
 	case "PIN":
-		if b.WAN == "" || m.WANAvailable == nil || !m.WANAvailable(b.WAN) {
-			h.State = WANDown
-			h.Successes = 0
-			h.Failure = "wan"
-			return h
+		if m.missing(b) {
+			return h.lostWAN()
 		}
 	default:
 		h.State = Disabled
@@ -158,6 +155,9 @@ func (m *Monitor) check(ctx context.Context, c Card) Health {
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	r := m.Core.Probe(probe, c.ID, b)
+	if b.Mode == "PIN" && m.missing(b) {
+		return h.lostWAN()
+	}
 	if probe.Err() != nil {
 		r.Destination = false
 	}
@@ -200,18 +200,57 @@ func (m *Monitor) Check(ctx context.Context, cards []Card) <-chan Card {
 func (m *Monitor) Run(ctx context.Context, events <-chan struct{}, snapshot func() []Card, report func(Card)) {
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
-	for {
-		for c := range m.Check(ctx, snapshot()) {
-			report(c)
+	var results <-chan Card
+	var cancel context.CancelFunc
+	start := func(notify bool) {
+		if cancel != nil {
+			cancel()
 		}
+		round, stop := context.WithCancel(ctx)
+		cancel = stop
+		cards := snapshot()
+		if notify {
+			// Publish missing pins without waiting for either Core slot.
+			pending := make([]Card, 0, len(cards))
+			for _, c := range cards {
+				if c.Binding.Mode == "PIN" && m.missing(c.Binding) {
+					if c.Health.State != Disabled && c.Health.State != Expired && c.Health.State != Removed {
+						c.Health = c.Health.lostWAN()
+						report(c)
+					}
+				} else {
+					pending = append(pending, c)
+				}
+			}
+			cards = pending
+		}
+		results = m.Check(round, cards)
+	}
+	start(true)
+	defer func() { cancel() }()
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
 		case _, ok := <-events:
 			if !ok {
 				return
 			}
+			start(true)
+		case <-t.C:
+			if results == nil {
+				start(false)
+			}
+		case c, ok := <-results:
+			if !ok {
+				results = nil
+				continue
+			}
+			report(c)
 		}
 	}
 }
+func (m *Monitor) missing(b Binding) bool {
+	return b.WAN == "" || m.WANAvailable == nil || !m.WANAvailable(b.WAN)
+}
+func (h Health) lostWAN() Health { h.State = WANDown; h.Successes = 0; h.Failure = "wan"; return h }

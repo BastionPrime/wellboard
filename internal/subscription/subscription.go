@@ -225,7 +225,7 @@ func mihomoPathCandidates(rawURL string) []string {
 	if i := strings.Index(rawURL, "?"); i >= 0 {
 		base, query = rawURL[:i], rawURL[i:]
 	}
-	seg := trimmed
+	seg := strings.TrimRight(base, "/")
 	if i := strings.LastIndex(seg, "/"); i >= 0 {
 		seg = seg[i+1:]
 	}

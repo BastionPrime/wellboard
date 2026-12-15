@@ -139,19 +139,18 @@ func TestManagerProdPermissions(t *testing.T) {
 	}
 }
 
-func TestManagerMalformedFileRegenerates(t *testing.T) {
+func TestManagerMalformedFilePreserved(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "hwid"), []byte("garbage\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := NewManager(dir, false)
 	m.MAC = "aa:bb:cc:dd:ee:ff"
-	id, err := m.Load()
-	if err != nil {
-		t.Fatalf("Load must recover from a malformed file: %v", err)
+	if _, err := m.Load(); err == nil {
+		t.Fatal("damaged identity accepted")
 	}
-	if !ValidPattern.MatchString(id.HWID) {
-		t.Fatalf("recovered hwid invalid: %q", id.HWID)
+	if b, err := os.ReadFile(m.Path()); err != nil || string(b) != "garbage\n" {
+		t.Fatal("damaged identity overwritten")
 	}
 }
 
