@@ -67,7 +67,10 @@ func (l Local) Health(ctx context.Context, p Plan) error {
 	if err != nil {
 		return err
 	}
-	if err = l.Core.VerifyManifest(ctx, core); err != nil {
+	// Install already confirmed the identity via PUT 204 or reconciliation.
+	// An unavailable read cannot contradict it; a verified mismatch still can.
+	installed, _ := ctx.Value(installedKey{}).(bool)
+	if err = l.Core.VerifyManifest(ctx, core); err != nil && !(installed && errors.Is(err, coreclient.ErrManifestUnknown)) {
 		return err
 	}
 	if e := l.Core.Health(ctx); e != nil {

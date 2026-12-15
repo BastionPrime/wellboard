@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wellboard/wellboard/internal/coreclient"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/store"
 )
@@ -118,6 +119,7 @@ func prepare(c Change, rev uint64) (store.Snapshot, Plan, error) {
 }
 
 type baselineKey struct{}
+type installedKey struct{}
 
 // Bootstrap records an already running, verified baseline, never a draft.
 func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
@@ -234,10 +236,15 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 	err = m.runtime.Install(ctx, p)
 	if err == nil && ctx.Err() == nil {
 		m.state("HEALTH_CHECK")
-		err = m.runtime.Health(ctx, p)
+		err = m.runtime.Health(context.WithValue(ctx, installedKey{}, true), p)
 	}
 	if err == nil {
 		err = ctx.Err()
+	}
+	if errors.Is(err, coreclient.ErrManifestUnknown) {
+		// APPLYING is already durable. Keep the pending obligation for Recover.
+		err = m.emergency(err)
+		return m.Status(), err
 	}
 	if err != nil {
 		err = errors.Join(err, m.rollback(j))
@@ -358,7 +365,7 @@ func (m *SafeManager) rollback(j store.Journal) error {
 		return m.emergency(err)
 	}
 	if err = m.runtime.Install(ctx, p); err == nil {
-		err = m.runtime.Health(ctx, p)
+		err = m.runtime.Health(context.WithValue(ctx, installedKey{}, true), p)
 	}
 	if err == nil {
 		err = ctx.Err()

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -360,5 +361,52 @@ func TestCoreRollback(t *testing.T) {
 	}
 	if st, err = m.Begin(12, next, true); err != nil || st.Revision != 13 || !slices.Equal(net.prepared, []uint64{11, 12, 13}) {
 		t.Fatal(st, err, net.prepared)
+	}
+
+	if bin := os.Getenv("WB_MANAGER_TEST_BIN"); bin != "" {
+		cmd := exec.Command(bin, "-test.run=^TestSSManager$", "-test.v")
+		cmd.Env = append(os.Environ(), "WB_TEST_VAULT="+h.vault)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		t.Log(string(out))
+	}
+	for _, tc := range []struct {
+		name           string
+		base, revision uint64
+		state          string
+		cause          error
+	}{
+		{"GETOvertakesPUT", 13, 14, "COMMITTED", nil},
+		{"MissingPUT", 14, 16, "ROLLED_BACK", coreclient.ErrManifestMismatch},
+		{"AcknowledgedPUTNoGET", 16, 17, "COMMITTED", nil},
+		{"LostResponseTemporaryGETFailure", 17, 18, "COMMITTED", nil},
+		{"LostResponseInvalidGET", 18, 19, "RECOVERY_REQUIRED", coreclient.ErrManifestUnknown},
+	} {
+		if !t.Run(tc.name, func(t *testing.T) {
+			st, err := m.Begin(tc.base, next, true)
+			if !errors.Is(err, tc.cause) || st.Revision != tc.revision || st.State != tc.state {
+				t.Fatal(st, err)
+			}
+			j, err := vault.Read()
+			if err != nil || j.Pending != (tc.state == "RECOVERY_REQUIRED") || j.Pending && (j.Transaction != st.ID || j.RollbackRevision != 0 || j.Result != "APPLYING") {
+				t.Fatal(j, err)
+			}
+		}) {
+			return
+		}
+		if tc.revision == 18 {
+			t.Run("SameRevisionWrongSHA", func(t *testing.T) {
+				expected.Revision = 18
+				expected.SHA256 = strings.Repeat("0", 64)
+				if err := client.VerifyManifest(ctx, encode(t, expected)); !errors.Is(err, coreclient.ErrManifestMismatch) {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+	if !slices.Equal(net.prepared, []uint64{11, 12, 13, 14, 15, 16, 17, 18, 19}) {
+		t.Fatal(net.prepared)
 	}
 }

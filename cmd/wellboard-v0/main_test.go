@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"github.com/wellboard/wellboard/internal/apply"
 	c "github.com/wellboard/wellboard/internal/contracts"
+	"github.com/wellboard/wellboard/internal/coreclient"
 	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/netclient"
 	"github.com/wellboard/wellboard/internal/store"
 	"os"
 	"sort"
@@ -80,4 +82,54 @@ func TestLifecycle(t *testing.T) {
 	if samples[189] > 250*time.Millisecond {
 		t.Fatal("slow")
 	}
+}
+
+func TestSSManager(t *testing.T) {
+	root := os.Getenv("WB_TEST_HOME")
+	if root == "" {
+		t.Skip("run via TestHelperSocket")
+	}
+	old := helper
+	helper = os.Getenv("WB_PROFILE_BIN")
+	defer func() { helper = old }()
+	rt := apply.Local{Core: coreclient.New(root + "/core.sock"), Network: netclient.Client{}, Compile: compile, Probe: probe}
+	if err := rt.Core.Health(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m, err := manager(mock{}, store.Vault{Root: os.Getenv("WB_TEST_VAULT")}, rt, resolve, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(name string, r c.Request) c.Reply {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := m.Call(context.Background(), "0123456789abcdef0123456789abcdef", name, b)
+		for i := 0; i < 1000; i++ {
+			task, ok := rep.Data.(c.Task)
+			if !ok {
+				return rep
+			}
+			if task.State != "running" {
+				return c.Reply{Error: task.Error, Data: task.Result}
+			}
+			time.Sleep(time.Millisecond)
+			b, _ = json.Marshal(c.Request{ID: task.ID})
+			rep = m.Call(context.Background(), "0123456789abcdef0123456789abcdef", "tasks.get", b)
+		}
+		t.Fatal("timeout")
+		return c.Reply{}
+	}
+	p := call("config.get", c.Request{}).Data.(model.Profile)
+	p.Servers = []model.ProfileServer{{ID: "edge", Name: "S", Type: "ss", SecretRef: "private"}}
+	p.DefaultAction = model.RouteAction{Kind: "SERVER", TargetID: "edge"}
+	check := func(rep c.Reply) {
+		if rep.Data != nil || rep.Error == nil || rep.Error.Code != "invalid_profile" || rep.Error.Message != "ss не поддерживается Core v0" {
+			t.Fatal(rep.Error, rep.Data)
+		}
+	}
+	check(call("config.validate", c.Request{Profile: &p}))
+	d := call("config.save", c.Request{Profile: &p, Revision: p.Revision}).Data.(c.Draft)
+	check(call("config.apply", c.Request{Revision: d.Revision}))
 }

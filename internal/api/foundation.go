@@ -41,7 +41,8 @@ func NewManager(a c.Access, s c.Store) *Manager {
 }
 
 var moduleTypes = map[string]any{
-	"config.confirm": c.Transaction{}, "config.abort": c.Transaction{}, "config.transaction": c.Transaction{},
+	"config.validate": c.Valid{},
+	"config.confirm":  c.Transaction{}, "config.abort": c.Transaction{}, "config.transaction": c.Transaction{},
 	"status": c.Status{}, "diagnostics.run": c.Diagnostics{}, "servers.check": c.Check{}, "subscriptions.refresh": c.Revision{}, "connections.list": c.Connections{}, "connections.close": c.Closed{}, "routes.explain": c.Route{}, "backup.export_secrets": c.EncryptedBackup{}}
 
 // Register during startup, before serving calls.
@@ -55,6 +56,8 @@ func (m *Manager) Register(method string, module c.Module) error {
 func fault(code string) c.Reply { return c.Reply{Error: &c.Fault{Code: code}} }
 func answer(data any, err error) c.Reply {
 	switch {
+	case errors.Is(err, c.ErrUnsupportedSS):
+		return c.Reply{Error: &c.Fault{Code: "invalid_profile", Message: c.ErrUnsupportedSS.Error()}}
 	case errors.Is(err, c.ErrConflict):
 		return fault("conflict")
 	case errors.Is(err, context.DeadlineExceeded):
@@ -182,8 +185,8 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	return answer(task, nil)
 }
 func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.Reply {
-	if name == "config.validate" {
-		return answer(c.Valid{Valid: true}, nil)
+	if name == "config.validate" && r.Profile == nil {
+		return fault("invalid")
 	}
 	if mod := m.modules[name]; mod != nil {
 		data, err := mod.Run(ctx, name, r)

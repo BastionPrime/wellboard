@@ -16,13 +16,14 @@ import (
 	"github.com/metacubex/mihomo/rules/common"
 	"github.com/wellboard/wellboard/internal/apply"
 	"github.com/wellboard/wellboard/internal/cli"
+	"github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/lan"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/routing"
 	"github.com/wellboard/wellboard/internal/store"
 )
 
-var errSS = errors.New("ss не поддерживается Core v0")
+var errSS = contracts.ErrUnsupportedSS
 
 type helper struct{ current, vault, artifacts, leases string }
 
@@ -43,7 +44,16 @@ func main() {
 }
 
 func (h helper) run(op string, in io.Reader, out io.Writer) error {
-	if op == "resolve" {
+	if op == "validate" {
+		// Stage pins privately, never publish artifacts or change the live vault.
+		dir, err := os.MkdirTemp("", "wb-validate-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		h.vault = dir
+	}
+	if op == "resolve" || op == "validate" {
 		p, err := cli.ReadProfile(in)
 		if err != nil {
 			return err
@@ -62,6 +72,13 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 		}
 		if err := h.pinProxies(p, pins, targets(c)); err != nil {
 			return err
+		}
+		if op == "validate" {
+			a, body, err := h.project(p, c, pins)
+			if err != nil {
+				return err
+			}
+			return check(a, body)
 		}
 		return json.NewEncoder(out).Encode(map[string]map[string]string{"sources": pins})
 	}

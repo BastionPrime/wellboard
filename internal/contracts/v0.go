@@ -63,7 +63,8 @@ type Reply struct {
 }
 
 type Fault struct {
-	Code string `json:"code"`
+	Message string `json:"message,omitempty"`
+	Code    string `json:"code"`
 }
 
 type Task struct {
@@ -143,5 +144,7 @@ type Route struct {
 	Available bool                  `json:"available"`
 	WAN       string                `json:"wan"`
 }
+
+var ErrUnsupportedSS = errors.New("ss не поддерживается Core v0")
 
 var ErrConflict = errors.New("revision conflict")

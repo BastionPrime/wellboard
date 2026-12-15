@@ -40,6 +40,9 @@ func manager(access c.Access, v store.Vault, rt apply.Runtime, resolve func(cont
 	}
 	adapter := apply.Adapter[model.Profile, model.ApplyTransaction]{Manager: sm, Resolve: resolve}
 	m := api.NewManager(access, adapter)
+	if err := m.Register("config.validate", profileValidator{}); err != nil {
+		return nil, err
+	}
 	for _, name := range []string{"config.transaction", "config.confirm", "config.abort"} {
 		if err := m.Register(name, sm); err != nil {
 			return nil, err
@@ -131,7 +134,14 @@ func main() {
 
 // Optional trusted local compiler. No shell, no secrets in argv, no fallback
 // to the legacy generator. Missing helper blocks activation, including restore.
-const helper = "/usr/libexec/wellboard/profile"
+type profileValidator struct{}
+
+func (profileValidator) Run(ctx context.Context, _ string, r c.Request) (any, error) {
+	err := invoke(ctx, "validate", r.Profile, nil)
+	return c.Valid{Valid: err == nil}, err
+}
+
+var helper = "/usr/libexec/wellboard/profile"
 
 func invoke(ctx context.Context, op string, in, out any) error {
 	raw, e := json.Marshal(in)
@@ -141,8 +151,17 @@ func invoke(ctx context.Context, op string, in, out any) error {
 	cmd := exec.CommandContext(ctx, helper, op)
 	cmd.Stdin = bytes.NewReader(raw)
 	cmd.WaitDelay = time.Second
+	// Never forward arbitrary stderr, even from a trusted local executable.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	diagnostic := func(err error) error {
+		if err != nil && stderr.String() == c.ErrUnsupportedSS.Error()+"\n" {
+			return c.ErrUnsupportedSS
+		}
+		return err
+	}
 	if out == nil {
-		return cmd.Run()
+		return diagnostic(cmd.Run())
 	}
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
@@ -154,7 +173,7 @@ func invoke(ctx context.Context, op string, in, out any) error {
 	b, e := io.ReadAll(io.LimitReader(pipe, 8<<20+1))
 	pipe.Close()
 	if err := cmd.Wait(); err != nil || e != nil || len(b) > 8<<20 {
-		return errors.New("profile helper failed")
+		return diagnostic(errors.New("profile helper failed"))
 	}
 	return json.Unmarshal(b, out)
 }

@@ -1,12 +1,15 @@
 package route
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/metacubex/http"
 	C "github.com/metacubex/mihomo/constant"
@@ -32,9 +35,52 @@ func TestHelperSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := router(false, "", "", Cors{}, true)
-	var dropped atomic.Bool
+	var dropped, overtaken atomic.Bool
+	var missing, temporary, unavailable atomic.Int32
+	var delaying atomic.Bool
 	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rev, _, _ := executor.ActiveManifest()
+		if r.Method == "PUT" {
+			switch rev {
+			case 13:
+				// Buffer the accepted PUT before the client times out.
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					panic(err)
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				delaying.Store(true)
+				time.Sleep(4250 * time.Millisecond)
+				delaying.Store(false)
+			case 14:
+				if missing.Add(1) == 1 {
+					panic(http.ErrAbortHandler)
+				}
+			}
+		}
+		if r.Method == "GET" && r.URL.Path == "/v0/config" {
+			switch rev {
+			case 13:
+				if delaying.Load() {
+					overtaken.Store(true)
+				}
+			case 17:
+				unavailable.Add(1)
+				w.WriteHeader(404)
+				return
+			case 18:
+				if temporary.Add(1) <= 2 {
+					panic(http.ErrAbortHandler)
+				}
+			case 19:
+				w.Write([]byte(`{"revision":19}`))
+				return
+			}
+		}
 		handler.ServeHTTP(w, r)
+		if r.Method == "PUT" && (rev == 17 || rev == 18) {
+			panic(http.ErrAbortHandler)
+		}
 		if r.Method == "PUT" {
 			if rev, _, ok := executor.ActiveManifest(); ok && rev == 11 && dropped.CompareAndSwap(false, true) {
 				panic(http.ErrAbortHandler)
@@ -50,7 +96,11 @@ func TestHelperSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, string(out))
 	}
-	if rev, _, ok := executor.ActiveManifest(); !ok || rev != 13 || !dropped.Load() || len(tunnel.Rules()) != 1 {
+	t.Log(string(out))
+	if !overtaken.Load() || missing.Load() != 2 || temporary.Load() < 3 || unavailable.Load() == 0 {
+		t.Fatal("fault injection not exercised", overtaken.Load(), missing.Load(), temporary.Load(), unavailable.Load())
+	}
+	if rev, _, ok := executor.ActiveManifest(); !ok || rev != 19 || !dropped.Load() || len(tunnel.Rules()) != 1 {
 		t.Fatal("missing rules or dropped response", rev, dropped.Load())
 	}
 }

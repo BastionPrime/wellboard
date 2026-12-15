@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os/exec"
 	"time"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 type Client struct{ http *http.Client }
@@ -95,9 +97,7 @@ func (c *Client) ApplyManifest(ctx context.Context, manifest []byte) error {
 		return err
 	}
 	// PUT may have committed even if the response was lost. Never replay it blindly.
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
-	defer cancel()
-	if e := c.VerifyManifest(check, manifest); e != nil {
+	if e := c.VerifyManifest(context.WithoutCancel(ctx), manifest); e != nil {
 		return errors.Join(err, e)
 	}
 	return nil
@@ -112,16 +112,62 @@ type identity struct {
 	SHA256   string `json:"sha256"`
 }
 
+var (
+	ErrManifestMismatch = errors.New("active core manifest mismatch")
+	ErrManifestUnknown  = errors.New("active core manifest unknown")
+)
+
+func (id identity) valid() bool {
+	if id.Revision == 0 || id.Revision >= 1<<53 || len(id.SHA256) != 64 {
+		return false
+	}
+	for _, ch := range id.SHA256 {
+		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) VerifyManifest(ctx context.Context, manifest []byte) error {
-	var want, got identity
-	if json.Unmarshal(manifest, &want) != nil || want.Revision == 0 || len(want.SHA256) != 64 {
-		return errors.New("invalid manifest identity")
+	var want, previous identity
+	if json.Unmarshal(manifest, &want) != nil || !want.valid() {
+		return ErrManifestUnknown
 	}
-	if err := c.request(ctx, http.MethodGet, "v0/config", nil, &got); err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	// GET can overtake artifact reads before the executor lock. Require two
+	// identical, valid observations at the end of the window, not a stale GET.
+	const attempts = 7
+	delay := 50 * time.Millisecond
+	for i := 0; i < attempts; i++ {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.Join(ErrManifestUnknown, ctx.Err())
+			case <-time.After(delay):
+			}
+			delay = min(2*delay, 800*time.Millisecond)
+		}
+		attempt, stop := context.WithTimeout(ctx, 600*time.Millisecond)
+		var raw json.RawMessage
+		err := c.request(attempt, http.MethodGet, "v0/config", nil, &raw)
+		stop()
+		var got identity
+		if err != nil || !model.StrictJSON(raw, &got) || !got.valid() {
+			previous = identity{}
+			if i == attempts-1 {
+				return errors.Join(ErrManifestUnknown, err)
+			}
+			continue
+		}
+		if got == want {
+			return nil
+		}
+		if i == attempts-1 && previous == got {
+			return ErrManifestMismatch
+		}
+		previous = got
 	}
-	if got != want {
-		return errors.New("active core manifest mismatch")
-	}
-	return nil
+	return ErrManifestUnknown
 }
