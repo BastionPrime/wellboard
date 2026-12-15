@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,10 +11,9 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
-	"strings"
+
 	"sync"
 	"time"
-	"unicode/utf8"
 )
 
 var catalog = c.Methods()
@@ -42,7 +40,9 @@ func NewManager(a c.Access, s c.Store) *Manager {
 	return &Manager{access: a, store: s, modules: map[string]c.Module{}, jobs: map[string]job{}, slots: make(chan struct{}, 4)}
 }
 
-var moduleTypes = map[string]any{"status": c.Status{}, "diagnostics.run": c.Diagnostics{}, "servers.check": c.Check{}, "subscriptions.refresh": c.Revision{}, "connections.list": c.Connections{}, "connections.close": c.Closed{}, "routes.explain": c.Route{}, "backup.export_secrets": c.EncryptedBackup{}}
+var moduleTypes = map[string]any{
+	"config.confirm": c.Transaction{}, "config.abort": c.Transaction{}, "config.transaction": c.Transaction{},
+	"status": c.Status{}, "diagnostics.run": c.Diagnostics{}, "servers.check": c.Check{}, "subscriptions.refresh": c.Revision{}, "connections.list": c.Connections{}, "connections.close": c.Closed{}, "routes.explain": c.Route{}, "backup.export_secrets": c.EncryptedBackup{}}
 
 // Register during startup, before serving calls.
 func (m *Manager) Register(method string, module c.Module) error {
@@ -68,43 +68,10 @@ func answer(data any, err error) c.Reply {
 	}
 	return c.Reply{Data: data}
 }
-func validJSON(d *json.Decoder, depth int) bool {
-	if depth > 16 {
-		return false
-	}
-	tok, e := d.Token()
-	if e != nil || tok == nil {
-		return false
-	}
-	switch tok {
-	case json.Delim('{'):
-		seen := map[string]bool{}
-		for d.More() {
-			key, e := d.Token()
-			k, ok := key.(string)
-			if k != strings.ToLower(k) {
-				return false
-			}
-			if e != nil || !ok || seen[k] || !validJSON(d, depth+1) {
-				return false
-			}
-			seen[k] = true
-		}
-		_, e = d.Token()
-	case json.Delim('['):
-		for d.More() {
-			if !validJSON(d, depth+1) {
-				return false
-			}
-		}
-		_, e = d.Token()
-	}
-	return e == nil
-}
 func decodeCall(method string, s c.Method, raw []byte) (c.Request, bool) {
 	var r c.Request
 	var fields map[string]json.RawMessage
-	if !utf8.Valid(raw) || !validJSON(json.NewDecoder(bytes.NewReader(raw)), 0) || json.Unmarshal(raw, &fields) != nil || fields == nil {
+	if !model.StrictJSON(raw, &r) || json.Unmarshal(raw, &fields) != nil || fields == nil {
 		return r, false
 	}
 	for k := range fields {
@@ -112,13 +79,8 @@ func decodeCall(method string, s c.Method, raw []byte) (c.Request, bool) {
 			return r, false
 		}
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(&r) != nil {
-		return r, false
-	}
 	for _, k := range s.Fields {
-		if fields[k] == nil && method != "connections.list" && k != "device_id" {
+		if fields[k] == nil && method != "connections.list" && !(method == "routes.explain" && k != "destination") {
 			return r, false
 		}
 	}
@@ -130,13 +92,16 @@ func decodeCall(method string, s c.Method, raw []byte) (c.Request, bool) {
 	if fields["revision"] != nil && (r.Revision == 0 || r.Revision >= 1<<53) {
 		return r, false
 	}
+	if fields["since"] != nil && !model.ValidID(r.Since) || fields["port"] != nil && r.Port == 0 || fields["family"] != nil && r.Family != 4 && r.Family != 6 || fields["protocol"] != nil && r.Protocol == "" {
+		return r, false
+	}
 	if method == "routes.explain" && !model.ValidDomain(r.Destination) {
-		if _, e := netip.ParseAddr(r.Destination); e != nil {
+		if ip, e := netip.ParseAddr(r.Destination); e != nil || ip.Zone() != "" {
 			return r, false
 		}
 	}
 	if r.IP != "" {
-		if _, e := netip.ParseAddr(r.IP); e != nil {
+		if ip, e := netip.ParseAddr(r.IP); e != nil || ip.Zone() != "" {
 			return r, false
 		}
 	}
@@ -200,7 +165,10 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 		defer func() { <-m.slots }()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(spec.Seconds)*time.Second)
 		defer cancel()
-		result := m.execute(ctx, sid, method, r)
+		result := fault("forbidden")
+		if m.access.Allowed(ctx, sid, method) {
+			result = m.execute(ctx, sid, method, r)
+		}
 		j.task.State = "done"
 		j.task.Result = result.Data
 		if result.Error != nil {
@@ -226,6 +194,9 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 			return answer(nil, err)
 		}
 		if reflect.TypeOf(data) != reflect.TypeOf(moduleTypes[name]) {
+			return fault("unavailable")
+		}
+		if page, ok := data.(c.Connections); ok && !validPage(page, r) {
 			return fault("unavailable")
 		}
 		return answer(data, nil)
@@ -278,6 +249,9 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		if !slices.Equal(p.Subscriptions, r.Profile.Subscriptions) && !m.access.Allowed(ctx, sid, "subscriptions.refresh") {
 			return fault("forbidden")
 		}
+		if m.sequence >= (1<<53)-1 || ctx.Err() != nil {
+			return fault("unavailable")
+		}
 		m.sequence++
 		r.Profile.Revision = m.sequence
 		m.draft = r.Profile
@@ -294,9 +268,32 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		return answer(c.Revision{Revision: m.base}, nil)
 	default:
 		tx, err := m.store.Commit(ctx, m.base, *m.draft)
-		if err == nil {
+		if err == nil && tx.State == "COMMITTED" {
 			m.draft = nil
 		}
 		return answer(tx, err)
 	}
+}
+
+func validPage(p c.Connections, r c.Request) bool {
+	if p.Connections == nil || len(p.Connections) > r.Limit || len(p.Removed) > r.Limit || p.Total < len(p.Connections) || p.Cursor != "" && !model.ValidID(p.Cursor) {
+		return false
+	}
+	if p.BaseCursor != "" && (p.BaseCursor != r.Since || p.Cursor == "") || p.BaseCursor == "" && len(p.Removed) > 0 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, row := range p.Connections {
+		if !model.ValidID(row.ID) || seen[row.ID] {
+			return false
+		}
+		seen[row.ID] = true
+	}
+	for _, id := range p.Removed {
+		if !model.ValidID(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
 }

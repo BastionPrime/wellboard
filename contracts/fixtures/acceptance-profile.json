@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "id": "acceptance",
+  "revision": 1,
+  "subscriptions": [
+    {
+      "id": "sub",
+      "name": "Demo",
+      "enabled": true,
+      "url_ref": "source1"
+    }
+  ],
+  "servers": [
+    {
+      "id": "fi",
+      "name": "FI-1",
+      "subscription_id": "sub",
+      "type": "ss",
+      "disabled": false,
+      "secret_ref": "ref-fi"
+    },
+    {
+      "id": "de",
+      "name": "DE-1",
+      "subscription_id": "sub",
+      "type": "ss",
+      "disabled": false,
+      "secret_ref": "ref-de",
+      "wan_binding_id": "w1"
+    },
+    {
+      "id": "nl",
+      "name": "NL-1",
+      "subscription_id": "sub",
+      "type": "ss",
+      "disabled": false,
+      "secret_ref": "ref-nl",
+      "wan_binding_id": "w2"
+    },
+    {
+      "id": "uk",
+      "name": "UK-1",
+      "subscription_id": "sub",
+      "type": "ss",
+      "disabled": false,
+      "secret_ref": "ref-uk"
+    },
+    {
+      "id": "fr",
+      "name": "FR-1",
+      "subscription_id": "sub",
+      "type": "ss",
+      "disabled": false,
+      "secret_ref": "ref-fr"
+    }
+  ],
+  "server_groups": [],
+  "wan_bindings": [
+    {
+      "id": "w1",
+      "interface": "wan1",
+      "strict": true
+    },
+    {
+      "id": "w2",
+      "interface": "wan2",
+      "strict": true
+    }
+  ],
+  "devices": [
+    {
+      "id": "pc1",
+      "name": "ПК1",
+      "mac": "02:00:00:00:00:01"
+    },
+    {
+      "id": "pc2",
+      "name": "ПК2",
+      "mac": "02:00:00:00:00:02"
+    }
+  ],
+  "device_groups": [],
+  "rule_sources": [],
+  "services": [
+    {
+      "id": "youtube",
+      "name": "youtube",
+      "domains": [
+        "www.youtube.com",
+        "media.googlevideo.com"
+      ],
+      "cidrs": [],
+      "ports": [],
+      "rule_source_ids": []
+    },
+    {
+      "id": "netflix",
+      "name": "netflix",
+      "domains": [
+        "www.netflix.com"
+      ],
+      "cidrs": [],
+      "ports": [],
+      "rule_source_ids": []
+    }
+  ],
+  "rules": [
+    {
+      "id": "DEVICE-BYPASS",
+      "name": "DEVICE-BYPASS",
+      "enabled": true,
+      "priority": 0,
+      "device_ids": [
+        "pc2"
+      ],
+      "device_group_ids": [],
+      "service_ids": [],
+      "failure": {
+        "kind": "BLOCK"
+      },
+      "action": {
+        "kind": "BYPASS"
+      }
+    },
+    {
+      "id": "R-010",
+      "name": "R-010",
+      "enabled": true,
+      "priority": 10,
+      "device_ids": [
+        "pc1"
+      ],
+      "device_group_ids": [],
+      "service_ids": [],
+      "failure": {
+        "kind": "BLOCK"
+      },
+      "action": {
+        "kind": "SERVER",
+        "target_id": "fi"
+      },
+      "exception": true,
+      "condition": {
+        "op": "domain",
+        "value": "www.youtube.com"
+      }
+    },
+    {
+      "id": "R-020",
+      "name": "R-020",
+      "enabled": true,
+      "priority": 20,
+      "device_ids": [
+        "pc1"
+      ],
+      "device_group_ids": [],
+      "service_ids": [
+        "youtube"
+      ],
+      "failure": {
+        "kind": "BLOCK"
+      },
+      "action": {
+        "kind": "SERVER",
+        "target_id": "de"
+      }
+    },
+    {
+      "id": "R-030",
+      "name": "R-030",
+      "enabled": true,
+      "priority": 30,
+      "device_ids": [
+        "pc1"
+      ],
+      "device_group_ids": [],
+      "service_ids": [
+        "netflix"
+      ],
+      "failure": {
+        "kind": "BLOCK"
+      },
+      "action": {
+        "kind": "SERVER",
+        "target_id": "nl"
+      }
+    }
+  ],
+  "default_action": {
+    "kind": "DIRECT"
+  }
+}

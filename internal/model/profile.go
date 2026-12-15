@@ -62,7 +62,15 @@ type RuleSource struct {
 	URLRef string `json:"url_ref"`
 }
 
+type Condition struct {
+	Op       string      `json:"op"`
+	Value    string      `json:"value,omitempty"`
+	Children []Condition `json:"children,omitempty"`
+}
+
 type Rule struct {
+	Condition      *Condition    `json:"condition,omitempty"`
+	Exception      bool          `json:"exception,omitempty"`
 	ID             string        `json:"id"`
 	Name           string        `json:"name"`
 	Priority       int           `json:"priority"`
@@ -102,6 +110,9 @@ type Profile struct {
 }
 
 type Connection struct {
+	Revision        uint64 `json:"revision,omitempty"`
+	Action          string `json:"action,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 	ID              string `json:"id"`
 	DeviceID        string `json:"device_id"`
 	SourceIP        string `json:"source_ip"`
@@ -123,6 +134,7 @@ type Connection struct {
 }
 
 type ApplyTransaction struct {
+	Deadline     string `json:"deadline,omitempty"`
 	ID           string `json:"id"`
 	ProfileID    string `json:"profile_id"`
 	BaseRevision uint64 `json:"base_revision"`

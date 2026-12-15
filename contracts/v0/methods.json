@@ -116,7 +116,10 @@
     "role": "read",
     "fields": [
       "destination",
-      "device_id"
+      "device_id",
+      "protocol",
+      "family",
+      "port"
     ],
     "response": "Route",
     "async_task": false,
@@ -133,7 +136,9 @@
       "rule_id",
       "domain",
       "ip",
-      "protocol"
+      "protocol",
+      "since",
+      "family"
     ],
     "response": "Connections",
     "async_task": false,
@@ -193,6 +198,34 @@
     "response": "Task",
     "async_task": false,
     "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.transaction": {
+    "role": "read",
+    "fields": [],
+    "response": "Transaction",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.confirm": {
+    "role": "apply",
+    "fields": [
+      "id"
+    ],
+    "response": "Transaction",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "config.abort": {
+    "role": "rollback",
+    "fields": [
+      "id"
+    ],
+    "response": "Transaction",
+    "async_task": true,
+    "timeout_seconds": 15,
     "max_bytes": 4096
   }
 }

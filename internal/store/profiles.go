@@ -33,10 +33,13 @@ type Snapshot struct {
 // Journal and history share one rename, so there is no crash window between
 // promoting a profile and clearing the outstanding rollback obligation.
 type Journal struct {
-	History     []Snapshot
-	Transaction string
-	Pending     bool
-	Result      string
+	History                []Snapshot
+	Transaction            string
+	Pending                bool
+	Result                 string
+	CandidateID            string
+	StartedAt, CompletedAt time.Time
+	Checksum               string `json:",omitempty"`
 }
 
 // Vault is owned by a single apply manager. Root must be a dedicated directory.
@@ -80,10 +83,27 @@ func (v Vault) Read() (Journal, error) {
 	if json.Unmarshal(b, &j) != nil || len(j.History) == 0 || len(j.History) > 6 || (j.Pending && j.Transaction == "") {
 		return Journal{}, errors.New("invalid recovery journal")
 	}
+	if j.Checksum != "" {
+		sum := j.Checksum
+		j.Checksum = ""
+		raw, _ := json.Marshal(j)
+		if Digest(raw) != sum {
+			return Journal{}, errors.New("journal checksum mismatch")
+		}
+	}
+	if j.Pending && j.Result != "PREPARED" && j.Result != "APPLYING" || !j.Pending && j.Result != "COMMITTED" && j.Result != "ROLLED_BACK" {
+		return Journal{}, errors.New("invalid journal phase")
+	}
 	return j, nil
 }
 
 func (v Vault) Write(j Journal) error {
+	j.Checksum = ""
+	raw, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	j.Checksum = Digest(raw)
 	b, err := json.Marshal(j)
 	if err != nil {
 		return err
