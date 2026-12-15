@@ -66,3 +66,48 @@ func TestFive(t *testing.T) {
 		t.Fatal(act)
 	}
 }
+
+type blockedCore struct {
+	entered chan Binding
+	release chan struct{}
+}
+
+func (b blockedCore) Probe(_ context.Context, _ string, bind Binding) Result {
+	b.entered <- bind
+	<-b.release
+	return Result{true, true, true, 1}
+}
+func TestWANEventPreemptsBusySlots(t *testing.T) {
+	b := blockedCore{make(chan Binding, 10), make(chan struct{})}
+	defer close(b.release)
+	var online atomic.Bool
+	online.Store(true)
+	m := NewMonitor(b, func(w string) bool { return online.Load() && w == "wan1" })
+	events := make(chan struct{}, 1)
+	reports := make(chan Card, 10)
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	cards := make([]Card, 5)
+	cards[4] = Card{ID: "pinned", Binding: Binding{"PIN", "wan1"}}
+	go m.Run(ctx, events, func() []Card { return cards }, func(c Card) { reports <- c })
+	for i := 0; i < 2; i++ {
+		select {
+		case bind := <-b.entered:
+			if bind.Mode != "AUTO" {
+				t.Fatal(bind)
+			}
+		case <-ctx.Done():
+			t.Fatal("no probe")
+		}
+	}
+	online.Store(false)
+	events <- struct{}{}
+	select {
+	case c := <-reports:
+		if c.ID != "pinned" || c.Health.State != WANDown {
+			t.Fatal(c)
+		}
+	case <-ctx.Done():
+		t.Fatal("event waited for probes")
+	}
+}

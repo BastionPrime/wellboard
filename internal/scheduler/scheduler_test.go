@@ -41,7 +41,7 @@ func testState() *model.State {
 }
 
 func newUpdater(fetch subscription.Fetcher, st *model.State) *subscription.Updater {
-	return &subscription.Updater{Fetcher: fetch, Store: &memStore{st}, HWID: "ABCDEFGHJKLM0123456"}
+	return &subscription.Updater{Fetcher: fetch, Store: &memStore{st}, Submit: func(_ context.Context, c *subscription.Candidate) error { *st = *c.State; return nil }, HWID: "ABCDEFGHJKLM0123456"}
 }
 
 func TestSchedulerManualUpdateNow(t *testing.T) {

@@ -41,6 +41,12 @@ func TestStage(t *testing.T) {
 	if w, e := l.Stage(ctx, s, v); e != nil || w.Path != v.Path {
 		t.Fatal(e)
 	}
+	if err := os.WriteFile(v.Path, []byte("xyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w, e := l.Stage(ctx, s, v); e != ErrInvalid || w != v {
+		t.Fatal("304 accepted corrupt cache")
+	}
 	s.URL = ""
 	s.Local = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(buf.Bytes())), nil }
 	s.SHA256 = "bad"

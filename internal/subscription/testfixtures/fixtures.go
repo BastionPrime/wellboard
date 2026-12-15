@@ -59,6 +59,32 @@ const SubLinks = "vless://8f1c4d2a-3e5f-6a7b-8c9d-0e1f2a3b4c5d@example.com:443?e
 // test/mock-remnawave/main.go for the endpoint list).
 func NewMux() *http.ServeMux {
 	mux := http.NewServeMux()
+	// Public /info projection, @remnawave/backend-contract 2.8.1 and 3.4.21.
+	mux.HandleFunc("/api/sub/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Hwid") != "" || r.URL.RawQuery != "" || r.Header.Get("Accept") != "application/json" {
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/sub/sample/info":
+			w.Write([]byte(`{"response":{"isFound":true,"user":{"shortUuid":"sample","userStatus":"ACTIVE","isActive":true,"expiresAt":"2099-01-02T03:04:05.001Z","trafficUsedBytes":"9007199254740993","trafficLimitBytes":"0"},"links":["secret"],"subscriptionUrl":"secret"}}`))
+		case "/api/sub/missing/info":
+			w.Write([]byte(`{"response":{"isFound":false}}`))
+		case "/api/sub/expired/info":
+			w.Write([]byte(`{"response":{"isFound":true,"user":{"userStatus":"ACTIVE","expiresAt":"2001-01-01T00:00:00Z"}}}`))
+		case "/api/sub/bad/info":
+			w.Write([]byte(`{"response":{"isFound":true,"user":{"userStatus":"ACTIVE","isActive":true,"expiresAt":"2099-01-01T00:00:00Z","trafficUsedBytes":"-1"}}}`))
+		case "/api/sub/deny/info":
+			w.WriteHeader(403)
+		case "/api/sub/gone/info":
+			w.WriteHeader(410)
+		case "/api/sub/broken/info":
+			w.WriteHeader(503)
+		default:
+			w.WriteHeader(404)
+		}
+	})
 
 	// --- normal subscription fixtures ---------------------------------
 
