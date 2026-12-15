@@ -4,13 +4,36 @@ import (
 	"cmp"
 	"fmt"
 	"github.com/wellboard/wellboard/internal/lan"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
 )
 
 func Compile(p Profile, inv Inventory, s Sources) CompileResult {
-	c := CompileResult{sources: s, RuleMap: map[string]string{}, NetworkPlan: NetworkPlan{RequireMAC: true, Bindings: inv, Groups: map[string][]string{}, PolicyRoutes: map[string]string{}}}
+	inv = maps.Clone(inv)
+	for id, d := range inv {
+		d.Addresses = slices.Clone(d.Addresses)
+		slices.SortFunc(d.Addresses, netip.Addr.Compare)
+		d.MACs = slices.Clone(d.MACs)
+		slices.Sort(d.MACs)
+		d.Groups = slices.Clone(d.Groups)
+		slices.Sort(d.Groups)
+		d.Groups = slices.Compact(d.Groups)
+		d.Interfaces = slices.Clone(d.Interfaces)
+		slices.Sort(d.Interfaces)
+		inv[id] = d
+	}
+	c := CompileResult{adapters: map[string]Action{}, sources: s, RuleMap: map[string]string{}, NetworkPlan: NetworkPlan{RequireMAC: true, Bindings: inv, Groups: map[string][]string{}, PolicyRoutes: map[string]string{}}}
+	codes := map[string]bool{}
+	for prefix, cc := range s.GeoIP {
+		if !prefix.IsValid() || prefix.Addr().Is4In6() || prefix != prefix.Masked() || !countryCode.MatchString(cc) {
+			c.Errors = append(c.Errors, "invalid GeoIP snapshot")
+			break
+		}
+		codes[strings.ToUpper(cc)] = true
+	}
+	c.countries = keys(codes)
 	owners := map[netip.Addr]string{}
 	macs := map[string]string{}
 	for _, id := range keys(inv) {
@@ -59,9 +82,13 @@ func Compile(p Profile, inv Inventory, s Sources) CompileResult {
 			c.Errors = append(c.Errors, r.ID+": unsupported pre-interception rule")
 			continue
 		}
+		r.Failover = slices.Clone(r.Failover)
+		if r.Stage <= Exempt {
+			r.When = cloneExpr(r.When)
+		}
 		c.add(r, n)
 	}
-	c.add(Rule{ID: "default", Stage: Default, Action: p.Default, Failover: p.DefaultFailover}, nil)
+	c.add(Rule{ID: "default", Stage: Default, Action: p.Default, Failover: slices.Clone(p.DefaultFailover)}, nil)
 	slices.Sort(c.Affected)
 	c.Affected = slices.Compact(c.Affected)
 	if len(c.Errors) > 0 {
@@ -71,6 +98,13 @@ func Compile(p Profile, inv Inventory, s Sources) CompileResult {
 		c.program = nil
 	}
 	return c
+}
+func cloneExpr(e Expr) Expr {
+	e.Children = slices.Clone(e.Children)
+	for i, x := range e.Children {
+		e.Children[i] = cloneExpr(x)
+	}
+	return e
 }
 func networkExpr(e Expr) bool {
 	if e.Op == "list" || e.Op == "service" {
@@ -159,7 +193,8 @@ func (c *CompileResult) Simulate(f Flow) Decision {
 	f.Domain = domain(f.Domain)
 	f.Protocol = strings.ToUpper(f.Protocol)
 	if f.Device != "" {
-		if _, ok := c.NetworkPlan.Bindings[f.Device]; !ok {
+		dev, ok := c.NetworkPlan.Bindings[f.Device]
+		if !ok || f.MAC != "" && !slices.ContainsFunc(dev.MACs, func(m string) bool { return lan.Identity(m) == lan.Identity(f.MAC) }) {
 			d.Warnings = append(d.Warnings, "unknown device")
 			return d
 		}

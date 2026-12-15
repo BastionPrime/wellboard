@@ -28,6 +28,7 @@ const (
 	Block   = "BLOCK"
 )
 
+// Local execution IR до контракта v0 with stages, predicates and persisted positions.
 type Action struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
@@ -87,6 +88,7 @@ type Endpoint struct {
 type Pool struct {
 	Selected string
 	Members  []string
+	Ordered  bool
 }
 type Geography struct {
 	Routes  map[string]Action
@@ -144,6 +146,8 @@ type CompileResult struct {
 	RuleMap                    map[string]string
 	Errors, Warnings, Affected []string
 	countryGuard               string
+	countries                  []string
+	adapters                   map[string]Action
 	program                    []compiledRule
 	sources                    Sources
 }

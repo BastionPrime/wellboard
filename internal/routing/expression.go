@@ -51,6 +51,7 @@ func logic(op string, parts ...string) string {
 const hostKnown = "DOMAIN-REGEX,.+"
 
 var ipKnown = logic("OR", "IP-CIDR,0.0.0.0/0", "IP-CIDR6,::/0")
+var countryCode = regexp.MustCompile(`^[A-Za-z]{2}$`)
 var tag = regexp.MustCompile(`^[a-zA-Z0-9_@.-]+$`)
 var plain = regexp.MustCompile(`^[a-z0-9_.-]+$`)
 
@@ -156,27 +157,20 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 		n.positive = "DOMAIN-REGEX," + v
 		guard = hostKnown
 	case "geosite":
-		if _, ok := c.sources.GeoSite[v]; !ok || !tag.MatchString(v) {
+		if len(c.sources.GeoSite[v]) == 0 || !tag.MatchString(v) {
 			return nil, bad
 		}
 		n.positive = "GEOSITE," + v
 		guard = hostKnown
 	case "geoip":
-		if len(c.sources.GeoIP) == 0 || !tag.MatchString(v) {
+		if len(c.sources.GeoIP) == 0 || !countryCode.MatchString(v) {
 			return nil, bad
 		}
 		n.value = strings.ToUpper(v)
 		n.positive = "GEOIP," + n.value
 		if c.countryGuard == "" {
-			codes := map[string]bool{}
-			for _, cc := range c.sources.GeoIP {
-				if !tag.MatchString(cc) {
-					return nil, bad
-				}
-				codes[strings.ToUpper(cc)] = true
-			}
 			var tests []string
-			for _, cc := range keys(codes) {
+			for _, cc := range c.countries {
 				tests = append(tests, "GEOIP,"+cc)
 			}
 			c.countryGuard = logic("OR", tests...)
@@ -184,7 +178,7 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 		guard = c.countryGuard
 	case "ip", "source":
 		p, err := prefix(v)
-		if err != nil {
+		if err != nil || p.Addr().Is4In6() {
 			return nil, bad
 		}
 		n.prefix = p
