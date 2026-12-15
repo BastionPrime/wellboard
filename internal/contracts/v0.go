@@ -40,6 +40,9 @@ type Access interface {
 	Allowed(context.Context, string, string) bool
 }
 type Request struct {
+	Since       string         `json:"since,omitempty"`
+	Port        uint16         `json:"port,omitempty"`
+	Family      int            `json:"family,omitempty"`
 	ID          string         `json:"id,omitempty"`
 	Revision    uint64         `json:"revision,omitempty"`
 	Profile     *model.Profile `json:"profile,omitempty"`
@@ -64,6 +67,7 @@ type Fault struct {
 }
 
 type Task struct {
+	Method string `json:"method"`
 	ID     string `json:"id"`
 	State  string `json:"state"`
 	Result any    `json:"result,omitempty"`
@@ -97,6 +101,10 @@ type Rules struct {
 }
 
 type Connections struct {
+	Cursor      string             `json:"cursor,omitempty"`
+	BaseCursor  string             `json:"base_cursor,omitempty"`
+	Removed     []string           `json:"removed,omitempty"`
+	Total       int                `json:"total"`
 	Connections []model.Connection `json:"connections"`
 }
 
@@ -119,6 +127,21 @@ type EncryptedBackup struct {
 type Draft = Revision
 type Profile = model.Profile
 type Transaction = model.ApplyTransaction
-type Route = model.RouteAction
+type RouteStep struct {
+	RuleID  string `json:"rule_id"`
+	Matched bool   `json:"matched"`
+	Reason  string `json:"reason"`
+}
+type Route struct {
+	model.RouteAction
+	RuleID    string                `json:"rule_id"`
+	Trace     model.List[RouteStep] `json:"trace"`
+	Reason    string                `json:"reason"`
+	Warnings  model.List[string]    `json:"warnings"`
+	Primary   model.RouteAction     `json:"primary"`
+	Fallback  model.RouteAction     `json:"fallback"`
+	Available bool                  `json:"available"`
+	WAN       string                `json:"wan"`
+}
 
 var ErrConflict = errors.New("revision conflict")

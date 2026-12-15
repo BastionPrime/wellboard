@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WB-03 draft for WB-01: Connection snapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "action": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "source_ip": {
+      "type": "string"
+    },
+    "source_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "destination_ip": {
+      "type": "string"
+    },
+    "destination_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "domain": {
+      "type": "string"
+    },
+    "protocol": {
+      "enum": [
+        "tcp",
+        "udp"
+      ]
+    },
+    "family": {
+      "enum": [
+        4,
+        6
+      ]
+    },
+    "rule_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "rule_name": {
+      "type": "string"
+    },
+    "server_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        {
+          "const": ""
+        }
+      ]
+    },
+    "wan": {
+      "type": "string"
+    },
+    "failure_action": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "bytes_per_second": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "device_id",
+    "source_ip",
+    "source_port",
+    "destination_ip",
+    "destination_port",
+    "protocol",
+    "family",
+    "rule_id",
+    "rule_name",
+    "server_id",
+    "wan",
+    "failure_action",
+    "bytes",
+    "bytes_per_second",
+    "duration_ms",
+    "state"
+  ]
+}

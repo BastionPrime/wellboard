@@ -33,6 +33,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -78,6 +82,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -129,6 +137,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -183,6 +195,10 @@
           "rules": [
             {
               "id": "rule_1",
+              "condition": {
+                "op": "domain",
+                "value": "example.org"
+              },
               "name": "Demo",
               "priority": 1,
               "enabled": true,
@@ -224,6 +240,10 @@
           "rules": [
             {
               "id": "rule_1",
+              "condition": {
+                "op": "domain",
+                "value": "example.org"
+              },
               "name": "Demo",
               "priority": 1,
               "enabled": true,
@@ -263,7 +283,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "config.apply"
       }
     }
   },
@@ -274,7 +295,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "config.rollback"
       }
     }
   },
@@ -300,7 +322,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "servers.check"
       }
     }
   },
@@ -311,7 +334,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "subscriptions.refresh"
       }
     }
   },
@@ -322,6 +346,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -348,7 +376,26 @@
     "response": {
       "data": {
         "kind": "SERVER",
-        "target_id": "srv_1"
+        "target_id": "srv_1",
+        "primary": {
+          "kind": "SERVER",
+          "target_id": "srv_1"
+        },
+        "fallback": {
+          "kind": "BLOCK"
+        },
+        "rule_id": "rule_1",
+        "trace": [
+          {
+            "rule_id": "rule_1",
+            "matched": true,
+            "reason": "domain"
+          }
+        ],
+        "warnings": [],
+        "reason": "domain",
+        "available": true,
+        "wan": "wan1"
       }
     }
   },
@@ -360,7 +407,8 @@
     },
     "response": {
       "data": {
-        "connections": []
+        "connections": [],
+        "total": 0
       }
     }
   },
@@ -379,7 +427,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "diagnostics.run"
       }
     }
   },
@@ -388,7 +437,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.export"
       }
     }
   },
@@ -397,7 +447,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.export_secrets"
       }
     }
   },
@@ -426,6 +477,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -449,7 +504,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.import"
       }
     }
   },
@@ -463,7 +519,49 @@
         "state": "done",
         "result": {
           "healthy": true
-        }
+        },
+        "method": "diagnostics.run"
+      }
+    }
+  },
+  "config.transaction": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "WAITING_CONFIRMATION",
+        "started_at": "2026-01-01T00:00:00Z",
+        "deadline": "2026-01-01T00:01:00Z"
+      }
+    }
+  },
+  "config.confirm": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "COMMITTED",
+        "started_at": "2026-01-01T00:00:00Z"
+      }
+    }
+  },
+  "config.abort": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "state": "running",
+        "id": "task_2",
+        "method": "config.abort"
       }
     }
   }

@@ -1,5 +1,17 @@
 package model
 
+import "encoding/json"
+
+// List preserves missing vs empty on input but never writes JSON null.
+type List[T any] []T
+
+func (l List[T]) MarshalJSON() ([]byte, error) {
+	if l == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]T(l))
+}
+
 const ProfileSchema = 1
 
 type Subscription struct {
@@ -21,10 +33,10 @@ type ProfileServer struct {
 }
 
 type ServerGroup struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Strategy  string   `json:"strategy"`
-	ServerIDs []string `json:"server_ids"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Strategy  string       `json:"strategy"`
+	ServerIDs List[string] `json:"server_ids"`
 }
 
 type WanBinding struct {
@@ -41,18 +53,18 @@ type Device struct {
 }
 
 type DeviceGroup struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	DeviceIDs []string `json:"device_ids"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	DeviceIDs List[string] `json:"device_ids"`
 }
 
 type Service struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Domains       []string `json:"domains"`
-	CIDRs         []string `json:"cidrs"`
-	Ports         []uint16 `json:"ports"`
-	RuleSourceIDs []string `json:"rule_source_ids"`
+	ID            string       `json:"id"`
+	Name          string       `json:"name"`
+	Domains       List[string] `json:"domains"`
+	CIDRs         List[string] `json:"cidrs"`
+	Ports         List[uint16] `json:"ports"`
+	RuleSourceIDs List[string] `json:"rule_source_ids"`
 }
 
 type RuleSource struct {
@@ -62,14 +74,22 @@ type RuleSource struct {
 	URLRef string `json:"url_ref"`
 }
 
+type Condition struct {
+	Op       string          `json:"op"`
+	Value    string          `json:"value,omitempty"`
+	Children List[Condition] `json:"children,omitempty"`
+}
+
 type Rule struct {
+	Condition      *Condition    `json:"condition,omitempty"`
+	Exception      bool          `json:"exception,omitempty"`
 	ID             string        `json:"id"`
 	Name           string        `json:"name"`
 	Priority       int           `json:"priority"`
 	Enabled        bool          `json:"enabled"`
-	DeviceIDs      []string      `json:"device_ids"`
-	DeviceGroupIDs []string      `json:"device_group_ids"`
-	ServiceIDs     []string      `json:"service_ids"`
+	DeviceIDs      List[string]  `json:"device_ids"`
+	DeviceGroupIDs List[string]  `json:"device_group_ids"`
+	ServiceIDs     List[string]  `json:"service_ids"`
 	Action         RouteAction   `json:"action"`
 	Failure        FailurePolicy `json:"failure"`
 }
@@ -79,29 +99,45 @@ type RouteAction struct {
 	TargetID string `json:"target_id,omitempty"`
 }
 
+type GeoPolicy struct {
+	ID        string                 `json:"id"`
+	Countries map[string]RouteAction `json:"countries"`
+	Default   RouteAction            `json:"default"`
+}
+type MeshEndpoint struct {
+	ID        string `json:"id"`
+	Interface string `json:"interface"`
+}
 type FailurePolicy struct {
-	Kind     string `json:"kind"`
-	TargetID string `json:"target_id,omitempty"`
-	Final    string `json:"final,omitempty"`
+	Targets  []string `json:"targets,omitempty"`
+	Kind     string   `json:"kind"`
+	TargetID string   `json:"target_id,omitempty"`
+	Final    string   `json:"final,omitempty"`
 }
 
 type Profile struct {
-	SchemaVersion int             `json:"schema_version"`
-	ID            string          `json:"id"`
-	Revision      uint64          `json:"revision"`
-	Subscriptions []Subscription  `json:"subscriptions"`
-	Servers       []ProfileServer `json:"servers"`
-	ServerGroups  []ServerGroup   `json:"server_groups"`
-	WanBindings   []WanBinding    `json:"wan_bindings"`
-	Devices       []Device        `json:"devices"`
-	DeviceGroups  []DeviceGroup   `json:"device_groups"`
-	Services      []Service       `json:"services"`
-	RuleSources   []RuleSource    `json:"rule_sources"`
-	Rules         []Rule          `json:"rules"`
-	DefaultAction RouteAction     `json:"default_action"`
+	Geography       []GeoPolicy         `json:"geography,omitempty"`
+	MeshEndpoints   []MeshEndpoint      `json:"mesh_endpoints,omitempty"`
+	DefaultFailover *FailurePolicy      `json:"default_failover,omitempty"`
+	SchemaVersion   int                 `json:"schema_version"`
+	ID              string              `json:"id"`
+	Revision        uint64              `json:"revision"`
+	Subscriptions   List[Subscription]  `json:"subscriptions"`
+	Servers         List[ProfileServer] `json:"servers"`
+	ServerGroups    List[ServerGroup]   `json:"server_groups"`
+	WanBindings     List[WanBinding]    `json:"wan_bindings"`
+	Devices         List[Device]        `json:"devices"`
+	DeviceGroups    List[DeviceGroup]   `json:"device_groups"`
+	Services        List[Service]       `json:"services"`
+	RuleSources     List[RuleSource]    `json:"rule_sources"`
+	Rules           List[Rule]          `json:"rules"`
+	DefaultAction   RouteAction         `json:"default_action"`
 }
 
 type Connection struct {
+	Revision        uint64 `json:"revision,omitempty"`
+	Action          string `json:"action,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 	ID              string `json:"id"`
 	DeviceID        string `json:"device_id"`
 	SourceIP        string `json:"source_ip"`
@@ -123,6 +159,7 @@ type Connection struct {
 }
 
 type ApplyTransaction struct {
+	Deadline     string `json:"deadline,omitempty"`
 	ID           string `json:"id"`
 	ProfileID    string `json:"profile_id"`
 	BaseRevision uint64 `json:"base_revision"`

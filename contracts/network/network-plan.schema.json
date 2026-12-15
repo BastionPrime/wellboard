@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WB-03 draft for WB-02: check masks and terminal guards before activation",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "mesh_mode": {
+      "enum": [
+        "legacy_exact",
+        "masked"
+      ]
+    },
+    "owned_mask": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "mwan_mask": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "mesh_mask": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "fail_closed": {
+      "const": true
+    },
+    "wan_binding_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+      }
+    },
+    "bypass_rule_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+      }
+    }
+  },
+  "required": [
+    "profile_id",
+    "revision",
+    "mesh_mode",
+    "owned_mask",
+    "mwan_mask",
+    "mesh_mask",
+    "fail_closed",
+    "wan_binding_ids",
+    "bypass_rule_ids"
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ApplyTransaction",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "deadline": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "base_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "state": {
+      "enum": [
+        "DRAFT",
+        "VALIDATING",
+        "PREPARED",
+        "APPLYING",
+        "HEALTH_CHECK",
+        "WAITING_CONFIRMATION",
+        "COMMITTED",
+        "ROLLING_BACK",
+        "ROLLED_BACK",
+        "RECOVERY_REQUIRED"
+      ]
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "id",
+    "profile_id",
+    "base_revision",
+    "revision",
+    "state",
+    "started_at"
+  ]
+}
