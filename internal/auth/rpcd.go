@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/wellboard/wellboard/internal/model"
 	"io"
 	"net/http"
 	"regexp"
@@ -39,11 +40,14 @@ func (RPCD) Allowed(ctx context.Context, sid, method string) bool {
 		return false
 	}
 	var out struct {
-		Result []json.RawMessage `json:"result"`
-		Error  any               `json:"error"`
+		ID      int               `json:"id"`
+		JSONRPC string            `json:"jsonrpc"`
+		Result  []json.RawMessage `json:"result"`
+		Error   any               `json:"error"`
 	}
 	var grant struct {
 		Access bool `json:"access"`
 	}
-	return json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&out) == nil && out.Error == nil && len(out.Result) == 2 && string(out.Result[0]) == "0" && json.Unmarshal(out.Result[1], &grant) == nil && grant.Access
+	b, e := io.ReadAll(io.LimitReader(res.Body, 4097))
+	return e == nil && len(b) <= 4096 && model.StrictJSON(b, &out) && out.ID == 1 && out.JSONRPC == "2.0" && out.Error == nil && len(out.Result) == 2 && string(out.Result[0]) == "0" && json.Unmarshal(out.Result[1], &grant) == nil && grant.Access
 }

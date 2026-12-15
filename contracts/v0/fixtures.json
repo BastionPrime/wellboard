@@ -360,7 +360,8 @@
     },
     "response": {
       "data": {
-        "connections": []
+        "connections": [],
+        "total": 0
       }
     }
   },
@@ -464,6 +465,46 @@
         "result": {
           "healthy": true
         }
+      }
+    }
+  },
+  "config.transaction": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "WAITING_CONFIRMATION",
+        "started_at": "2026-01-01T00:00:00Z",
+        "deadline": "2026-01-01T00:01:00Z"
+      }
+    }
+  },
+  "config.confirm": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "COMMITTED",
+        "started_at": "2026-01-01T00:00:00Z"
+      }
+    }
+  },
+  "config.abort": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "state": "running",
+        "id": "task_2"
       }
     }
   }

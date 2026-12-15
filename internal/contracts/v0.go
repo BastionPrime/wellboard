@@ -40,6 +40,9 @@ type Access interface {
 	Allowed(context.Context, string, string) bool
 }
 type Request struct {
+	Since       string         `json:"since,omitempty"`
+	Port        uint16         `json:"port,omitempty"`
+	Family      int            `json:"family,omitempty"`
 	ID          string         `json:"id,omitempty"`
 	Revision    uint64         `json:"revision,omitempty"`
 	Profile     *model.Profile `json:"profile,omitempty"`
@@ -97,6 +100,10 @@ type Rules struct {
 }
 
 type Connections struct {
+	Cursor      string             `json:"cursor,omitempty"`
+	BaseCursor  string             `json:"base_cursor,omitempty"`
+	Removed     []string           `json:"removed,omitempty"`
+	Total       int                `json:"total"`
 	Connections []model.Connection `json:"connections"`
 }
 
