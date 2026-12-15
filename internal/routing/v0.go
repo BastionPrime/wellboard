@@ -149,14 +149,14 @@ func (w wireProfile) bind(s *Sources) error {
 		}
 		g := Geography{Unknown: unknown, Routes: map[string]Action{}}
 		for _, cc := range keys(x.Countries) {
-			if !countryCode.MatchString(cc) || strings.ToUpper(cc) != cc {
+			if !countryCode.MatchString(cc) || strings.ToLower(cc) != cc {
 				return fmt.Errorf("invalid country %s", cc)
 			}
 			a, err := leaf(x.Countries[cc])
 			if err != nil {
 				return err
 			}
-			g.Routes[cc] = a
+			g.Routes[strings.ToUpper(cc)] = a
 		}
 		s.Geo[x.ID] = g
 	}

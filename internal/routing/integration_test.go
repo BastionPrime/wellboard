@@ -1,8 +1,10 @@
 package routing_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/netip"
+	"os"
 	"reflect"
 	"testing"
 
@@ -72,41 +74,82 @@ func TestGeoSnapshotIsolation(t *testing.T) {
 	}
 }
 
-func TestV0GeographyMesh(t *testing.T) {
-	data, inv, s := acceptance(t)
-	var profile map[string]any
-	if err := json.Unmarshal(data, &profile); err != nil {
+func wb03Geo(t *testing.T) ([]byte, Sources) {
+	t.Helper()
+	data, err := os.ReadFile("testdata/wb03-geo.json")
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.GeoIP = map[netip.Prefix]string{netip.MustParsePrefix("192.0.2.0/24"): "DE"}
-	s.Mesh = map[string]Endpoint{"exit": {Available: true}, "unlisted": {Available: true}}
-	profile["mesh_endpoints"] = []any{map[string]string{"id": "exit", "interface": "wg0"}}
-	route := map[string]string{"kind": Mesh, "target_id": "exit"}
-	countries := map[string]any{"DE": route}
-	profile["geography"] = []any{map[string]any{"id": "world", "countries": countries, "default": block}}
-	action := map[string]string{"kind": GeoAuto, "target_id": "world"}
-	profile["default_action"] = action
-	compile := func() CompileResult { return CompileV0(mustJSON(t, profile), inv, s) }
-	c := compile()
-	f := Flow{Device: "pc1", Domain: "control.test", IP: netip.MustParseAddr("192.0.2.1")}
-	if d := c.Simulate(f); d.Action != (Action{Kind: Mesh, Target: "exit"}) || d.WAN != "wg0" {
-		t.Fatal(c.Errors, d)
+	if path := os.Getenv("WB03_PROFILE_CASES"); path != "" {
+		live, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cases struct {
+			Geo struct {
+				Valid   bool
+				Profile json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(live, &cases); err != nil {
+			t.Fatal(err)
+		}
+		if !cases.Geo.Valid || !bytes.Equal(bytes.TrimSpace(data), cases.Geo.Profile) {
+			t.Fatal("WB-03 geo fixture drift")
+		}
+		data = cases.Geo.Profile
 	}
-	invalid := func() {
-		t.Helper()
-		if bad := compile(); len(bad.Errors) == 0 || len(bad.CoreConfig.Rules) != 0 {
-			t.Fatal("unsafe binding", bad.Errors)
+	return data, Sources{
+		GeoIP:   map[netip.Prefix]string{netip.MustParsePrefix("192.0.2.0/24"): "DE"},
+		Mesh:    map[string]Endpoint{"inferit": {Available: true}, "unlisted": {Available: true}},
+		Groups:  map[string]Pool{"ab": {Ordered: true}},
+		Servers: map[string]Endpoint{"a": {Available: true}, "b": {Available: true}, "c": {Available: true}},
+	}
+}
+
+func TestV0GeographyMesh(t *testing.T) {
+	data, s := wb03Geo(t)
+	f := Flow{IP: netip.MustParseAddr("192.0.2.1")}
+	for _, want := range []Action{{Kind: Mesh, Target: "inferit"}, vpn("a"), vpn("b"), vpn("c"), block} {
+		c := CompileV0(data, nil, s)
+		if len(c.Errors) > 0 {
+			t.Fatal(c.Errors)
+		}
+		d := c.Simulate(f)
+		if d.Country != "DE" || d.Action != want || !reflect.DeepEqual(d.Failover, []Action{{Kind: Group, Target: "ab"}, vpn("c"), block}) {
+			t.Fatalf("want %v, got %+v", want, d)
+		}
+		if want.Kind == Mesh {
+			if d.WAN != "mesh0" || c.Simulate(Flow{IP: netip.MustParseAddr("198.51.100.1")}).Action != block {
+				t.Fatal("wrong mesh interface or geography default", d)
+			}
+			s.Mesh[want.Target] = Endpoint{}
+		} else if want.Kind == Server {
+			s.Servers[want.Target] = Endpoint{}
 		}
 	}
-	route["target_id"] = "unlisted"
-	invalid()
-	route["target_id"] = "exit"
-	delete(action, "target_id")
-	invalid()
-	action["target_id"] = "world"
-	countries["DE"] = action
-	invalid()
-	countries["DE"] = route
-	countries["de"] = route
-	invalid()
+}
+
+func TestV0InvalidBindings(t *testing.T) {
+	data, s := wb03Geo(t)
+	for _, tc := range []struct{ from, to string }{
+		{`"inferit"`, `"unlisted"`},
+		{`"geo"`, `"missing"`},
+		{`"MESH"`, `"GEO_AUTO"`},
+		{`"de"`, `"d1"`},
+	} {
+		bad := bytes.Replace(data, []byte(tc.from), []byte(tc.to), 1)
+		if c := CompileV0(bad, nil, s); len(c.Errors) == 0 || len(c.CoreConfig.Rules) != 0 {
+			t.Errorf("unsafe binding %s: %v", tc.to, c.Errors)
+		}
+	}
+}
+
+func TestV0MissingSelectors(t *testing.T) {
+	data, s := wb03Geo(t)
+	rule := `"rules": [{"id":"empty","name":"empty","enabled":true,"priority":1,"action":{"kind":"DIRECT"},"failure":{"kind":"BLOCK"}}]`
+	bad := bytes.Replace(data, []byte(`"rules": []`), []byte(rule), 1)
+	if c := CompileV0(bad, nil, s); !reflect.DeepEqual(c.Errors, []string{"empty: missing selectors"}) || len(c.CoreConfig.Rules) != 0 {
+		t.Fatal(c.Errors)
+	}
 }
