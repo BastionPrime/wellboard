@@ -102,7 +102,7 @@ func SetUIPath(path string) {
 	uiPath = C.Path.Resolve(path)
 }
 
-func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
+func router(isDebug bool, secret string, dohServer string, cors Cors, unix ...bool) *chi.Mux {
 	r := chi.NewRouter()
 	cors.Apply(r)
 	if isDebug {
@@ -119,6 +119,9 @@ func router(isDebug bool, secret string, dohServer string, cors Cors) *chi.Mux {
 	r.Group(func(r chi.Router) {
 		if secret != "" {
 			r.Use(authentication(secret))
+		}
+		if len(unix) > 0 && unix[0] {
+			registerCoreControl(r)
 		}
 		r.Get("/", hello)
 		r.Get("/logs", getLogs)
@@ -291,7 +294,7 @@ func startUnix(cfg *Config) {
 		log.Infoln("RESTful API unix listening at: %s", l.Addr().String())
 
 		server := &http.Server{
-			Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors),
+			Handler: router(cfg.IsDebug, cfg.Secret, cfg.DohServer, cfg.Cors, true),
 		}
 		unixServer = server
 		if err = server.Serve(l); err != nil {

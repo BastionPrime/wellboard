@@ -145,6 +145,7 @@ type NTP struct {
 
 // DNS config
 type DNS struct {
+	ProtectedClients      []netip.Prefix
 	Enable                bool
 	PreferH3              bool
 	IPv6                  bool
@@ -219,6 +220,7 @@ type RawCors struct {
 }
 
 type RawDNS struct {
+	ProtectedClients             []netip.Prefix                      `yaml:"wellboard-clients" json:"wellboard-clients"`
 	Enable                       bool                                `yaml:"enable" json:"enable"`
 	PreferH3                     bool                                `yaml:"prefer-h3" json:"prefer-h3"`
 	IPv6                         bool                                `yaml:"ipv6" json:"ipv6"`
@@ -1435,7 +1437,15 @@ func parseDNS(rawCfg *RawConfig, ruleProviders map[string]P.RuleProvider) (*DNS,
 		return nil, fmt.Errorf("if “respect-rules” is turned on, “proxy-server-nameserver” cannot be empty")
 	}
 
-	dnsCfg := &DNS{
+	if cfg.ProtectedClients != nil && (len(cfg.ProtectedClients) == 0 || len(cfg.ProxyServerNameserver) == 0) {
+		return nil, fmt.Errorf("wellboard-clients requires clients and bootstrap nameservers")
+	}
+	for _, p := range cfg.ProtectedClients {
+		if !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("invalid wellboard client prefix")
+		}
+	}
+	dnsCfg := &DNS{ProtectedClients: cfg.ProtectedClients,
 		Enable:            cfg.Enable,
 		Listen:            cfg.Listen,
 		ListenRoutingMark: cfg.ListenRoutingMark,

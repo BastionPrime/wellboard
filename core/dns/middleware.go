@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/common/lru"
-	"github.com/metacubex/mihomo/component/fakeip"
+
 	"github.com/metacubex/mihomo/component/resolver"
 	C "github.com/metacubex/mihomo/constant"
 	icontext "github.com/metacubex/mihomo/context"
@@ -151,7 +151,8 @@ func withMapping(mapping *lru.LruCache[mappingKey, string]) middleware {
 	}
 }
 
-func withFakeIP(skipper *fakeip.Skipper, fakePool *fakeip.Pool, fakePool6 *fakeip.Pool, fakeIPTTL int) middleware {
+func withFakeIP(m *ResolverEnhancer) middleware {
+	skipper, fakePool, fakePool6, fakeIPTTL := m.fakeIPSkipper, m.fakeIPPool, m.fakeIPPool6, m.fakeIPTTL
 	return func(next handler) handler {
 		return func(ctx *icontext.DNSContext, r *D.Msg) (*D.Msg, error) {
 			q := r.Question[0]
@@ -168,6 +169,9 @@ func withFakeIP(skipper *fakeip.Skipper, fakePool *fakeip.Pool, fakePool6 *fakei
 					return handleMsgWithEmptyAnswer(r), nil
 				}
 				ip := fakePool.Lookup(host)
+				if m.protected != nil {
+					m.mapping.Set(clientMapping(ctx, ip), host)
+				}
 				rr = &D.A{
 					Hdr: D.RR_Header{Name: q.Name, Rrtype: D.TypeA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
 					A:   ip.AsSlice(),
@@ -177,6 +181,9 @@ func withFakeIP(skipper *fakeip.Skipper, fakePool *fakeip.Pool, fakePool6 *fakei
 					return handleMsgWithEmptyAnswer(r), nil
 				}
 				ip := fakePool6.Lookup(host)
+				if m.protected != nil {
+					m.mapping.Set(clientMapping(ctx, ip), host)
+				}
 				rr = &D.AAAA{
 					Hdr:  D.RR_Header{Name: q.Name, Rrtype: D.TypeAAAA, Class: D.ClassINET, Ttl: dnsDefaultTTL},
 					AAAA: ip.AsSlice(),
@@ -243,12 +250,22 @@ func newHandler(resolver resolver.Resolver, mapper *ResolverEnhancer) handler {
 	}
 
 	if mapper.mode == C.DNSFakeIP {
-		middlewares = append(middlewares, withFakeIP(mapper.fakeIPSkipper, mapper.fakeIPPool, mapper.fakeIPPool6, mapper.fakeIPTTL))
+		middlewares = append(middlewares, withFakeIP(mapper))
 	}
 
 	if mapper.mode != C.DNSNormal {
 		middlewares = append(middlewares, withMapping(mapper.mapping))
 	}
 
-	return compose(middlewares, withResolver(resolver, mapper.ipv6))
+	protected := compose(middlewares, withResolver(resolver, mapper.ipv6))
+	if mapper.protected == nil {
+		return protected
+	}
+	return func(ctx *icontext.DNSContext, r *D.Msg) (*D.Msg, error) {
+		client, _ := ctx.Value(dnsClientKey{}).(netip.Addr)
+		if !mapper.allows(client) {
+			return new(D.Msg).SetRcode(r, D.RcodeRefused), nil
+		}
+		return protected(ctx, r)
+	}
 }

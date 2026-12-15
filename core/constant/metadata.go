@@ -188,6 +188,7 @@ func (t Type) MarshalJSON() ([]byte, error) {
 
 // Metadata is used to store connection address
 type Metadata struct {
+	OriginalIP   netip.Addr `json:"-"`
 	NetWork      NetWork    `json:"network"`
 	Type         Type       `json:"type"`
 	SrcIP        netip.Addr `json:"sourceIP"`

@@ -255,11 +255,14 @@ func (info *TrackerInfo) RecordRoute(rule C.Rule) {
 		return
 	}
 	info.RouteInfo = &r.RouteInfo
-	info.Reason = info.Rule
+	info.Reason = r.SelectionReason
+	if info.Reason == "" {
+		info.Reason = info.Rule
+	}
 	actual := info.Chain.Last()
 	switch actual {
 	case "REJECT", "REJECT-DROP":
-		if r.RequireDomain && info.Metadata.RuleHost() == "" {
+		if r.RequireDomain && info.Metadata != nil && info.Metadata.RuleHost() == "" {
 			info.Reason = "unknown_domain"
 		}
 		if r.Primary != "" {

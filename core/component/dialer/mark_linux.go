@@ -22,7 +22,7 @@ func bindMarkToListenConfig(mark int, lc *net.ListenConfig, _, _ string) {
 func bindMarkToControl(mark int) controlFn {
 	return func(ctx context.Context, network, address string, c syscall.RawConn) (err error) {
 		addrPort, err := netip.ParseAddrPort(address)
-		if err == nil && !addrPort.Addr().IsGlobalUnicast() {
+		if err == nil && !addrPort.Addr().IsGlobalUnicast() && !addrPort.Addr().IsUnspecified() {
 			return
 		}
 
