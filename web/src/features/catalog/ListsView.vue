@@ -31,6 +31,13 @@ function save() {
   else d.profile.lists.push(obj)
   edit(obj)
 }
+function download(){
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([raw.value],{type:'text/plain'}))
+  link.download=(name.value||'list')+'.txt'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+}
 function focus(i: number) {
   const lines = raw.value.split('\n'),
     pos = lines.slice(0, i - 1).reduce((a, l) => a + l.length + 1, 0)
@@ -62,7 +69,7 @@ async function read(e: Event) {
         :aria-label="t('condition')"
       >
         <option
-          v-for="k in ['domain', 'suffix', 'ip', 'port', 'geosite', 'geoip']"
+          v-for="k in ['domain', 'suffix', 'ip', 'cidr', 'port', 'geosite', 'geoip']"
           :key="k"
           :value="k"
         >
@@ -118,6 +125,8 @@ async function read(e: Event) {
         {{ t('remove') }}
       </button>
     </div>
+    <button :disabled="!id" @click="id=''; name+=' +'">{{t('copy')}}</button>
+    <button :disabled="!raw" @click="download">{{t('export')}}</button>
     {{ t('use') }}: {{ used.join(', ') || '—' }}
   </section>
 </template>

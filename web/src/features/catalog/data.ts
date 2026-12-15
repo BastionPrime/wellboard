@@ -48,10 +48,10 @@ export const presets: Service[] = [
 export function usage(p: Profile, id: string) {
   return [
     ...p.rules.filter((r) =>
-      [r.condition, ...r.loose].flatMap(nodes).some((n) => n.value === id),
+      [r.condition, ...r.loose].flatMap(nodes).some((n) => ['list','service'].includes(n.kind) && n.value === id),
     ),
     ...p.services.filter(
-      (s) => s.extra && nodes(s.extra).some((n) => n.value === id),
+      (s) => s.extra && nodes(s.extra).some((n) => ['list','service'].includes(n.kind) && n.value === id),
     ),
   ].map((x) => x.name || x.id)
 }

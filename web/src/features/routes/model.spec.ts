@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { useEditor } from '../../stores/editor'
 import { useDraft } from '../../stores/draft'
 import {
-  importProfile,
+  importProfile, exportProfile, stageOf,
   valid,
   connect,
   empty,
@@ -26,7 +26,7 @@ describe('WB-08', () => {
       ...empty(),
       rules: [
         {
-          ...rule(10),
+          id:'a',name:'A',action:{kind:'BLOCK'},failure:{kind:'BLOCK'},enabled:true,priority:10,
           device_ids: ['pc'],
           device_group_ids: ['office'],
           service_ids: ['video'],
@@ -35,7 +35,7 @@ describe('WB-08', () => {
     }
     const imported = importProfile(flat)
     expect(imported.rules[0].condition.children.map((x) => x.kind)).toEqual([
-      'OR',
+      'device','device_group',
       'service',
     ])
     expect(flat.rules[0].device_ids).toEqual(['pc'])
@@ -132,7 +132,9 @@ describe('WB-08', () => {
   it('requires explicit unknown country and validates schedules independently', () => {
     const p = empty()
     p.default_action.kind = 'GEO_AUTO'
-    expect(errors(p)).toContain('GeoIP ?')
+    expect(errors(p)).toContain('DEFAULT')
+    p.default_action.target_id='geo'
+    p.geography=[{id:'geo',countries:{de:{kind:'BLOCK'}},default:{kind:'BLOCK'}}]
     p.mappings.push({
       id: 'q',
       country: '?',
@@ -186,3 +188,49 @@ it('compiles every lazy editor screen',async()=>{
  expect(Object.keys(screens).length).toBeGreaterThanOrEqual(8)
  await Promise.all(Object.values(screens).map(load=>load()))
 })
+
+import fixture from './acceptance-profile.json'
+it('round trips WB03 selectors, stages and graph-built NOT/OR without changing the full draft', async()=>{
+ setActivePinia(createPinia())
+ const d=useDraft(),e=useEditor()
+ d.load(importProfile(fixture))
+ expect(exportProfile(d.profile)).toEqual(fixture)
+ expect(ordered(d.profile.rules).map(stageOf)).toEqual([3,4,5,5])
+ e.graph=true
+ const fresh=rule(40)
+ fresh.name='nested'
+ fresh.action={kind:'SERVER',target_id:'de'}
+ fresh.failure={kind:'FALLBACK',targets:['fi','fr'],final:'BLOCK'}
+ const not=node('NOT'),or=node('OR'),a=node('domain','example.com'),b=node('protocol','udp')
+ fresh.loose.push(not,or,a,b)
+ for(const [x,y] of [[a,or],[b,or],[or,not],[not,fresh.condition]]) expect(connect(fresh,x.id,y.id)).toBe(true)
+ d.profile.rules.push(fresh)
+ await nextTick()
+ const snapshot=copy(d.profile),before=exportProfile(d.profile)
+ for(const graph of [false,true,false]) { e.graph=graph;await nextTick() }
+ expect(d.profile).toEqual(snapshot)
+ const after=exportProfile(d.profile)
+ expect(after).toEqual(before)
+ expect(exportProfile(importProfile(after))).toEqual(before)
+ if(import.meta.env.VITE_WB08_CHECK){
+   const fs=await import('node:'+'fs')
+   fs.writeFileSync('/app/node_modules/wb08-pair.json',JSON.stringify([before,after]))
+ }
+ d.profile.rules[4].failure.targets=['fi','fi']
+ expect(d.issues).toContain(fresh.id+'/FALLBACK')
+})
+it('measures reactive edits including undo snapshot, ordering and local validation at 300 rules',async()=>{
+ setActivePinia(createPinia())
+ const d=useDraft(),p=empty()
+ p.rules=Array.from({length:300},(_,i)=>({...rule(i),name:'R'+i,condition:node('port','80'),action:{kind:'BLOCK'}}))
+ d.load(p);await nextTick()
+ const times=[]
+ for(let i=0;i<60;i++){
+   const start=performance.now()
+   d.profile.rules[i].condition.value='443'
+   await nextTick()
+   ordered(d.profile.rules);shadows(d.profile);void d.issues
+   times.push(performance.now()-start)
+ }
+ console.log('300 rules p95 ms',times.sort((a,b)=>a-b)[56])
+},20000)

@@ -52,6 +52,15 @@ describe('LuCI navigation', () => {
     expect(r.currentRoute.value.path).toBe('/overview')
     expect(session.connect).not.toHaveBeenCalled()
   })
+  it('loads the routing editor on all configuration links', async () => {
+    const r = await freshRouter()
+    for (const path of ['routes/table/r1', 'routes/graph/r1', 'services', 'lists', 'geo', 'changes']) {
+      const page = r.resolve('/' + path).matched[0].components?.default
+      expect(page).toBeTypeOf('function')
+      const module = await (page as () => Promise<{ default: unknown }>)()
+      expect(module.default).toBe((await import('./features/routes/EditorView.vue')).default)
+    }
+  })
   it('routes all 22 screens and handles missing routes', async () => {
     const { pages, router } = await import('./router')
     expect(pages).toHaveLength(22)

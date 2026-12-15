@@ -15,6 +15,7 @@ import Condition from '../routes/Condition.vue'
 import Target from '../routes/Target.vue'
 import { presets, usage, template, install } from './data'
 const d = useDraft(),
+  used = ref(false),
   q = ref(''),
   selected = ref(''),
   preview = ref<Rule>()
@@ -43,7 +44,7 @@ function create(s?: Service) {
   <section class="wb8">
     <h2>{{ t('services') }}</h2>
     <div class="bar">
-      <input v-model="q" :placeholder="t('search')" /><button @click="create()">
+      <label><input type="checkbox" v-model="used"/>{{t('use')}}</label><input v-model="q" :placeholder="t('search')" /><button @click="create()">
         + {{ t('service') }}
       </button>
     </div>
@@ -51,7 +52,7 @@ function create(s?: Service) {
       <div>
         <article
           v-for="s in all.filter((x) =>
-            x.name.toLowerCase().includes(q.toLowerCase()),
+            (!used || usage(d.profile,x.id).length) && x.name.toLowerCase().includes(q.toLowerCase()),
           )"
           :key="s.id"
         >

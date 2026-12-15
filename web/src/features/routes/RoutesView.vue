@@ -9,7 +9,7 @@ import {
   copy,
   uid,
   move,
-  ordered,
+  ordered, stageOf,
   shadows,
   text,
   routed,
@@ -34,7 +34,9 @@ const rows = computed(() => {
     .filter((o) => o.name.toLowerCase().includes(q))
     .map((o) => o.id)
   return ordered(d.profile.rules).filter((x) => {
-    const str = JSON.stringify(x).toLowerCase()
+    if(!q && !problem.value && !e.action) return true
+    const {original,...searchable}=x
+    const str = JSON.stringify(searchable).toLowerCase()
     return (
       (!problem.value ||
         shadow.value.has(x.id) ||
@@ -67,7 +69,7 @@ function add(source?: Rule) {
   select(x.id)
 }
 function reposition(x: Rule) {
-  const pos = prompt(t('move'), String(rows.value.indexOf(x) + 1))
+  const pos = prompt(t('move'), String(ordered(d.profile.rules).filter(y=>stageOf(y)===stageOf(x)).indexOf(x)+1))
   if (pos) move(d.profile, x, +pos)
 }
 function stage(x: Rule) {
@@ -202,7 +204,7 @@ function key(ev: KeyboardEvent) {
                     :aria-label="t('enabled')"
                   />
                 </td>
-                <td>{{ x.exception ? '4' : '5' }} · #{{ x.priority }}</td>
+                <td>{{ stageOf(x) }} · #{{ x.priority }}</td>
                 <td>
                   <button @click="select(x.id)">
                     {{ x.name || t('empty') }}</button
@@ -225,7 +227,7 @@ function key(ev: KeyboardEvent) {
                     routed(x.action)
                       ? [
                           x.failure.kind,
-                          x.failure.target_id,
+                          x.failure.targets?.join(' → ') ?? x.failure.target_id,
                           x.failure.final,
                         ].join(' ')
                       : '—'
@@ -260,6 +262,10 @@ function key(ev: KeyboardEvent) {
               'MESH',
             ]"
           />
+          <template v-if="routed(d.profile.default_action)">
+            <Target v-if="d.profile.default_failover" :a="d.profile.default_failover" failure="DEFAULT" />
+            <button v-else @click="d.profile.default_failover={kind:'BLOCK'}">+ {{t('failure')}} · BLOCK</button>
+          </template>
         </div>
       </div>
       <article v-if="r" ref="inspector" :key="r.id">
@@ -307,11 +313,7 @@ function key(ev: KeyboardEvent) {
         <small v-if="r.action.kind === 'BYPASS'">{{ t('bypass') }}</small>
         <div v-if="routed(r.action)" class="bar">
           {{ t('failure')
-          }}<Target :a="r.failure" :failure="r.name || r.id" /><label
-            ><input type="checkbox" v-model="r.recover" />{{
-              t('recover')
-            }}</label
-          >
+          }}<Target :a="r.failure" :failure="r.name || r.id" />
         </div>
         <small v-else>{{ t('inactive') }}</small>
         <div class="bar">

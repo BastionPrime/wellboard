@@ -1,0 +1,41 @@
+package routing_test
+
+import (
+	"encoding/json"
+	. "github.com/wellboard/wellboard/internal/routing"
+	"net/netip"
+	"os"
+	"reflect"
+	"testing"
+)
+
+func TestWB08(t *testing.T) {
+	b, e := os.ReadFile("/pair.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var p []json.RawMessage
+	if json.Unmarshal(b, &p) != nil || len(p) != 2 {
+		t.Fatal("pair")
+	}
+	inv := Inventory{"pc1": {MACs: []string{"02:00:00:00:00:01"}, Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.1")}}, "pc2": {MACs: []string{"02:00:00:00:00:02"}, Addresses: []netip.Addr{netip.MustParseAddr("192.168.1.2")}}}
+	s := Sources{Servers: map[string]Endpoint{}}
+	for _, id := range []string{"fi", "de", "nl", "fr", "uk"} {
+		s.Servers[id] = Endpoint{Available: true, Country: id, WAN: "wan1"}
+	}
+	a := CompileV0(p[0], inv, s)
+	c := CompileV0(p[1], inv, s)
+	if len(a.Errors) > 0 || len(c.Errors) > 0 {
+		t.Fatal(a.Errors, c.Errors)
+	}
+	if !reflect.DeepEqual(a.CoreConfig, c.CoreConfig) || !reflect.DeepEqual(a.NetworkPlan, c.NetworkPlan) || !reflect.DeepEqual(a.RuleMap, c.RuleMap) {
+		t.Fatal("compile mismatch")
+	}
+	for _, f := range []Flow{{Device: "pc1", Domain: "www.youtube.com"}, {Device: "pc2", Domain: "www.youtube.com"}, {Device: "pc1", Domain: "www.netflix.com"}, {Device: "pc1", Domain: "media.googlevideo.com"}, {Device: "pc1", Domain: "example.com", Protocol: "udp"}} {
+		x, y := a.Simulate(f), c.Simulate(f)
+		if !reflect.DeepEqual(x, y) {
+			t.Fatal(x, y)
+		}
+		t.Log(x.RuleID)
+	}
+}

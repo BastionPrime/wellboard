@@ -6,8 +6,8 @@ import { t } from './i18n'
 const props = defineProps<{ n: Node; service?: boolean }>()
 const d = useDraft(),
   options = computed(() => objects(d.profile, props.n.kind))
-function wrap(n: Node) {
-  Object.assign(n, node('NOT', '', [{ ...n }]))
+function wrap(n: Node, kind: 'AND'|'OR'|'NOT'='NOT') {
+  Object.assign(n, node(kind, '', [{ ...n }]))
 }
 </script>
 <template>
@@ -23,7 +23,7 @@ function wrap(n: Node) {
           v-for="k in fields.filter(
             (x) =>
               !service ||
-              !['service', 'device', 'device_group', 'source', 'any'].includes(
+              !['service', 'device', 'device_group', 'source_cidr'].includes(
                 x,
               ),
           )"
@@ -52,26 +52,24 @@ function wrap(n: Node) {
         v-model="n.value"
         aria-label="TCP/UDP"
       >
-        <option>TCP</option>
-        <option>UDP</option>
-        <option>TCP+UDP</option>
+        <option value="tcp">TCP</option><option value="udp">UDP</option>
       </select>
       <input
-        v-else-if="!group(n) && n.kind !== 'any'"
+        v-else-if="!group(n)"
         v-model.trim="n.value"
         :aria-label="t(n.kind)"
         :placeholder="t(n.kind)"
       />
       <template v-if="group(n) && (n.kind !== 'NOT' || !n.children.length)"
         ><button @click="n.children.push(node())">+ {{ t('condition') }}</button
-        ><button @click="n.children.push(node('OR'))">+ OR</button></template
+        ><button @click="n.children.push(node('AND'))">+ AND</button><button @click="n.children.push(node('OR'))">+ OR</button></template
       >
       <button
         v-if="n.kind === 'NOT' && n.children.length === 1"
         @click="Object.assign(n, n.children[0])"
       >
         − NOT</button
-      ><button v-else @click="wrap(n)">+ NOT</button> <slot /><small
+      ><button v-else @click="wrap(n)">+ NOT</button> <button @click="wrap(n,'AND')">AND (…)</button><button @click="wrap(n,'OR')">OR (…)</button><slot /><small
         v-if="!complete(d.profile, n)"
         class="warn"
         >{{ t('invalid') }}</small

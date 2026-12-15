@@ -7,7 +7,7 @@ import { useManager } from './stores/manager'
 const inventory = () => import('./views/infrastructure/Inventory.vue')
 const monitor = () => import('./views/monitor/Monitor.vue')
 const admin = () => import('./views/admin/Admin.vue')
-const config = () => import('./views/admin/Changes.vue')
+const config = () => import('./features/routes/EditorView.vue')
 export const sections = [
   ['Обзор', 'Overview'],
   ['Инфраструктура', 'Infrastructure'],
