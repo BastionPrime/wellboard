@@ -294,6 +294,9 @@ func needLookupIP(metadata *C.Metadata) bool {
 }
 
 func preHandleMetadata(metadata *C.Metadata) error {
+	if !metadata.OriginalIP.IsValid() {
+		metadata.OriginalIP = metadata.DstIP
+	}
 	// preprocess enhanced-mode metadata
 	if needLookupIP(metadata) {
 		host, exist := resolver.FindClientHost(metadata.SrcIP, metadata.DstIP)

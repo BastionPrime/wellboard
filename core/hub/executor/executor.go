@@ -263,7 +263,7 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 		CacheAlgorithm:       c.CacheAlgorithm,
 		CacheMaxSize:         c.CacheMaxSize,
 	})
-	m := dns.NewEnhancer(dns.EnhancerConfig{
+	m := dns.NewEnhancer(dns.EnhancerConfig{ProtectedClients: c.ProtectedClients,
 		IPv6:          ipv6,
 		EnhancedMode:  c.EnhancedMode,
 		FakeIPPool:    c.FakeIPPool,
@@ -526,4 +526,23 @@ func Shutdown() {
 	resolver.StoreFakePoolState()
 
 	log.Warnln("Mihomo shutting down")
+}
+
+func ApplyManifest(m config.CoreConfig, data []byte) bool {
+	mux.Lock()
+	defer mux.Unlock()
+	if tunnel.Mode() != tunnel.Rule {
+		return false
+	}
+	if old := tunnel.Rules(); len(old) > 0 {
+		if first, ok := old[0].(*C.CompiledRule); ok && first.Revision >= m.Revision {
+			return false
+		}
+	}
+	cfg, err := m.Compile(data)
+	if err != nil {
+		return false
+	}
+	tunnel.UpdateRouting(cfg.Proxies, cfg.Providers, cfg.Rules, nil, nil)
+	return true
 }
