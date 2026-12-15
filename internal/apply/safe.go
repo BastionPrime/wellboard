@@ -233,10 +233,11 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stop()
 	m.state("APPLYING")
+	ctx = context.WithValue(ctx, installedKey{}, new(coreclient.ManifestIdentity))
 	err = m.runtime.Install(ctx, p)
 	if err == nil && ctx.Err() == nil {
 		m.state("HEALTH_CHECK")
-		err = m.runtime.Health(context.WithValue(ctx, installedKey{}, true), p)
+		err = m.runtime.Health(ctx, p)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -364,8 +365,9 @@ func (m *SafeManager) rollback(j store.Journal) error {
 	if err = m.runtime.Validate(ctx, p); err != nil {
 		return m.emergency(err)
 	}
+	ctx = context.WithValue(ctx, installedKey{}, new(coreclient.ManifestIdentity))
 	if err = m.runtime.Install(ctx, p); err == nil {
-		err = m.runtime.Health(context.WithValue(ctx, installedKey{}, true), p)
+		err = m.runtime.Health(ctx, p)
 	}
 	if err == nil {
 		err = ctx.Err()

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"slices"
 	"time"
 
 	"github.com/wellboard/wellboard/internal/model"
@@ -50,8 +51,15 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return nil
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
-	if err != nil || len(b) > 4<<20 {
-		return errors.New("invalid core response size")
+	if err != nil {
+		return err
+	}
+	if len(b) > 4<<20 {
+		return errResponseSize
+	}
+	if raw, ok := out.(*json.RawMessage); ok {
+		*raw = b
+		return nil
 	}
 	return json.Unmarshal(b, out)
 }
@@ -97,7 +105,7 @@ func (c *Client) ApplyManifest(ctx context.Context, manifest []byte) error {
 		return err
 	}
 	// PUT may have committed even if the response was lost. Never replay it blindly.
-	if e := c.VerifyManifest(context.WithoutCancel(ctx), manifest); e != nil {
+	if e := c.VerifyManifest(ctx, manifest); e != nil {
 		return errors.Join(err, e)
 	}
 	return nil
@@ -107,17 +115,19 @@ type HTTPError struct{ StatusCode int }
 
 func (e *HTTPError) Error() string { return fmt.Sprintf("core HTTP %d", e.StatusCode) }
 
-type identity struct {
+type ManifestIdentity struct {
 	Revision uint64 `json:"revision"`
 	SHA256   string `json:"sha256"`
 }
 
 var (
-	ErrManifestMismatch = errors.New("active core manifest mismatch")
-	ErrManifestUnknown  = errors.New("active core manifest unknown")
+	errResponseSize        = errors.New("invalid core response size")
+	ErrManifestUnavailable = errors.New("core manifest read unavailable")
+	ErrManifestMismatch    = errors.New("active core manifest mismatch")
+	ErrManifestUnknown     = errors.New("active core manifest unknown")
 )
 
-func (id identity) valid() bool {
+func (id ManifestIdentity) valid() bool {
 	if id.Revision == 0 || id.Revision >= 1<<53 || len(id.SHA256) != 64 {
 		return false
 	}
@@ -129,45 +139,80 @@ func (id identity) valid() bool {
 	return true
 }
 
+func Identify(manifest []byte) (ManifestIdentity, bool) {
+	var id ManifestIdentity
+	err := json.Unmarshal(manifest, &id)
+	return id, err == nil && id.valid()
+}
+
+type snapshot struct {
+	ManifestIdentity
+	InFlight []ManifestIdentity `json:"in_flight"`
+}
+
+func (s snapshot) valid() bool {
+	if !s.ManifestIdentity.valid() || s.InFlight == nil {
+		return false
+	}
+	for _, id := range s.InFlight {
+		if !id.valid() {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) VerifyManifest(ctx context.Context, manifest []byte) error {
-	var want, previous identity
-	if json.Unmarshal(manifest, &want) != nil || !want.valid() {
+	want, ok := Identify(manifest)
+	if !ok {
 		return ErrManifestUnknown
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	// GET can overtake artifact reads before the executor lock. Require two
-	// identical, valid observations at the end of the window, not a stale GET.
-	const attempts = 7
+	var previous ManifestIdentity
+	// Health can rely on a PUT receipt only if no response supplied evidence.
+	unavailable := true
+	unknown := func(err error) error {
+		if unavailable {
+			return errors.Join(ErrManifestUnknown, ErrManifestUnavailable, err)
+		}
+		return errors.Join(ErrManifestUnknown, err)
+	}
 	delay := 50 * time.Millisecond
-	for i := 0; i < attempts; i++ {
+	for i := 0; ; i++ {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return errors.Join(ErrManifestUnknown, ctx.Err())
+				return unknown(ctx.Err())
 			case <-time.After(delay):
 			}
-			delay = min(2*delay, 800*time.Millisecond)
+			delay = min(2*delay, 400*time.Millisecond)
 		}
 		attempt, stop := context.WithTimeout(ctx, 600*time.Millisecond)
 		var raw json.RawMessage
 		err := c.request(attempt, http.MethodGet, "v0/config", nil, &raw)
 		stop()
-		var got identity
+		var got snapshot
+		if err == nil || errors.Is(err, errResponseSize) {
+			unavailable = false
+		}
 		if err != nil || !model.StrictJSON(raw, &got) || !got.valid() {
-			previous = identity{}
-			if i == attempts-1 {
-				return errors.Join(ErrManifestUnknown, err)
+			previous = ManifestIdentity{}
+			if i >= 8 {
+				return unknown(err)
 			}
 			continue
 		}
-		if got == want {
+		if got.ManifestIdentity == want {
 			return nil
 		}
-		if i == attempts-1 && previous == got {
+		if slices.Contains(got.InFlight, want) {
+			previous = ManifestIdentity{}
+			continue
+		}
+		if i >= 8 && previous == got.ManifestIdentity {
 			return ErrManifestMismatch
 		}
-		previous = got
+		previous = got.ManifestIdentity
 	}
-	return ErrManifestUnknown
 }

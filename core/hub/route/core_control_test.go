@@ -1,12 +1,12 @@
 package route
 
 import (
-	"bytes"
-	"io"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -37,21 +37,25 @@ func TestHelperSocket(t *testing.T) {
 	handler := router(false, "", "", Cors{}, true)
 	var dropped, overtaken atomic.Bool
 	var missing, temporary, unavailable atomic.Int32
-	var delaying atomic.Bool
+	var late, mixed atomic.Bool
+	oldRead := readArtifact
+	defer func() { readArtifact = oldRead }()
+	readArtifact = func(path string) ([]byte, error) {
+		rev, _, pending, _ := manifestSnapshot()
+		if len(pending) == 1 && pending[0].Revision == rev+1 {
+			switch rev {
+			case 13:
+				time.Sleep(7100 * time.Millisecond)
+			case 21:
+				time.Sleep(9 * time.Second)
+			}
+		}
+		return oldRead(path)
+	}
 	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rev, _, _ := executor.ActiveManifest()
 		if r.Method == "PUT" {
 			switch rev {
-			case 13:
-				// Buffer the accepted PUT before the client times out.
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					panic(err)
-				}
-				r.Body = io.NopCloser(bytes.NewReader(body))
-				delaying.Store(true)
-				time.Sleep(4250 * time.Millisecond)
-				delaying.Store(false)
 			case 14:
 				if missing.Add(1) == 1 {
 					panic(http.ErrAbortHandler)
@@ -61,10 +65,21 @@ func TestHelperSocket(t *testing.T) {
 		if r.Method == "GET" && r.URL.Path == "/v0/config" {
 			switch rev {
 			case 13:
-				if delaying.Load() {
+				if _, _, pending, _ := manifestSnapshot(); len(pending) == 1 && pending[0].Revision == 14 {
 					overtaken.Store(true)
 				}
-			case 17:
+			case 21:
+				if _, _, pending, _ := manifestSnapshot(); len(pending) == 1 && pending[0].Revision == 22 {
+					late.Store(true)
+				}
+			case 25:
+				if mixed.CompareAndSwap(false, true) {
+					fmt.Fprintf(w, `{"revision":25,"sha256":"%s","in_flight":[]}`, strings.Repeat("0", 64))
+					return
+				}
+				w.WriteHeader(404)
+				return
+			case 17, 27:
 				unavailable.Add(1)
 				w.WriteHeader(404)
 				return
@@ -97,10 +112,10 @@ func TestHelperSocket(t *testing.T) {
 		t.Fatal(err, string(out))
 	}
 	t.Log(string(out))
-	if !overtaken.Load() || missing.Load() != 2 || temporary.Load() < 3 || unavailable.Load() == 0 {
+	if !late.Load() || !mixed.Load() || !overtaken.Load() || missing.Load() != 2 || temporary.Load() < 3 || unavailable.Load() == 0 {
 		t.Fatal("fault injection not exercised", overtaken.Load(), missing.Load(), temporary.Load(), unavailable.Load())
 	}
-	if rev, _, ok := executor.ActiveManifest(); !ok || rev != 19 || !dropped.Load() || len(tunnel.Rules()) != 1 {
+	if rev, _, ok := executor.ActiveManifest(); !ok || rev != 28 || !dropped.Load() || len(tunnel.Rules()) != 1 {
 		t.Fatal("missing rules or dropped response", rev, dropped.Load())
 	}
 }

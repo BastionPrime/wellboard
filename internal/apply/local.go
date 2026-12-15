@@ -56,6 +56,9 @@ func (l Local) Install(ctx context.Context, p Plan) error {
 	if e = l.Core.ApplyManifest(ctx, core); e != nil {
 		return e
 	}
+	if receipt, ok := ctx.Value(installedKey{}).(*coreclient.ManifestIdentity); ok {
+		*receipt, _ = coreclient.Identify(core)
+	}
 	if e = l.Core.Health(ctx); e != nil {
 		return e
 	}
@@ -69,8 +72,10 @@ func (l Local) Health(ctx context.Context, p Plan) error {
 	}
 	// Install already confirmed the identity via PUT 204 or reconciliation.
 	// An unavailable read cannot contradict it; a verified mismatch still can.
-	installed, _ := ctx.Value(installedKey{}).(bool)
-	if err = l.Core.VerifyManifest(ctx, core); err != nil && !(installed && errors.Is(err, coreclient.ErrManifestUnknown)) {
+	receipt, _ := ctx.Value(installedKey{}).(*coreclient.ManifestIdentity)
+	want, valid := coreclient.Identify(core)
+	installed := valid && receipt != nil && *receipt == want
+	if err = l.Core.VerifyManifest(ctx, core); err != nil && !(installed && errors.Is(err, coreclient.ErrManifestUnavailable)) {
 		return err
 	}
 	if e := l.Core.Health(ctx); e != nil {

@@ -409,4 +409,75 @@ func TestCoreRollback(t *testing.T) {
 	if !slices.Equal(net.prepared, []uint64{11, 12, 13, 14, 15, 16, 17, 18, 19}) {
 		t.Fatal(net.prepared)
 	}
+	recoverAt := func(t *testing.T, rev uint64) {
+		t.Helper()
+		m = apply.NewSafe(vault, rt)
+		if err := m.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		j, err := vault.Read()
+		if err != nil || j.Pending || j.History[0].Revision != rev || j.Result != "ROLLED_BACK" {
+			t.Fatal(j, err)
+		}
+	}
+	begin := func(t *testing.T, base uint64, cause error) {
+		t.Helper()
+		st, err := m.Begin(base, next, true)
+		if st.Revision != base+1 || !errors.Is(err, cause) || errors.Is(err, coreclient.ErrManifestUnavailable) {
+			t.Fatal(st, err)
+		}
+		j, e := vault.Read()
+		if e != nil || j.Pending != (cause != nil) || j.Pending && (st.State != "RECOVERY_REQUIRED" || j.Result != "APPLYING" || j.RollbackRevision != 0) || !j.Pending && st.State != "COMMITTED" {
+			t.Fatal(st, j, e)
+		}
+	}
+	if !t.Run("RecoverAfterUnknown", func(t *testing.T) { recoverAt(t, 20); begin(t, 20, nil) }) {
+		return
+	}
+	if !t.Run("InFlightBeyondBudget", func(t *testing.T) {
+		begin(t, 21, coreclient.ErrManifestUnknown)
+		var profile model.Profile
+		if !model.StrictJSON(next.Profile, &profile) {
+			t.Fatal("profile")
+		}
+		profile.Revision = 22
+		plan := next.Plan
+		plan.Profile = encode(t, profile)
+		manifest, _, err := rt.Compile(ctx, plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = client.VerifyManifest(ctx, manifest); err != nil {
+			t.Fatal(err)
+		}
+		recoverAt(t, 23)
+		begin(t, 23, nil)
+	}) {
+		return
+	}
+	if !t.Run("HealthContradictionThenUnavailable", func(t *testing.T) { begin(t, 24, coreclient.ErrManifestUnknown); recoverAt(t, 26) }) {
+		return
+	}
+	t.Run("HealthChangedDigestUnavailable", func(t *testing.T) {
+		compile := rt.Compile
+		calls := 0
+		rt.Compile = func(ctx context.Context, p apply.Plan) ([]byte, []byte, error) {
+			b, n, e := compile(ctx, p)
+			var a artifacts
+			if json.Unmarshal(b, &a.Core) == nil && a.Core.Revision == 27 {
+				calls++
+				if calls == 3 {
+					a.Core.SHA256 = strings.Repeat("0", 64)
+					b = encode(t, a.Core)
+				}
+			}
+			return b, n, e
+		}
+		m = apply.NewSafe(vault, rt)
+		st, err := m.Begin(26, next, true)
+		if calls != 3 || !errors.Is(err, coreclient.ErrManifestUnavailable) || st.State != "RECOVERY_REQUIRED" {
+			t.Fatal(calls, st, err)
+		}
+		recoverAt(t, 28)
+	})
 }
