@@ -145,6 +145,7 @@ type RouteInfo struct {
 }
 
 type CompiledRule struct {
+	ArtifactSHA256 string `json:"-" yaml:"-"`
 	RuleWrapper
 	RouteInfo
 }

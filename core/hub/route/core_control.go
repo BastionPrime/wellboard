@@ -15,6 +15,14 @@ import (
 )
 
 func registerCoreControl(r chi.Router) {
+	r.Get("/v0/config", func(w http.ResponseWriter, r *http.Request) {
+		rev, digest, ok := executor.ActiveManifest()
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		render.JSON(w, r, map[string]any{"revision": rev, "sha256": digest})
+	})
 	r.Put("/v0/config", applyManifest)
 	r.Post("/v0/config/check", applyManifest)
 	r.Get("/v0/connections", func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +57,7 @@ func applyManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		if _, err := m.Compile(data); err != nil {
+		if !executor.CheckManifest(m, data) {
 			w.WriteHeader(422)
 			return
 		}

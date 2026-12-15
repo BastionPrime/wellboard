@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -32,8 +33,16 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode/100 != 2 || (path == "v0/config" || path == "v0/config/check") && res.StatusCode != http.StatusNoContent {
-		return errors.New("core rejected operation")
+	ok := res.StatusCode/100 == 2
+	if path == "v0/config" || path == "v0/config/check" {
+		expected := http.StatusNoContent
+		if method == http.MethodGet {
+			expected = http.StatusOK
+		}
+		ok = res.StatusCode == expected
+	}
+	if !ok {
+		return &HTTPError{StatusCode: res.StatusCode}
 	}
 	if out == nil {
 		return nil
@@ -80,5 +89,39 @@ func (c *Client) CheckManifest(ctx context.Context, manifest []byte) error {
 	return c.request(ctx, http.MethodPost, "v0/config/check", manifest, nil)
 }
 func (c *Client) ApplyManifest(ctx context.Context, manifest []byte) error {
-	return c.request(ctx, http.MethodPut, "v0/config", manifest, nil)
+	err := c.request(ctx, http.MethodPut, "v0/config", manifest, nil)
+	var rejection *HTTPError
+	if err == nil || errors.As(err, &rejection) && (rejection.StatusCode == 400 || rejection.StatusCode == 422) {
+		return err
+	}
+	// PUT may have committed even if the response was lost. Never replay it blindly.
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+	defer cancel()
+	if e := c.VerifyManifest(check, manifest); e != nil {
+		return errors.Join(err, e)
+	}
+	return nil
+}
+
+type HTTPError struct{ StatusCode int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("core HTTP %d", e.StatusCode) }
+
+type identity struct {
+	Revision uint64 `json:"revision"`
+	SHA256   string `json:"sha256"`
+}
+
+func (c *Client) VerifyManifest(ctx context.Context, manifest []byte) error {
+	var want, got identity
+	if json.Unmarshal(manifest, &want) != nil || want.Revision == 0 || len(want.SHA256) != 64 {
+		return errors.New("invalid manifest identity")
+	}
+	if err := c.request(ctx, http.MethodGet, "v0/config", nil, &got); err != nil {
+		return err
+	}
+	if got != want {
+		return errors.New("active core manifest mismatch")
+	}
+	return nil
 }

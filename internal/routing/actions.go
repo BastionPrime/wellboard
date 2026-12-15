@@ -126,6 +126,7 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 		seen := map[Action]bool{}
 		result := outcome{action: reject, adapter: "REJECT"}
 		chosen := false
+		unsupported := ""
 		for i, a := range chain {
 			if seen[a] {
 				return nil, fmt.Errorf("failover cycle at %v", a)
@@ -162,6 +163,9 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				if strings.TrimSpace(ep.Adapter) != ep.Adapter || strings.ContainsAny(ep.Adapter, ",\r\n") || slices.Contains([]string{"DIRECT", "REJECT", "PASS", "REJECT-DROP", "COMPATIBLE", "GLOBAL"}, strings.ToUpper(ep.Adapter)) {
 					return nil, fmt.Errorf("invalid adapter name")
 				}
+				if ep.Unsupported != "" {
+					unsupported = ep.Unsupported
+				}
 				if !ep.Available {
 					c.Warnings = append(c.Warnings, r.ID+": unavailable "+a.Target)
 				}
@@ -178,6 +182,9 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				result = outcome{a, ep.Adapter, ep.WAN, !missing && i == 0}
 				chosen = true
 			}
+		}
+		if !chosen && unsupported != "" {
+			return nil, fmt.Errorf("%s не поддерживается Core v0", unsupported)
 		}
 		out[cc] = result
 	}

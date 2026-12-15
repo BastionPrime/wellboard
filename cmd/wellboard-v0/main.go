@@ -14,6 +14,7 @@ import (
 	c "github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/coreclient"
 	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/netclient"
 	"github.com/wellboard/wellboard/internal/store"
 	"github.com/wellboard/wellboard/internal/telemetry"
 	"io"
@@ -86,7 +87,7 @@ func serve() error {
 	}
 	core := coreclient.New(runtimeDir + "/core.sock")
 	v := store.Vault{Root: "/etc/wellboard/profiles"}
-	rt := apply.Local{Core: core, Compile: compile, Probe: probe}
+	rt := apply.Local{Network: netclient.Client{}, Core: core, Compile: compile, Probe: probe}
 	m, e := manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
 	if e != nil {
 		return e

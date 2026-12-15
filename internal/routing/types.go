@@ -82,6 +82,7 @@ type Profile struct {
 	DefaultFailover []Action `json:"default_failover,omitempty"`
 }
 type Endpoint struct {
+	Unsupported           string `json:"-"`
 	Available             bool
 	Country, WAN, Adapter string
 }

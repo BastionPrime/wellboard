@@ -186,7 +186,7 @@ func (m CoreConfig) Compile(data []byte) (*Config, error) {
 		}
 		route.Revision = m.Revision
 		route.Devices = a.Devices
-		cfg.Rules[i] = &C.CompiledRule{RuleWrapper: r.(C.RuleWrapper), RouteInfo: route}
+		cfg.Rules[i] = &C.CompiledRule{ArtifactSHA256: m.SHA256, RuleWrapper: r.(C.RuleWrapper), RouteInfo: route}
 	}
 	return cfg, nil
 }

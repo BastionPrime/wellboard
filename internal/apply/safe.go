@@ -117,6 +117,8 @@ func prepare(c Change, rev uint64) (store.Snapshot, Plan, error) {
 	return s, Plan{b, maps.Clone(s.Sources)}, nil
 }
 
+type baselineKey struct{}
+
 // Bootstrap records an already running, verified baseline, never a draft.
 func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
 	m.mu.Lock()
@@ -133,7 +135,7 @@ func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
 	if err = m.vault.Stage(s, p.Profile, c.Blobs, nil); err != nil {
 		return err
 	}
-	if err = m.runtime.Validate(ctx, p); err != nil {
+	if err = m.runtime.Validate(context.WithValue(ctx, baselineKey{}, true), p); err != nil {
 		return err
 	}
 	if err = m.runtime.Health(ctx, p); err != nil {
@@ -177,7 +179,7 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 	if j.Pending {
 		return m.Status(), ErrBusy
 	}
-	if j.History[0].Revision != base {
+	if j.History[0].Revision != base || base >= (1<<53)-2 {
 		return m.Status(), ErrRevision
 	}
 	var nonce [16]byte
@@ -208,6 +210,7 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		return m.Status(), errors.Join(err, m.vault.Collect(j.History))
 	}
 
+	j.RollbackRevision, j.RollbackBase = 0, 0
 	j.Pending = true
 	j.Transaction = id
 	j.CandidateID = s.ID
@@ -337,7 +340,23 @@ func (m *SafeManager) rollback(j store.Journal) error {
 	if err != nil {
 		return m.emergency(err)
 	}
-	p := Plan{b, maps.Clone(s.Sources)}
+	// Reserve before any external effect. A crashed attempt may already be live;
+	// never reuse its revision, even if the candidate did not reach Core.
+	j.RollbackBase = s.Revision
+	j.RollbackRevision = max(s.Revision+1, j.RollbackRevision) + 1
+	restored, p, err := prepare(Change{Plan: Plan{b, s.Sources}, Reason: "rollback", Initiator: "manager"}, j.RollbackRevision)
+	if err != nil {
+		return m.emergency(err)
+	}
+	if err = m.vault.Stage(restored, p.Profile, nil, j.History); err != nil {
+		return m.emergency(err)
+	}
+	if err = m.vault.Write(j); err != nil {
+		return m.emergency(err)
+	}
+	if err = m.runtime.Validate(ctx, p); err != nil {
+		return m.emergency(err)
+	}
 	if err = m.runtime.Install(ctx, p); err == nil {
 		err = m.runtime.Health(ctx, p)
 	}
@@ -348,11 +367,15 @@ func (m *SafeManager) rollback(j store.Journal) error {
 		return m.emergency(err)
 	}
 	j.Pending = false
+	j.History[0] = restored
 	j.Result = "ROLLED_BACK"
 	j.CompletedAt = time.Now().UTC()
 	if err = m.vault.Write(j); err != nil {
 		return m.emergency(err)
 	}
+	st := m.Status()
+	st.ProfileID, st.Revision = restored.ID, restored.Revision
+	m.status.Store(&st)
 	m.state(j.Result)
 	return m.vault.Collect(j.History)
 }
@@ -372,6 +395,9 @@ func (m *SafeManager) Recover() error {
 	if j.Result == "COMMITTED" {
 		st.Revision = s.Revision
 		st.BaseRevision = s.Revision - 1
+	}
+	if j.Result == "ROLLED_BACK" && j.RollbackRevision != 0 {
+		st.ProfileID, st.Revision, st.BaseRevision = s.ID, s.Revision, j.RollbackBase
 	}
 	if !j.CompletedAt.IsZero() {
 		st.CompletedAt = &j.CompletedAt

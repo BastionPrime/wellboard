@@ -85,15 +85,20 @@ func proxySpec(p model.Profile, s model.ProfileServer, data []byte) (map[string]
 	return nil, binding{}, bad
 }
 
-// Server IDs and rule source IDs share the profile's unique ID namespace.
-func (h helper) pinProxies(p model.Profile, pins map[string]string) error {
-	if _, err := os.Stat(filepath.Join(h.current, "proxies")); os.IsNotExist(err) {
-		return nil
-	} else if err != nil {
-		return err
+func targets(c routing.CompileResult) map[string]bool {
+	used := map[string]bool{}
+	for _, line := range c.CoreConfig.Rules {
+		target := line[strings.LastIndexByte(line, ',')+1:]
+		if target != "REJECT" && target != "DIRECT" {
+			used[target] = true
+		}
 	}
+	return used
+}
+
+func (h helper) pinProxies(p model.Profile, pins map[string]string, used map[string]bool) error {
 	for _, s := range p.Servers {
-		if s.Disabled || (s.Type != "vless" && s.Type != "hysteria2") {
+		if !used[s.ID] || s.Disabled || (s.Type != "vless" && s.Type != "hysteria2") {
 			continue
 		}
 		if s.SecretRef == "" {
@@ -128,21 +133,30 @@ func (h helper) pinProxies(p model.Profile, pins map[string]string) error {
 
 func (h helper) artifact(p model.Profile, c routing.CompileResult, pins map[string]string) ([]byte, error) {
 	a := coreArtifact{Rules: c.CoreConfig.Rules, Devices: map[netip.Addr]string{}, Proxies: []map[string]any{}, Bindings: map[string]binding{}}
+	used := targets(c)
 	for id, d := range c.NetworkPlan.Bindings {
 		for _, ip := range d.Addresses {
 			a.Devices[ip] = id
 		}
 	}
+	// Older confirmed snapshots pin even unused proxies. Verify those pins
+	// without adding the proxies to the new routing table.
+	known := len(p.RuleSources)
 	for _, s := range p.Servers {
 		if s.Disabled || (s.Type != "vless" && s.Type != "hysteria2") {
 			continue
 		}
-		if len(pins) == len(p.RuleSources) {
+		pin, ok := pins[s.ID]
+		if !ok {
 			continue
 		}
-		data, err := h.blob(pins[s.ID])
+		known++
+		data, err := h.blob(pin)
 		if err != nil {
 			return nil, err
+		}
+		if !used[s.ID] {
+			continue
 		}
 		proxy, b, err := proxySpec(p, s, data)
 		if err != nil {
@@ -151,7 +165,7 @@ func (h helper) artifact(p model.Profile, c routing.CompileResult, pins map[stri
 		a.Proxies = append(a.Proxies, proxy)
 		a.Bindings[s.ID] = b
 	}
-	if len(pins) != len(p.RuleSources)+len(a.Proxies) {
+	if len(pins) != known {
 		return nil, model.ErrProfile
 	}
 	names := map[string]string{"default": "default"}
@@ -164,10 +178,6 @@ func (h helper) artifact(p model.Profile, c routing.CompileResult, pins map[stri
 		if target == "DIRECT" || target == "REJECT" {
 			target = ""
 		} else if a.Bindings[target].WAN == "" {
-			// Preserve the WB-04 IR for legacy targets unsupported by CoreControl.
-			if len(a.Proxies) == 0 {
-				return json.Marshal(c.CoreConfig)
-			}
 			return nil, model.ErrProfile
 		}
 		a.Routes = append(a.Routes, route{id, names[id], target})

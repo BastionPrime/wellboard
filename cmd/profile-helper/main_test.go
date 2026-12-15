@@ -4,14 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/wellboard/wellboard/internal/coreclient"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wellboard/wellboard/internal/apply"
+	"github.com/wellboard/wellboard/internal/coreclient"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/routing"
 	"github.com/wellboard/wellboard/internal/store"
@@ -75,8 +77,17 @@ func TestAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := read(t, filepath.Join(h.artifacts, a.Core.ConfigRef+".json"))
-	if !bytes.Equal(body, encode(t, c.CoreConfig)) || check(a, body) != nil || !slices.Equal(a.Network.WAN, []string{"w1", "w2"}) {
+	if !bytes.Contains(body, []byte(`"wellboard-routes"`)) || check(a, body) != nil || !slices.Equal(a.Network.WAN, []string{"w1", "w2"}) {
 		t.Fatal(a)
+	}
+	// The acceptance fixture declares BLOCK for unavailable ss endpoints.
+	for _, line := range c.CoreConfig.Rules[:len(c.CoreConfig.Rules)-1] {
+		if !strings.HasSuffix(line, ",REJECT") {
+			t.Fatal(line)
+		}
+	}
+	if len(a.Network.Bypass) != 1 {
+		t.Fatal(a.Network)
 	}
 	type row struct {
 		Domain, Rule string
@@ -91,6 +102,9 @@ func TestAcceptance(t *testing.T) {
 	}
 	for _, x := range g.PC1 {
 		for id, want := range map[string]row{"pc1": x, "pc2": g.PC2} {
+			if want.Action.Kind == routing.Server {
+				want.Action = routing.Action{Kind: routing.Block}
+			}
 			d := c.NetworkPlan.Bindings[id]
 			got := c.Simulate(routing.Flow{Source: d.Addresses[0], MAC: d.MACs[0], Domain: x.Domain, IP: netip.MustParseAddr("192.0.2.1"), Protocol: "tcp", DstPort: 443})
 			if got.RuleID != want.Rule || got.Action != want.Action {
@@ -157,8 +171,8 @@ func TestExtended(t *testing.T) {
 	p.DefaultFailover = nil
 	p.Geography = nil
 	legacy := apply.Plan{Profile: encode(t, p), Sources: map[string]string{}}
-	call(t, h, "resolve", legacy.Profile, true)
-	call(t, h, "compile", encode(t, legacy), true)
+	call(t, h, "resolve", legacy.Profile, false)
+	call(t, h, "compile", encode(t, legacy), false)
 	dir := filepath.Join(h.current, "proxies")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -190,7 +204,7 @@ func TestExtended(t *testing.T) {
 		client := coreclient.New(filepath.Join(root, "core.sock"))
 		ctx := context.Background()
 		m := encode(t, a.Core)
-		if client.CheckManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) == nil {
+		if client.CheckManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) == nil || client.CheckManifest(ctx, m) == nil {
 			t.Fatal("CoreControl round trip")
 		}
 	}
@@ -213,5 +227,138 @@ func TestDirectTarget(t *testing.T) {
 		bad := bytes.Replace(raw, []byte(`"default_action":{"kind":"DIRECT"}`), []byte(`"default_action":{"kind":"DIRECT","target_id":`+v+`}`), 1)
 		call(t, h, "resolve", bad, false)
 		call(t, h, "compile", encode(t, apply.Plan{Profile: bad, Sources: map[string]string{}}), false)
+	}
+}
+
+func TestMixed(t *testing.T) {
+	h, raw := fixture(t)
+	var p model.Profile
+	if !model.StrictJSON(raw, &p) {
+		t.Fatal("fixture")
+	}
+	p.Servers = []model.ProfileServer{{ID: "edge1", Name: "V", Type: "vless", SecretRef: "v"}, {ID: "edge2", Name: "S", Type: "ss", SecretRef: "s"}, {ID: "unused", Name: "Unused", Type: "vless", SecretRef: "missing"}}
+	p.Rules = []model.Rule{}
+	p.DefaultAction = model.RouteAction{Kind: "SERVER", TargetID: "edge2"}
+	plan := apply.Plan{Profile: encode(t, p), Sources: map[string]string{}}
+	for op, b := range map[string][]byte{"resolve": plan.Profile, "compile": encode(t, plan)} {
+		if err := h.run(op, bytes.NewReader(b), new(bytes.Buffer)); !errors.Is(err, errSS) {
+			t.Fatal(op, err)
+		}
+	}
+	dir := filepath.Join(h.current, "proxies")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "v"), `{"type":"vless","server":"192.0.2.1","port":443,"uuid":"00000000-0000-4000-8000-000000000001"}`)
+	for _, fallback := range []bool{false, true} {
+		p.DefaultAction.TargetID = "edge1"
+		if fallback {
+			p.DefaultAction.TargetID = "edge2"
+			p.DefaultFailover = &model.FailurePolicy{Kind: "FALLBACK", Targets: []string{"edge1"}, Final: "BLOCK"}
+		}
+		plan.Profile = encode(t, p)
+		if json.Unmarshal(call(t, h, "resolve", plan.Profile, true), &plan) != nil || len(plan.Sources) != 1 || plan.Sources["edge1"] == "" {
+			t.Fatal(plan.Sources)
+		}
+		var a artifacts
+		if json.Unmarshal(call(t, h, "compile", encode(t, plan), true), &a) != nil {
+			t.Fatal("compile")
+		}
+		var cfg coreArtifact
+		if json.Unmarshal(read(t, filepath.Join(h.artifacts, a.Core.ConfigRef+".json")), &cfg) != nil || len(cfg.Proxies) != 1 || cfg.Routes[0].Primary != "edge1" {
+			t.Fatal("target")
+		}
+	}
+}
+
+type testNetwork struct{ prepared []uint64 }
+
+func (n *testNetwork) Prepare(_ context.Context, b []byte) error {
+	var p network
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	n.prepared = append(n.prepared, p.Revision)
+	return nil
+}
+func (*testNetwork) Check(context.Context, []byte) error { return nil }
+func (*testNetwork) Activate(context.Context) error      { return nil }
+func (*testNetwork) Health(context.Context) error        { return nil }
+func (*testNetwork) Hold(context.Context) error          { return nil }
+
+func TestCoreRollback(t *testing.T) {
+	root := os.Getenv("WB_TEST_HOME")
+	if root == "" {
+		t.Skip("run via TestHelperSocket")
+	}
+	h, raw := fixture(t)
+	h.artifacts = filepath.Join(root, "artifacts")
+	var p model.Profile
+	if !model.StrictJSON(raw, &p) {
+		t.Fatal("fixture")
+	}
+	p.Rules = []model.Rule{}
+	p.Revision = 10
+	p.Servers = []model.ProfileServer{{ID: "edge", Name: "V", Type: "vless", SecretRef: "v"}}
+	p.DefaultAction = model.RouteAction{Kind: "SERVER", TargetID: "edge"}
+	dir := filepath.Join(h.current, "proxies")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "v"), `{"type":"vless","server":"192.0.2.1","port":443,"uuid":"00000000-0000-4000-8000-000000000001"}`)
+	base := apply.Change{Plan: apply.Plan{Profile: encode(t, p)}}
+	if err := json.Unmarshal(call(t, h, "resolve", base.Profile, true), &base.Plan); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	client := coreclient.New(filepath.Join(root, "core.sock"))
+	net := new(testNetwork)
+	rt := apply.Local{Core: client, Network: net, Compile: func(_ context.Context, plan apply.Plan) ([]byte, []byte, error) {
+		var a artifacts
+		if err := json.Unmarshal(call(t, h, "compile", encode(t, plan), true), &a); err != nil {
+			return nil, nil, err
+		}
+		return encode(t, a.Core), encode(t, a.Network), nil
+	}, Probe: func(_ context.Context, plan apply.Plan) error {
+		return h.run("probe", bytes.NewReader(encode(t, plan)), new(bytes.Buffer))
+	}}
+	manifest, _, err := rt.Compile(ctx, base.Plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = client.ApplyManifest(ctx, manifest); err != nil {
+		t.Fatal(err)
+	}
+	vault := store.Vault{Root: h.vault}
+	m := apply.NewSafe(vault, rt)
+	if err = m.Bootstrap(base, 10); err != nil {
+		t.Fatal(err)
+	}
+	p.DefaultAction = model.RouteAction{Kind: "DIRECT"}
+	next := apply.Change{Plan: apply.Plan{Profile: encode(t, p), Sources: map[string]string{}}}
+	st, err := m.Begin(10, next, false)
+	if err != nil || st.Revision != 11 {
+		t.Fatal(st, err)
+	}
+	if err = m.Decide(st.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	j, err := vault.Read()
+	if err != nil || j.Pending || j.History[0].Revision != 12 || j.History[0].Sources["edge"] != base.Sources["edge"] {
+		t.Fatal(j, err)
+	}
+	var expected struct {
+		Revision uint64 `json:"revision"`
+		SHA256   string `json:"sha256"`
+	}
+	if err = json.Unmarshal(manifest, &expected); err != nil {
+		t.Fatal(err)
+	}
+	expected.Revision = 12
+	if err = client.VerifyManifest(ctx, encode(t, expected)); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = m.Begin(12, next, true); err != nil || st.Revision != 13 || !slices.Equal(net.prepared, []uint64{11, 12, 13}) {
+		t.Fatal(st, err, net.prepared)
 	}
 }

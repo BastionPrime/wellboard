@@ -5,10 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/metacubex/http"
 	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/tunnel"
 )
 
@@ -29,17 +31,26 @@ func TestHelperSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := http.Server{Handler: router(false, "", "", Cors{}, true)}
+	handler := router(false, "", "", Cors{}, true)
+	var dropped atomic.Bool
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		if r.Method == "PUT" {
+			if rev, _, ok := executor.ActiveManifest(); ok && rev == 11 && dropped.CompareAndSwap(false, true) {
+				panic(http.ErrAbortHandler)
+			}
+		}
+	})}
 	go server.Serve(l)
 	defer server.Close()
-	cmd := exec.Command(bin, "-test.run=^TestExtended$", "-test.v")
+	cmd := exec.Command(bin, "-test.run=^Test(Extended|CoreRollback)$", "-test.v")
 	cmd.Dir = "../../../cmd/profile-helper"
 	cmd.Env = append(os.Environ(), "WB_TEST_HOME="+dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatal(err, string(out))
 	}
-	if len(tunnel.Rules()) != 1 {
-		t.Fatal("missing rules")
+	if rev, _, ok := executor.ActiveManifest(); !ok || rev != 13 || !dropped.Load() || len(tunnel.Rules()) != 1 {
+		t.Fatal("missing rules or dropped response", rev, dropped.Load())
 	}
 }

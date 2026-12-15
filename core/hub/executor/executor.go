@@ -528,20 +528,37 @@ func Shutdown() {
 	log.Warnln("Mihomo shutting down")
 }
 
-func ApplyManifest(m config.CoreConfig, data []byte) bool {
+func activeManifest() (uint64, string) {
+	if old := tunnel.Rules(); len(old) > 0 {
+		if first, ok := old[0].(*C.CompiledRule); ok {
+			return first.Revision, first.ArtifactSHA256
+		}
+	}
+	return 0, ""
+}
+
+func ActiveManifest() (uint64, string, bool) {
 	mux.Lock()
 	defer mux.Unlock()
-	if tunnel.Mode() != tunnel.Rule {
+	rev, digest := activeManifest()
+	return rev, digest, tunnel.Mode() == tunnel.Rule && digest != ""
+}
+
+func CheckManifest(m config.CoreConfig, data []byte) bool { return processManifest(m, data, false) }
+func ApplyManifest(m config.CoreConfig, data []byte) bool { return processManifest(m, data, true) }
+func processManifest(m config.CoreConfig, data []byte, install bool) bool {
+	mux.Lock()
+	defer mux.Unlock()
+	rev, _ := activeManifest()
+	if tunnel.Mode() != tunnel.Rule || rev >= m.Revision {
 		return false
-	}
-	if old := tunnel.Rules(); len(old) > 0 {
-		if first, ok := old[0].(*C.CompiledRule); ok && first.Revision >= m.Revision {
-			return false
-		}
 	}
 	cfg, err := m.Compile(data)
 	if err != nil {
 		return false
+	}
+	if !install {
+		return true
 	}
 	tunnel.UpdateRouting(cfg.Proxies, cfg.Providers, cfg.Rules, nil, nil)
 	return true

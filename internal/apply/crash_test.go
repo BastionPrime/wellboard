@@ -27,6 +27,9 @@ func TestCrash(t *testing.T) {
 		if phase == "DRAFT" {
 			m.runtime = reject{r, errors.New("bad candidate")}
 		}
+		if phase == "COMPENSATED" {
+			m.runtime = exitAfterRestore{r}
+		}
 		s, _ := m.Begin(1, candidate(2), false)
 		_ = m.Decide(s.ID, phase == "COMMITTED")
 		t.Fatal("missed phase")
@@ -44,9 +47,9 @@ func TestCrash(t *testing.T) {
 	if len(fixtures) != 10 || len(schema.Properties.State.Enum) != 10 {
 		t.Fatal("contract drift")
 	}
-	for i, phase := range schema.Properties.State.Enum {
+	for i, phase := range append(schema.Properties.State.Enum, "COMPENSATED") {
 		t.Run(phase, func(t *testing.T) {
-			if fixtures[i].State != phase || (fixtures[i].Deadline != nil) != (phase == "WAITING_CONFIRMATION") {
+			if i < len(fixtures) && (fixtures[i].State != phase || (fixtures[i].Deadline != nil) != (phase == "WAITING_CONFIRMATION")) {
 				t.Fatal("fixture")
 			}
 			m, r := baseline(t)
@@ -65,9 +68,12 @@ func TestCrash(t *testing.T) {
 				if e != nil || j.Pending || (j.History[0].Revision == 2) != (phase == "COMMITTED") {
 					t.Fatal(j, e)
 				}
+				if phase == "COMPENSATED" && j.History[0].Revision != 4 {
+					t.Fatal(j)
+				}
 				if j.Transaction != "" {
 					st := fresh.Status()
-					if st.ProfileID != "p2" || st.BaseRevision != 1 || st.Revision != 2 || st.CompletedAt == nil || st.StartedAt.IsZero() {
+					if st.ProfileID != j.History[0].ID || st.BaseRevision != 1 || st.Revision != j.History[0].Revision || st.CompletedAt == nil || st.StartedAt.IsZero() {
 						t.Fatal(st)
 					}
 				}
@@ -98,4 +104,14 @@ func TestNoSpaceCorrupt(t *testing.T) {
 	if os.WriteFile(path, b, 0600) != nil || m.Recover() == nil || !r.safe {
 		t.Fatal("corruption")
 	}
+}
+
+type exitAfterRestore struct{ *stubRuntime }
+
+func (r exitAfterRestore) Health(_ context.Context, p Plan) error {
+	var h struct{ Revision uint64 }
+	if json.Unmarshal(p.Profile, &h) == nil && h.Revision == 3 {
+		os.Exit(77)
+	}
+	return nil
 }

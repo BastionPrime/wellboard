@@ -39,6 +39,8 @@ type Journal struct {
 	Result                 string
 	CandidateID            string
 	StartedAt, CompletedAt time.Time
+	RollbackRevision       uint64 `json:",omitempty"`
+	RollbackBase           uint64 `json:",omitempty"`
 	Checksum               string `json:",omitempty"`
 }
 

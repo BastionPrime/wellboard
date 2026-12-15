@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v0/config: 200 active Rule manifest; 404 if none",
+  "description": "POST /v0/config/check and PUT /v0/config require Rule mode and a strictly newer revision. Both return 204 on success, 400 on malformed manifest and 422 on inapplicable config. Only PUT installs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["revision", "sha256"],
+  "properties": {
+    "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+  }
+}

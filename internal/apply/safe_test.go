@@ -85,7 +85,7 @@ func TestSafeRestart(t *testing.T) {
 		t.Fatal(err, r.installed)
 	}
 	j, e := m.vault.Read()
-	if e != nil || j.Pending || j.History[0].Revision != 1 {
+	if e != nil || j.Pending || j.History[0].Revision != 3 {
 		t.Fatal(j, e)
 	}
 }
@@ -97,7 +97,7 @@ func TestSafeFailure(t *testing.T) {
 		t.Fatal(s, e)
 	}
 	r.failInstall = true
-	if s, e := m.Begin(1, candidate(2), true); e == nil || s.State != "RECOVERY_REQUIRED" || !r.safe {
+	if s, e := m.Begin(3, candidate(2), true); e == nil || s.State != "RECOVERY_REQUIRED" || !r.safe {
 		t.Fatal(s, e)
 	}
 	r.failInstall = false
@@ -121,7 +121,7 @@ func TestSafeHistory(t *testing.T) {
 		t.Fatal(items, e)
 	}
 	for i := 1; i <= 5; i++ {
-		s, e := m.Restore(8, i, "tester")
+		s, e := m.Restore(uint64(8+2*(i-1)), i, "tester")
 		if e != nil || !strings.Contains(r.installed, fmt.Sprintf("p%d", 8-i)) {
 			t.Fatal(e, r.installed)
 		}
@@ -130,7 +130,7 @@ func TestSafeHistory(t *testing.T) {
 		}
 	}
 	j, e := m.vault.Read()
-	if e != nil || j.History[0].Revision != 9 || j.History[0].ID != "p3" {
+	if e != nil || j.History[0].Revision != 17 || j.History[0].ID != "p3" {
 		t.Fatal(j, e)
 	}
 	if e = os.WriteFile(filepath.Join(m.vault.Root, j.History[0].Sources["geo"]), []byte("corrupt"), 0600); e != nil {

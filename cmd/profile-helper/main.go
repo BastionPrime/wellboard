@@ -4,11 +4,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/metacubex/mihomo/rules"
 	"github.com/metacubex/mihomo/rules/common"
@@ -20,12 +22,22 @@ import (
 	"github.com/wellboard/wellboard/internal/store"
 )
 
+var errSS = errors.New("ss не поддерживается Core v0")
+
 type helper struct{ current, vault, artifacts, leases string }
 
 func main() {
 	h := helper{"/etc/wellboard/sources", "/etc/wellboard/profiles", "/var/run/wellboard/artifacts", lan.LeaseFile}
-	if len(os.Args) != 2 || h.run(os.Args[1], os.Stdin, os.Stdout) != nil {
-		fmt.Fprintln(os.Stderr, "invalid profile, source or artifact")
+	err := model.ErrProfile
+	if len(os.Args) == 2 {
+		err = h.run(os.Args[1], os.Stdin, os.Stdout)
+	}
+	if err != nil {
+		if errors.Is(err, errSS) {
+			fmt.Fprintln(os.Stderr, errSS)
+		} else {
+			fmt.Fprintln(os.Stderr, "invalid profile, source or artifact")
+		}
 		os.Exit(1)
 	}
 }
@@ -40,7 +52,15 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := h.pinProxies(p, pins); err != nil {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		c, err := h.compile(p, apply.Plan{Profile: raw, Sources: pins})
+		if err != nil {
+			return err
+		}
+		if err := h.pinProxies(p, pins, targets(c)); err != nil {
 			return err
 		}
 		return json.NewEncoder(out).Encode(map[string]map[string]string{"sources": pins})
@@ -97,7 +117,12 @@ func (h helper) compile(p model.Profile, plan apply.Plan) (routing.CompileResult
 		s.Lists[x.ID] = list.Expression()
 	}
 	for _, x := range p.Servers {
-		s.Servers[x.ID] = routing.Endpoint{Available: !x.Disabled}
+		ep := routing.Endpoint{Available: !x.Disabled}
+		if x.Type != "vless" && x.Type != "hysteria2" {
+			ep.Available = false
+			ep.Unsupported = x.Type
+		}
+		s.Servers[x.ID] = ep
 	}
 	for _, x := range p.MeshEndpoints {
 		s.Mesh[x.ID] = routing.Endpoint{Available: true}
@@ -118,6 +143,11 @@ func (h helper) compile(p model.Profile, plan apply.Plan) (routing.CompileResult
 	}
 	c := routing.CompileV0(plan.Profile, live, s)
 	if len(c.Errors) > 0 {
+		for _, msg := range c.Errors {
+			if strings.HasSuffix(msg, ": "+errSS.Error()) {
+				return c, errSS
+			}
+		}
 		return c, model.ErrProfile
 	}
 	return c, nil

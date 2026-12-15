@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/wellboard/wellboard/internal/coreclient"
-	"github.com/wellboard/wellboard/internal/netclient"
 )
 
 // Compile must validate and derive both artifacts from the same immutable
@@ -13,27 +12,38 @@ import (
 // reachability against the baseline; process liveness alone is insufficient.
 type Local struct {
 	Core    *coreclient.Client
-	Network netclient.Client
+	Network interface {
+		Check(context.Context, []byte) error
+		Prepare(context.Context, []byte) error
+		Activate(context.Context) error
+		Health(context.Context) error
+		Hold(context.Context) error
+	}
 	Compile func(context.Context, Plan) (core, network []byte, err error)
 	Probe   func(context.Context, Plan) error
 }
 
 func (l Local) Validate(ctx context.Context, p Plan) error {
-	if l.Probe == nil || l.Core == nil || l.Compile == nil {
+	if l.Network == nil || l.Probe == nil || l.Core == nil || l.Compile == nil {
 		return errors.New("missing runtime adapter")
 	}
 	core, net, e := l.Compile(ctx, p)
 	if e != nil {
 		return e
 	}
-	if e = l.Core.CheckManifest(ctx, core); e != nil {
+	if _, baseline := ctx.Value(baselineKey{}).(bool); baseline {
+		e = l.Core.VerifyManifest(ctx, core)
+	} else {
+		e = l.Core.CheckManifest(ctx, core)
+	}
+	if e != nil {
 		return e
 	}
 	return l.Network.Check(ctx, net)
 }
 
 func (l Local) Install(ctx context.Context, p Plan) error {
-	if l.Probe == nil || l.Core == nil || l.Compile == nil {
+	if l.Network == nil || l.Probe == nil || l.Core == nil || l.Compile == nil {
 		return errors.New("missing runtime adapter")
 	}
 	core, net, e := l.Compile(ctx, p)
@@ -53,6 +63,13 @@ func (l Local) Install(ctx context.Context, p Plan) error {
 }
 
 func (l Local) Health(ctx context.Context, p Plan) error {
+	core, _, err := l.Compile(ctx, p)
+	if err != nil {
+		return err
+	}
+	if err = l.Core.VerifyManifest(ctx, core); err != nil {
+		return err
+	}
 	if e := l.Core.Health(ctx); e != nil {
 		return e
 	}

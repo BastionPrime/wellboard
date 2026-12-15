@@ -70,7 +70,7 @@ func TestLifecycle(t *testing.T) {
 	samples := make([]time.Duration, 200)
 	for i := range samples {
 		start := time.Now()
-		if call("status", c.Request{}).(c.Status).Revision != 2 {
+		if call("status", c.Request{}).(c.Status).Revision != 4 {
 			t.Fatal("revision")
 		}
 		samples[i] = time.Since(start)
