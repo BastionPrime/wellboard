@@ -1,35 +1,34 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { inject, ref } from 'vue'
 import { useDraft } from '../../stores/draft'
 import { uid, copy, node, rule, type Source } from '../routes/model'
 import Target from '../routes/Target.vue'
-import { managerKey } from '../changes/manager'
+import { managerKey, fault } from '../changes/manager'
 import { t } from '../routes/i18n'
 const d = useDraft(),
   api = inject(managerKey, null),
   tab = ref('mapping'),
   country = ref(''),
-  mode = ref('SERVER'),
+
   query = ref(''),
   message = ref(''),
   matches = ref<{ value: string; source: string; version: string }[]>(),
   busy = ref(false)
-const maps = computed(() =>
-  d.profile.mappings.filter((m) => m.mode === mode.value),
-)
-function add(code: string) {
-  if (
-    maps.value.some((m) => m.country === code) ||
-    !(code === '?' || /^[A-Z]{2}$/.test(code))
-  )
-    return
-  d.profile.mappings.push({
-    id: uid(),
-    country: code,
-    mode: mode.value,
-    action: { kind: '' },
-  })
-  country.value = ''
+function policy(){
+  const all=d.profile.geography ??= []
+  all.push({id:uid(),countries:{},default:{kind:'BLOCK'}})
+}
+async function register(s:Source,ev:Event){
+  const input=ev.target as HTMLInputElement
+  const url=input.value.trim()
+  input.value=''
+  if(!api?.registerSource || busy.value || !url) return
+  busy.value=true
+  try {
+    const result=await api.registerSource(url)
+    s.url_ref=result.url_ref
+    message.value=''
+  } catch(e){ message.value=fault(e) } finally {busy.value=false}
 }
 function source() {
   d.profile.rule_sources.push({
@@ -38,7 +37,7 @@ function source() {
     kind: 'GeoIP',
     enabled: true,
     url_ref: '',
-    auto: false,
+    auto: true,
     zone: 'UTC',
     time: '03:00',
     days: [1, 2, 3, 4, 5, 6, 7],
@@ -57,7 +56,7 @@ async function request(s?: Source, schedule = false) {
       if (before === JSON.stringify(s)) message.value = t('next') + ': ' + next
     } else message.value = await api!.refresh!(s.id)
   } catch (e) {
-    message.value = String(e)
+    message.value = fault(e)
   } finally {
     busy.value = false
   }
@@ -89,41 +88,18 @@ function use(v: string) {
       </button>
     </div>
     <template v-if="tab === 'mapping'"
-      ><div class="bar">
-        <select v-model="mode" :aria-label="t('mapping')">
-          <option value="SERVER">{{ t('country') }}</option>
-          <option value="GROUP">{{ t('same') }}</option></select
-        ><input v-model="country" maxlength="2" placeholder="DE" /><button
-          :disabled="
-            !/^([A-Za-z]{2})$/.test(country) ||
-            maps.some((m) => m.country === country.toUpperCase())
-          "
-          @click="add(country.toUpperCase())"
-        >
-          + {{ t('mapping') }}</button
-        ><button
-          v-if="mode === 'SERVER' && !maps.some((m) => m.country === '?')"
-          @click="add('?')"
-        >
-          + {{ t('unknown') }}
-        </button>
-      </div>
-      <article v-for="m in maps" :key="m.id" class="bar">
-        <b>{{ m.country === '?' ? t('unknown') : m.country }}</b
-        ><Target
-          :a="m.action"
-          :choices="
-            mode === 'GROUP'
-              ? ['GROUP']
-              : ['SERVER', 'GROUP', 'BLOCK', 'DIRECT', 'MESH']
-          "
-        /><button
-          @click="
-            d.profile.mappings = d.profile.mappings.filter((x) => x.id !== m.id)
-          "
-        >
-          {{ t('remove') }}
-        </button>
+      ><button @click="policy">+ GEO_AUTO</button>
+      <article v-for="g in d.profile.geography" :key="g.id">
+        <b>{{g.id}}</b>
+        <div class="bar">{{t('unknown')}} <Target :a="g.default" :choices="['SERVER','GROUP','MESH','BLOCK','DIRECT']"/></div>
+        <div v-for="(action,code) in g.countries" :key="code" class="bar">
+          {{String(code).toUpperCase()}} <Target :a="action" :choices="['SERVER','GROUP','MESH','BLOCK','DIRECT']"/>
+          <button @click="delete g.countries[code]">{{t('remove')}}</button>
+        </div>
+        <div class="bar"><input v-model="country" maxlength="2" placeholder="DE" :aria-label="t('country')"/>
+          <button :disabled="!/^[a-zA-Z]{2}$/.test(country) || !!g.countries[country.toLowerCase()]" @click="g.countries[country.toLowerCase()]={kind:'BLOCK'}; country=''">+ {{t('mapping')}}</button>
+          <button @click="d.profile.geography=d.profile.geography?.filter(x=>x.id!==g.id)">{{t('remove')}}</button>
+        </div>
       </article>
       <h3>GEO_AUTO · {{ t('failure') }}</h3>
       <p
@@ -148,7 +124,9 @@ function use(v: string) {
           >
             <option>GeoIP</option>
             <option>GeoSite</option></select
-          ><input v-model="s.url_ref" placeholder="URL ref" /><small
+          ><input v-if="api?.registerSource" type="password" autocomplete="off" placeholder="HTTPS URL" :disabled="busy" @change="register(s,$event)" />
+          <input v-else :value="s.url_ref" placeholder="URL ref" @change="s.url_ref=($event.target as HTMLInputElement).value.match(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/)?.[0] ?? ''" />
+          <small v-if="!api?.registerSource || !api?.schedule">{{t('unsupported')}}</small><small
             >{{ s.version }} · {{ s.last }}</small
           ><button
             :disabled="

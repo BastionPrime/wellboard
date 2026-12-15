@@ -48,5 +48,15 @@
   "close": "Close",
   "issues": "Issues",
   "inactive": "No fallback",
-  "stage": "Changing stage changes execution order. Continue?"
+  "stage": "Changing stage changes execution order. Continue?",
+  "source_cidr": "Source CIDR",
+  "cidr": "CIDR",
+  "export": "Export",
+  "unsupported": "Not supported by Manager v0",
+  "unavailable": "Manager unavailable",
+  "unknown_method": "Unknown method",
+  "forbidden": "Forbidden",
+  "too_large": "Profile too large",
+  "busy": "Another operation in progress",
+  "timeout": "Timeout"
 }

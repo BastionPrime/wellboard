@@ -2,19 +2,19 @@
 import { computed, ref, inject, onMounted, onUnmounted, watch } from 'vue'
 import { useDraft } from '../../stores/draft'
 import {
-  compare,
+  compare, fault,
   managerKey,
   rebase,
   remaining,
   type Report,
-  type Status,
+  useTransaction,
 } from './manager'
 import { copy, shadows } from '../routes/model'
 import { t } from '../routes/i18n'
 const d = useDraft(),
   api = inject(managerKey, null),
   report = ref<Report>(),
-  status = ref<Status>(),
+  status = useTransaction(),
   busy = ref(false),
   error = ref(''),
   now = ref(Date.now()),
@@ -49,7 +49,7 @@ async function run(op: () => Promise<void>) {
   try {
     await op()
   } catch (e) {
-    error.value = String(e)
+    error.value = fault(e)
   } finally {
     busy.value = false
   }
@@ -58,7 +58,7 @@ async function refresh() {
   const s = await api!.status()
   status.value = s
   if (
-    s.state === 'COMMITTED' &&
+    s.state === 'COMMITTED' && s.profile_id === d.base.id && s.base_revision === d.base.revision &&
     submitted &&
     submitted === JSON.stringify(d.profile)
   ) {
@@ -94,6 +94,7 @@ function apply() {
   )
     return
   run(async () => {
+    if (!confirm(`${t('apply')} · r${d.base.revision} · ${t(scope.value)}?`)) return
     submitted = checked
     report.value = undefined
     status.value = {
@@ -112,7 +113,7 @@ function decide(ok: boolean) {
   if (!s?.id || s.state !== 'WAITING_CONFIRMATION' || (ok && !remaining(s)))
     return
   run(async () => {
-    status.value = await (ok ? api!.confirm(s.id) : api!.rollback(s.id))
+    status.value = await (ok ? api!.confirm(s.id) : api!.abort(s.id))
     await refresh()
   })
 }

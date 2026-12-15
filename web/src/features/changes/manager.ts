@@ -1,3 +1,5 @@
+import {defineStore,storeToRefs} from 'pinia'
+import { t } from '../routes/i18n'
 import type { InjectionKey } from 'vue'
 import { copy, type Profile, type Source } from '../routes/model'
 export type Status = {
@@ -23,7 +25,8 @@ export interface Manager {
   apply(token: string, scope: 'new' | 'terminate'): Promise<Status>
   status(): Promise<Status>
   confirm(id: string): Promise<Status>
-  rollback(id: string): Promise<Status>
+  registerSource?(url:string):Promise<{url_ref:string}>
+  abort(id: string): Promise<Status>
   lookup?(
     kind: string,
     value: string,
@@ -52,16 +55,18 @@ export function compare(base: Profile, draft: Profile) {
       before: base.default_action,
       after: draft.default_action,
     })
+  for(const field of ['geography','default_failover','mesh_endpoints'] as const)
+    if(!same(base[field],draft[field])) changes.push({key:field,before:base[field],after:draft[field]})
   return changes
 }
 export function rebase(base: Profile, draft: Profile, current: Profile) {
   const merged = copy(current),
     conflicts: string[] = []
-  for (const field of [...keys, 'default_action'] as const) {
+  for (const field of [...keys, 'default_action','geography','default_failover','mesh_endpoints'] as const) {
     if (same(base[field], draft[field]) || same(current[field], draft[field]))
       continue
     if (same(base[field], current[field]))
-      Object.assign(merged, { [field]: copy(draft[field]) })
+      Object.assign(merged, { [field]: draft[field]===undefined ? undefined : copy(draft[field]) })
     else conflicts.push(field)
   }
   return { merged, conflicts }
@@ -72,3 +77,11 @@ export function remaining(s?: Status, now = Date.now()) {
     ? Math.ceil(ms / 1000)
     : 0
 }
+
+export function fault(e:unknown){
+  const f=e as {error?:{code?:string};code?:string;message?:string}
+  const code=f?.error?.code ?? f?.code ?? f?.message ?? ''
+  return ['unknown_method','forbidden','invalid','too_large','conflict','unavailable','busy','timeout','unsupported'].includes(code) ? t(code) : t('unavailable')
+}
+const transaction=defineStore('wb08-transaction',{state:()=>({status:undefined as Status|undefined})})
+export function useTransaction(){ return storeToRefs(transaction()).status }

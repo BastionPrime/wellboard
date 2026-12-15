@@ -11,8 +11,10 @@ import { importProfile, type FlatProfile } from './model'
 import { routeLocationKey } from 'vue-router'
 import { useEditor } from '../../stores/editor'
 import { useDraft } from '../../stores/draft'
-import { managerKey } from '../changes/manager'
+import { managerKey, fault, useTransaction, remaining } from '../changes/manager'
 import { t } from './i18n'
+const transaction=useTransaction(), clock=ref(Date.now())
+let timer:number
 const pages = {
   routes: defineAsyncComponent(() => import('./RoutesView.vue')),
   services: defineAsyncComponent(() => import('../catalog/ServicesView.vue')),
@@ -62,6 +64,7 @@ function leave(ev: BeforeUnloadEvent) {
 }
 onMounted(async () => {
   window.addEventListener('beforeunload', leave)
+  timer=window.setInterval(()=>clock.value=Date.now(),1000)
   if (d.dirty) return
   if (!api) {
     if (props.profile) d.load(importProfile(props.profile))
@@ -72,15 +75,18 @@ onMounted(async () => {
     const p = await api.read()
     if (!d.dirty) d.load(p)
   } catch (e) {
-    error.value = String(e)
+    error.value = fault(e)
   } finally {
     loading.value = false
   }
 })
-onUnmounted(() => window.removeEventListener('beforeunload', leave))
+onUnmounted(() => { clearInterval(timer);window.removeEventListener('beforeunload', leave) })
 </script>
 <template>
   <div>
+    <aside v-if="transaction?.state==='WAITING_CONFIRMATION' && current!=='changes'" class="wb8" style="position:sticky;top:0;z-index:5" role="status">
+      {{t('wait')}} · {{remaining(transaction,clock)}} s <button @click="current='changes'">{{t('changes')}}</button>
+    </aside>
     <nav class="wb8">
       <div class="bar">
         <button

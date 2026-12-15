@@ -9,6 +9,9 @@ export const routes: RouteRecordRaw[] = [
   { path: '/dashboard', component: () => import('./views/DashboardView.vue') },
   { path: '/sources', component: () => import('./views/SourcesView.vue') },
   { path: '/servers', component: () => import('./views/ServersView.vue') },
+  ...['routes/table','routes/graph','services','lists','geo','changes'].map(name=>({
+    name, path:'/'+name+(name.startsWith('routes/')?'/:id?':''), component:()=>import('./features/routes/EditorView.vue'),
+  })),
   { path: '/routes', component: () => import('./views/RoutesView.vue') },
   { path: '/groups', component: () => import('./views/GroupsView.vue') },
   { path: '/templates', component: () => import('./views/TemplatesView.vue') },

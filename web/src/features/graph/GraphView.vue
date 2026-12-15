@@ -4,7 +4,7 @@ import { useEditor } from '../../stores/editor'
 import { useDraft } from '../../stores/draft'
 import { t } from '../routes/i18n'
 import {
-  connect,
+  connect, stageOf, text,
   node,
   nodes,
   group,
@@ -61,7 +61,7 @@ function layout(r: Rule) {
       label:
         t('failure') +
         ' · ' +
-        [r.failure.target_id || r.failure.kind, r.failure.final].join(' '),
+        [r.failure.targets?.join(' → ') || r.failure.target_id || r.failure.kind, r.failure.final].join(' '),
       x: root.x + 480,
       y: root.y,
     })
@@ -124,6 +124,7 @@ function attach(r: Rule, id: string) {
   start.value = ''
 }
 function drag(event: PointerEvent, r: Rule, b: Box) {
+  if(event.pointerType==='touch') return
   const el = event.currentTarget as HTMLElement
   el.setPointerCapture(event.pointerId)
   el.onpointermove = (v) => {
@@ -161,6 +162,9 @@ function highlighted(r: Rule, id: string) {
     >
       + {{ k }}
     </button>
+    <details><summary>{{t('link')}}</summary>
+      <button v-for="n in [active.condition,...active.loose].flatMap(nodes).slice(1)" :key="n.id" :aria-pressed="start===n.id" @click="start=n.id">{{n.id.slice(-5)}} · {{text(n)}}</button>
+    </details>
     <template v-if="start"
       ><button
         v-for="n in [active.condition, ...active.loose]
@@ -169,7 +173,7 @@ function highlighted(r: Rule, id: string) {
         :key="n.id"
         @click="attach(active, n.id)"
       >
-        {{ t('link') }} → {{ n.kind }} {{ n.id.slice(-5) }}
+        {{ t('link') }} → {{ n.kind }} {{ n.id.slice(-5) }} · {{text(n)}}
       </button></template
     ><span role="alert">{{ error }}</span>
   </div>
@@ -187,7 +191,7 @@ function highlighted(r: Rule, id: string) {
             :aria-pressed="e.selected === r.id"
             @click="emit('select', r.id)"
           >
-            #{{ r.priority }} {{ r.name || t('empty') }} → {{ r.action.kind }}
+            {{stageOf(r)}} · #{{ r.priority }} {{ r.name || t('empty') }} → {{ r.action.kind }}
             {{ r.action.target_id }}
           </button>
         </div>
@@ -274,7 +278,7 @@ function highlighted(r: Rule, id: string) {
   border-radius: 8px;
 }
 .box button:first-child {
-  touch-action: none;
+  touch-action: auto;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;

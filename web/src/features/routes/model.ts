@@ -2,7 +2,8 @@ export type Item = { id: string; name: string; disabled?: boolean }
 export const fields = [
   'device',
   'device_group',
-  'source',
+  'source_cidr',
+  'cidr',
   'service',
   'list',
   'domain',
@@ -15,7 +16,7 @@ export const fields = [
   'port',
   'source_port',
   'protocol',
-  'any',
+
 ] as const
 export type Field = (typeof fields)[number]
 export type Node = {
@@ -24,7 +25,8 @@ export type Node = {
   value: string
   children: Node[]
 }
-export type Action = { kind: string; target_id?: string }
+export type Action = { kind: string; target_id?: string; targets?: string[]; final?: string }
+export type Geography = { id: string; countries: Record<string, Action>; default: Action }
 export type Rule = Item & {
   enabled: boolean
   priority: number
@@ -33,7 +35,7 @@ export type Rule = Item & {
   loose: Node[]
   action: Action
   failure: Action & { final?: string }
-  recover?: boolean
+  original?: { tree: Node; wire: WireRule }
 }
 export type Service = Item & {
   domains: string[]
@@ -74,6 +76,9 @@ export type Profile = {
   mappings: Mapping[]
   rules: Rule[]
   default_action: Action
+  default_failover?: Action
+  geography?: Geography[]
+  mesh_endpoints?: {id:string; interface:string}[]
 }
 export function empty(): Profile {
   return {
@@ -126,15 +131,20 @@ export function text(n: Node): string {
     : `${n.kind}:${n.value || '…'}`
 }
 export const group = (n: Node) => ['AND', 'OR', 'NOT'].includes(n.kind)
+export const stageOf = (r: Rule) => r.action.kind === 'BYPASS' ? 3 : r.exception ? 4 : 5
 export const ordered = (rules: Rule[]) =>
   [...rules].sort(
     (a, b) =>
-      Number(b.exception) - Number(a.exception) || a.priority - b.priority,
+      stageOf(a) - stageOf(b) || a.priority - b.priority,
   )
 export const routed = (a: Action) =>
   ['SERVER', 'GROUP', 'GEO_AUTO', 'MESH'].includes(a.kind)
 export function objects(p: Profile, kind: string): Item[] | undefined {
   switch (kind) {
+    case 'GEO_AUTO':
+      return (p.geography ?? []).map(({id}) => ({id, name:id}))
+    case 'MESH':
+      return (p.mesh_endpoints ?? []).map(({id,interface:name}) => ({id,name}))
     case 'SERVER':
       return p.servers
     case 'GROUP':
@@ -148,7 +158,7 @@ export function objects(p: Profile, kind: string): Item[] | undefined {
     case 'service':
       return p.services
     case 'list':
-      return p.lists
+      return [...p.lists, ...p.rule_sources.filter(s => s.enabled)]
   }
 }
 export function connect(r: Rule, from: string, to: string) {
@@ -171,7 +181,7 @@ export function connect(r: Rule, from: string, to: string) {
 }
 export function move(p: Profile, r: Rule, position: number) {
   const stage = ordered(
-    p.rules.filter((x) => x.exception === r.exception && x.id !== r.id),
+    p.rules.filter((x) => stageOf(x) === stageOf(r) && x.id !== r.id),
   )
   if (
     !Number.isInteger(position) ||
@@ -184,13 +194,14 @@ export function move(p: Profile, r: Rule, position: number) {
   p.rules = ordered(p.rules)
 }
 export function valid(k: string, v: string) {
-  if (k === 'any') return true
-  if (!v.trim()) return false
+  if (!v.trim() || v.length > 253) return false
   if (k === 'port' || k === 'source_port') {
     const [a, b = a] = v.split('-').map(Number)
     return /^\d{1,5}(-\d{1,5})?$/.test(v) && a >= 1 && a <= b && b <= 65535
   }
-  if (k === 'source' || k === 'ip') {
+  if (k === 'cidr' || k === 'source_cidr' || k === 'source' || k === 'ip') {
+    if ((k === 'cidr' || k === 'source_cidr') && !v.includes('/')) return false
+    if (k === 'ip' && v.includes('/')) return false
     const [addr, bits, ...extra] = v.split('/'),
       v6 = addr.includes(':')
     if (
@@ -218,7 +229,7 @@ export function valid(k: string, v: string) {
       v.split('.').every((x) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(x))
     )
   if (k === 'geoip') return /^[A-Z]{2}$/.test(v)
-  if (k === 'protocol') return ['TCP', 'UDP', 'TCP+UDP'].includes(v)
+  if (k === 'protocol') return ['tcp', 'udp'].includes(v)
   if (k === 'regex') {
     try {
       return v.length <= 256 && !/\(\?|\\\d/.test(v) && !!new RegExp(v)
@@ -236,18 +247,33 @@ export function complete(p: Profile, n: Node) {
 }
 export function target(p: Profile, a: Action) {
   return (
-    !!a.kind &&
+    ['BLOCK','DIRECT','BYPASS','MESH','SERVER','GROUP','GEO_AUTO','FALLBACK'].includes(a.kind) &&
     (objects(p, a.kind)?.some((i) => !i.disabled && i.id === a.target_id) ??
       true)
   )
 }
+function failureOK(p:Profile, primary:Action, f:Action) {
+  if (f.kind !== 'FALLBACK') return ['DIRECT','BLOCK'].includes(f.kind) && !f.targets && !f.target_id && !f.final
+  if ((f.targets && f.target_id) || !['BLOCK','DIRECT'].includes(f.final ?? '')) return false
+  const ids = f.targets ?? [f.target_id ?? '']
+  const seen = new Set([primary.target_id, ...(p.server_groups.find(g=>g.id===primary.target_id)?.server_ids ?? [])])
+  return ids.length > 0 && ids.every(id => {
+    if (!target(p,{kind:'FALLBACK',target_id:id})) return false
+    const members = p.server_groups.find(g=>g.id===id)?.server_ids ?? [id]
+    if (!members.length || members.some(x=>seen.has(x))) return false
+    members.forEach(x=>seen.add(x))
+    return true
+  })
+}
+function depth(n:Node):number { return 1 + Math.max(0,...n.children.map(depth)) }
 export function errors(p: Profile) {
   const out: string[] = []
   for (const r of p.rules) {
     const tree = nodes(r.condition)
     if (
-      !r.name.trim() ||
-      !Number.isInteger(r.priority) ||
+      (r.exception && r.action.kind==='BYPASS') || !r.name.trim() ||
+      r.name.length > 128 || !Number.isSafeInteger(r.priority) ||
+      (!unchanged(r) && (depth(r.condition)>5 || tree.length>128)) ||
       r.priority < 0 ||
       r.loose.length ||
       !target(p, r.action)
@@ -257,32 +283,16 @@ export function errors(p: Profile) {
       if (
         !complete(p, n) ||
         (r.action.kind === 'BYPASS' &&
-          !group(n) &&
-          !['device', 'device_group', 'source'].includes(n.kind))
+          (n.kind === 'NOT' || (!group(n) && !['device', 'device_group', 'source_cidr'].includes(n.kind))))
       )
         out.push(`${r.id}/${n.id}`)
-    if (
-      routed(r.action) &&
-      r.failure.kind === 'FALLBACK' &&
-      (!target(p, r.failure) ||
-        !['BLOCK', 'DIRECT'].includes(r.failure.final ?? '') ||
-        r.failure.target_id === r.action.target_id ||
-        p.server_groups.some(
-          (g) =>
-            g.id === r.failure.target_id &&
-            g.server_ids.every((id) => id === r.action.target_id),
-        ))
-    )
-      out.push(`${r.id}/FALLBACK`)
+    if (!failureOK(p,r.action,r.failure)) out.push(`${r.id}/FALLBACK`)
   }
-  if (!target(p, p.default_action)) out.push('DEFAULT')
-  if (
-    [p.default_action, ...p.rules.map((r) => r.action)].some(
-      (a) => a.kind === 'GEO_AUTO',
-    ) &&
-    !p.mappings.some((m) => m.country === '?' && m.mode === 'SERVER')
-  )
-    out.push('GeoIP ?')
+  if (!target(p,p.default_action) || p.default_action.kind === 'BYPASS') out.push('DEFAULT')
+  if (p.default_failover && !failureOK(p,p.default_action,p.default_failover)) out.push('DEFAULT/FALLBACK')
+  for (const g of p.geography ?? []) {
+    if (!Object.keys(g.countries).length || [g.default,...Object.values(g.countries)].some(a=>!target(p,a) || ['GEO_AUTO','BYPASS'].includes(a.kind))) out.push(g.id)
+  }
   for (const m of p.mappings) if (!target(p, m.action)) out.push(m.country)
   for (const s of p.services)
     if (
@@ -300,9 +310,9 @@ export function errors(p: Profile) {
       }
     if (
       !s.name.trim() ||
-      !s.url_ref.trim() ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(s.url_ref) ||
       (s.auto &&
-        (!s.days.length || !zone || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.time)))
+        (!s.days.length || s.days.some(x=>!Number.isInteger(x)||x<1||x>7) || !zone || !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.time)))
     )
       out.push(s.id)
   }
@@ -314,58 +324,56 @@ export function shadows(p: Profile) {
   for (const r of ordered(p.rules))
     if (r.enabled) {
       const key = text(r.condition),
-        id = seen.get('any:…') ?? seen.get(key)
+        id = seen.get(stageOf(r)+key)
       if (id) result.set(r.id, id)
-      else seen.set(key, r.id)
+      else seen.set(stageOf(r)+key, r.id)
     }
   return result
 }
 
-// The v0 wire profile has no Boolean tree. Import its selectors, never flatten edits back into v0.
-type FlatRule = Item &
-  Pick<Rule, 'enabled' | 'priority' | 'action' | 'failure'> & {
-    device_ids: string[]
-    device_group_ids: string[]
-    service_ids: string[]
-  }
-export type FlatProfile = Omit<
-  Profile,
-  'rules' | 'mappings' | 'lists' | 'rule_sources'
-> & {
-  rules: FlatRule[]
-  rule_sources: Pick<Source, 'id' | 'name' | 'kind' | 'url_ref'>[]
+type WireNode = {op:string; value?:string; children?:WireNode[]}
+type WireRule = Item & Pick<Rule,'enabled'|'priority'|'action'|'failure'> & {
+  device_ids:string[]; device_group_ids:string[]; service_ids:string[]
+  condition?:WireNode; exception?:boolean
 }
-export function importProfile(profile: FlatProfile): Profile {
-  const p = copy(profile)
-  return {
-    ...p,
-    mappings: [],
-    lists: [],
-    rule_sources: p.rule_sources.map((s) => ({
-      ...s,
-      enabled: true,
-      auto: false,
-      zone: 'UTC',
-      time: '03:00',
-      days: [1, 2, 3, 4, 5, 6, 7],
-    })),
-    rules: p.rules.map(
-      ({ device_ids, device_group_ids, service_ids, ...r }) => {
-        const sources = [
-          ...(device_ids ?? []).map((id) => node('device', id)),
-          ...(device_group_ids ?? []).map((id) => node('device_group', id)),
-        ]
-        const services = (service_ids ?? []).map((id) => node('service', id))
-        const parts = [sources, services]
-          .filter((v) => v.length)
-          .map((v) => (v.length === 1 ? v[0] : node('OR', '', v)))
-        return {
-          ...r,
-          exception: false,
-          loose: [],
-          condition: parts.length ? node('AND', '', parts) : node('any'),
-        }
-      },
-    ),
-  }
+export type FlatProfile = Omit<Profile,'rules'|'mappings'|'lists'|'rule_sources'> & {
+  rules:WireRule[]
+  rule_sources:Pick<Source,'id'|'name'|'kind'|'url_ref'>[]
+}
+function decode(w:WireNode):Node {
+  if (![...fields,'AND','OR','NOT'].includes(w.op)) throw new Error('invalid')
+  return node(w.op as Node['kind'],w.value,w.children?.map(decode))
+}
+export function encode(n:Node):WireNode {
+  return group(n) ? {op:n.kind,children:n.children.map(encode)} : {op:n.kind,value:n.value}
+}
+function unchanged(r:Rule) {
+  return r.original && JSON.stringify(r.original.tree)===JSON.stringify(r.condition)
+}
+export function importProfile(profile:FlatProfile):Profile {
+  const p=copy(profile)
+  return {...p,mappings:[],lists:[],rule_sources:p.rule_sources.map(s=>({...s,enabled:true,auto:false,zone:'UTC',time:'03:00',days:[1,2,3,4,5,6,7]})),
+    rules:p.rules.map(wire=>{
+      const {device_ids,device_group_ids,service_ids,condition,exception,...r}=wire
+      const parts=[device_ids.map(x=>node('device',x)),device_group_ids.map(x=>node('device_group',x)),service_ids.map(x=>node('service',x))]
+        .filter(xs=>xs.length).map(xs=>xs.length===1 ? xs[0] : node('OR','',xs))
+      if(condition) parts.push(decode(condition))
+      const tree=parts.length===1 ? parts[0] : node('AND','',parts)
+      return {...r,condition:tree,exception:exception??false,loose:[],original:{wire:copy(wire),tree:copy(tree)}}
+    })}
+}
+// Never drop local-only data when targeting a strict v0 Manager.
+export function exportProfile(profile:Profile):FlatProfile {
+  if(errors(profile).length) throw new Error('invalid')
+  const {mappings,lists,rules,rule_sources,...rest}=copy(profile)
+  if(mappings.length || lists.length || rest.services.some(s=>s.extra) || rule_sources.some(s=>s.auto || !s.enabled)) throw new Error('unsupported')
+  return {...rest,rule_sources:rule_sources.map(({id,name,kind,url_ref})=>({id,name,kind,url_ref})),rules:rules.map(r=>{
+    const {loose,original,condition,exception,...base}=r
+    if(original && unchanged(r)) {
+      const wire={...original.wire,...base}
+      if(exception || wire.exception!==undefined) wire.exception=exception
+      return wire
+    }
+    return {...base,exception,device_ids:[],device_group_ids:[],service_ids:[],condition:encode(condition)}
+  })}
 }

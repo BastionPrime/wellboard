@@ -23,6 +23,7 @@ function choose(e: Event, final = false) {
   else {
     a.kind = el.value
     delete a.target_id
+    delete a.targets
     delete a.final
     if (a.kind === 'FALLBACK') a.final = 'BLOCK'
   }
@@ -46,7 +47,7 @@ function choose(e: Event, final = false) {
     </option>
   </select>
   <select
-    v-if="objects(d.profile, a.kind)"
+    v-if="!a.targets && objects(d.profile, a.kind)"
     v-model="a.target_id"
     :aria-label="a.kind"
   >
@@ -59,6 +60,16 @@ function choose(e: Event, final = false) {
       {{ s.name }} · {{ s.id }}
     </option>
   </select>
+  <template v-if="a.kind === 'FALLBACK'">
+    <template v-for="(_,i) in a.targets" :key="i">
+      <select v-if="a.targets" v-model="a.targets[i]" :aria-label="t('failure')+' '+(i+1)">
+        <option v-for="s in objects(d.profile,'FALLBACK')" :key="s.id" :value="s.id" :disabled="s.disabled">{{s.name}} · {{s.id}}</option>
+      </select>
+      <button v-if="a.targets && i" @click="a.targets.splice(i-1,0,...a.targets.splice(i,1))">↑</button>
+      <button v-if="a.targets && a.targets.length>1" @click="a.targets.splice(i,1)">×</button>
+    </template>
+    <button @click="a.targets=[...(a.targets ?? [a.target_id ?? '']),'']; delete a.target_id">+ {{t('failure')}}</button>
+  </template>
   <select
     v-if="a.kind === 'FALLBACK'"
     :value="a.final"
