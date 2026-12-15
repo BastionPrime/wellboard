@@ -18,7 +18,7 @@ const m = useManager()
           tr('Активная ревизия', 'Active revision'),
           m.status?.revision,
         ],
-        ['connections', tr('Соединения', 'Connections'), m.status?.connections],
+        ['connections', tr('Соединения', 'Connections'), m.total],
         [
           'devices',
           tr('Устройства LAN', 'LAN devices'),
@@ -49,7 +49,7 @@ const m = useManager()
       </p>
       <RouterLink to="/network">{{ tr('Привязки', 'Bindings') }}</RouterLink>
       <h3>Core</h3>
-      {{ m.status?.core || '—' }} ·
+      {{ '—' }} ·
       <RouterLink to="/system">{{ tr('Система', 'System') }}</RouterLink>
     </section>
   </div>

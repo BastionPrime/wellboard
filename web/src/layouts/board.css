@@ -39,7 +39,7 @@ body {
   background: var(--canvas);
   color: var(--text);
   font:
-    0.875rem/1.45 'Golos Text Variable',
+    0.875rem/1.25rem 'Golos Text Variable',
     sans-serif;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -258,7 +258,7 @@ footer {
   padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 code {
-  font: 0.8125rem/1.5 monospace;
+  font: 0.8125rem/1.25rem monospace;
 }
 @keyframes fade {
   from {
@@ -357,4 +357,15 @@ code {
     --danger: #ff98a6;
     color-scheme: dark;
   }
+}
+
+h2 { font: 600 1.25rem/1.75rem 'Golos Text Variable', sans-serif; }
+h3 { font: 600 1rem/1.5rem 'Golos Text Variable', sans-serif; }
+small { font: 500 .75rem/1rem 'Golos Text Variable', sans-serif; }
+.metric { line-height: 2.125rem; font-weight: 600; text-align: right; }
+.transaction { position: sticky; top: 0; z-index: 2; background: var(--raised); border-left: 4px solid var(--warn); }
+@media (max-width: 767px) {
+  .transaction { max-height: 48dvh; overflow: auto; gap: 8px; }
+  dialog footer > button { flex: 1 1 100%; }
+  input, select, button { max-width: 100%; }
 }
