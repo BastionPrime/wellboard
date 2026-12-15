@@ -12,6 +12,7 @@ import (
 type mappingKey struct{ client, target netip.Addr }
 
 type ResolverEnhancer struct {
+	protected     []netip.Prefix
 	ipv6          bool
 	mode          C.DNSMode
 	fakeIPPool    *fakeip.Pool
@@ -94,7 +95,33 @@ func (h *ResolverEnhancer) FindHostByIP(ip netip.Addr) (string, bool) {
 	return h.FindClientHost(netip.Addr{}, ip)
 }
 
+func (h *ResolverEnhancer) allows(client netip.Addr) bool {
+	if h.protected == nil {
+		return true
+	}
+	for _, p := range h.protected {
+		if p.Contains(client.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
 func (h *ResolverEnhancer) FindClientHost(client, ip netip.Addr) (string, bool) {
+	if !h.allows(client) {
+		return "", false
+	}
+	if h.protected != nil && h.IsFakeIP(ip) {
+		expected, ok := h.mapping.Get(mappingKey{client.Unmap(), ip.Unmap()})
+		if !ok {
+			return "", false
+		}
+		pool := h.fakeIPPool
+		if ip.Is6() {
+			pool = h.fakeIPPool6
+		}
+		actual, ok := pool.LookBack(ip)
+		return actual, ok && actual == expected
+	}
 	if pool := h.fakeIPPool; pool != nil {
 		if host, existed := pool.LookBack(ip); existed {
 			return host, true
@@ -141,7 +168,7 @@ func (h *ResolverEnhancer) FlushFakeIP() error {
 }
 
 func (h *ResolverEnhancer) PatchFrom(o *ResolverEnhancer) {
-	if h.mapping != nil && o.mapping != nil {
+	if h.protected == nil && o.protected == nil && h.mapping != nil && o.mapping != nil {
 		o.mapping.CloneTo(h.mapping)
 	}
 
@@ -165,17 +192,18 @@ func (h *ResolverEnhancer) StoreFakePoolState() {
 }
 
 type EnhancerConfig struct {
-	IPv6          bool
-	EnhancedMode  C.DNSMode
-	FakeIPPool    *fakeip.Pool
-	FakeIPPool6   *fakeip.Pool
-	FakeIPSkipper *fakeip.Skipper
-	FakeIPTTL     int
-	UseHosts      bool
+	ProtectedClients []netip.Prefix
+	IPv6             bool
+	EnhancedMode     C.DNSMode
+	FakeIPPool       *fakeip.Pool
+	FakeIPPool6      *fakeip.Pool
+	FakeIPSkipper    *fakeip.Skipper
+	FakeIPTTL        int
+	UseHosts         bool
 }
 
 func NewEnhancer(cfg EnhancerConfig) *ResolverEnhancer {
-	e := &ResolverEnhancer{
+	e := &ResolverEnhancer{protected: cfg.ProtectedClients,
 		ipv6:     cfg.IPv6,
 		mode:     cfg.EnhancedMode,
 		useHosts: cfg.UseHosts,

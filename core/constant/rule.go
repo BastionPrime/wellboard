@@ -1,6 +1,9 @@
 package constant
 
-import "time"
+import (
+	"net/netip"
+	"time"
+)
 
 // Rule Type
 const (
@@ -132,10 +135,13 @@ type Rule interface {
 }
 
 type RouteInfo struct {
-	ID            string `yaml:"rule_id" json:"rule_id"`
-	Name          string `yaml:"name" json:"rule_name"`
-	Primary       string `yaml:"primary_server" json:"primary_server"`
-	RequireDomain bool   `yaml:"require_domain" json:"-"`
+	Revision        uint64                `yaml:"-" json:"-"`
+	Devices         map[netip.Addr]string `yaml:"-" json:"-"`
+	SelectionReason string                `yaml:"-" json:"reason,omitempty"`
+	ID              string                `yaml:"rule_id" json:"rule_id"`
+	Name            string                `yaml:"name" json:"rule_name"`
+	Primary         string                `yaml:"primary_server" json:"primary_server"`
+	RequireDomain   bool                  `yaml:"require_domain" json:"-"`
 }
 
 type CompiledRule struct {
