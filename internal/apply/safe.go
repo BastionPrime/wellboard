@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/store"
 )
 
@@ -53,13 +54,14 @@ type Status struct {
 
 // SafeManager is a singleton per vault. Call Recover before serving requests.
 type SafeManager struct {
-	mu      sync.Mutex
-	status  atomic.Pointer[Status]
-	vault   store.Vault
-	runtime Runtime
-	pending store.Snapshot
-	timer   *time.Timer
-	window  time.Duration
+	mu         sync.Mutex
+	status     atomic.Pointer[Status]
+	vault      store.Vault
+	runtime    Runtime
+	pending    store.Snapshot
+	timer      *time.Timer
+	window     time.Duration
+	checkpoint func(string)
 }
 
 func NewSafe(v store.Vault, r Runtime) *SafeManager {
@@ -94,13 +96,16 @@ func (m *SafeManager) state(name string) {
 		s.CompletedAt = &t
 	}
 	m.status.Store(&s)
+	if m.checkpoint != nil {
+		m.checkpoint(name)
+	}
 }
 
 func prepare(c Change, rev uint64) (store.Snapshot, Plan, error) {
 	var fields map[string]json.RawMessage
 	var id string
 	var schema int
-	if len(c.Profile) > 524288 || json.Unmarshal(c.Profile, &fields) != nil || json.Unmarshal(fields["id"], &id) != nil || id == "" || json.Unmarshal(fields["schema_version"], &schema) != nil || schema != 1 || rev == 0 {
+	if len(c.Profile) > 524288 || json.Unmarshal(c.Profile, &fields) != nil || json.Unmarshal(fields["id"], &id) != nil || !model.ValidID(id) || json.Unmarshal(fields["schema_version"], &schema) != nil || schema != 1 || rev == 0 || rev >= 1<<53 {
 		return store.Snapshot{}, Plan{}, errors.New("invalid profile header")
 	}
 	fields["revision"], _ = json.Marshal(rev)
@@ -180,13 +185,18 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		return m.Status(), err
 	}
 	id := hex.EncodeToString(nonce[:])
-	m.status.Store(&Status{ID: id, BaseRevision: base, Revision: base + 1, StartedAt: time.Now(), State: "VALIDATING"})
+
 	check, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s, p, err := prepare(c, base+1)
-	if err == nil {
-		err = m.vault.Stage(s, p.Profile, c.Blobs, j.History)
+	if err != nil {
+		return m.Status(), err
 	}
+	m.status.Store(&Status{ID: id, ProfileID: s.ID, BaseRevision: base, Revision: base + 1, StartedAt: time.Now().UTC(), State: "VALIDATING"})
+	if m.checkpoint != nil {
+		m.checkpoint("VALIDATING")
+	}
+	err = m.vault.Stage(s, p.Profile, c.Blobs, j.History)
 	if err == nil {
 		err = m.runtime.Validate(check, p)
 	}
@@ -197,16 +207,22 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		m.state("DRAFT")
 		return m.Status(), errors.Join(err, m.vault.Collect(j.History))
 	}
-	st := m.Status()
-	st.ProfileID = s.ID
-	m.status.Store(&st)
-	m.state("PREPARED")
+
 	j.Pending = true
 	j.Transaction = id
+	j.CandidateID = s.ID
+	j.StartedAt = m.Status().StartedAt
+	j.CompletedAt = time.Time{}
 	j.Result = "PREPARED"
 	if err = m.vault.Write(j); err != nil {
 		m.state("DRAFT")
 		return m.Status(), errors.Join(err, m.vault.Collect(j.History))
+	}
+	m.state("PREPARED")
+	j.Result = "APPLYING"
+	if err = m.vault.Write(j); err != nil {
+		err = errors.Join(err, m.rollback(j))
+		return m.Status(), err
 	}
 	m.pending = s
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
@@ -228,29 +244,51 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		err = m.commit(j)
 	} else {
 		m.state("WAITING_CONFIRMATION")
-		m.timer = time.AfterFunc(time.Until(*m.Status().Deadline), func() { _ = m.Decide(id, false) })
+		m.timer = time.AfterFunc(time.Until(*m.Status().Deadline), func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			s := m.Status()
+			if s.ID == id && m.timer != nil {
+				_ = m.finish(s, false)
+			}
+		})
 	}
 	return m.Status(), err
 }
 
 func (m *SafeManager) Decide(id string, confirm bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s := m.Status()
-	if m.timer == nil || s.ID != id {
-		return ErrTransaction
+	_, err := m.decision(context.Background(), id, confirm)
+	return err
+}
+func (m *SafeManager) decision(ctx context.Context, id string, confirm bool) (Status, error) {
+	if !m.mu.TryLock() {
+		return Status{}, ErrBusy
 	}
+	defer m.mu.Unlock()
+	if ctx.Err() != nil {
+		return Status{}, ctx.Err()
+	}
+	s := m.Status()
+	if m.timer == nil || s.ID != id || s.State != "WAITING_CONFIRMATION" || s.Deadline == nil {
+		return Status{}, ErrTransaction
+	}
+	err := m.finish(s, confirm)
+	return m.Status(), err
+}
+func (m *SafeManager) finish(s Status, confirm bool) error {
+	id := s.ID
 	m.timer.Stop()
 	m.timer = nil
 	j, err := m.vault.Read()
 	if err != nil || !j.Pending || j.Transaction != id {
 		return m.emergency(errors.Join(ErrTransaction, err))
 	}
-	if !confirm {
-		return m.rollback(j)
-	}
+
 	if !time.Now().Before(*s.Deadline) {
 		return errors.Join(ErrTransaction, m.rollback(j))
+	}
+	if !confirm {
+		return m.rollback(j)
 	}
 	return m.commit(j)
 }
@@ -266,6 +304,7 @@ func (m *SafeManager) commit(j store.Journal) error {
 	}
 	next.Pending = false
 	next.Result = "COMMITTED"
+	next.CompletedAt = time.Now().UTC()
 	if err := m.vault.Write(next); err != nil {
 		// A failed directory sync can follow a successful rename. Reassert the
 		// rollback marker before changing runtime or collecting any objects.
@@ -310,6 +349,7 @@ func (m *SafeManager) rollback(j store.Journal) error {
 	}
 	j.Pending = false
 	j.Result = "ROLLED_BACK"
+	j.CompletedAt = time.Now().UTC()
 	if err = m.vault.Write(j); err != nil {
 		return m.emergency(err)
 	}
@@ -328,7 +368,15 @@ func (m *SafeManager) Recover() error {
 		return m.emergency(err)
 	}
 	s := j.History[0]
-	m.status.Store(&Status{ID: j.Transaction, ProfileID: s.ID, Revision: s.Revision, State: j.Result})
+	st := Status{ID: j.Transaction, ProfileID: j.CandidateID, BaseRevision: s.Revision, Revision: s.Revision + 1, StartedAt: j.StartedAt, State: j.Result}
+	if j.Result == "COMMITTED" {
+		st.Revision = s.Revision
+		st.BaseRevision = s.Revision - 1
+	}
+	if !j.CompletedAt.IsZero() {
+		st.CompletedAt = &j.CompletedAt
+	}
+	m.status.Store(&st)
 	if j.Pending {
 		return m.rollback(j)
 	}

@@ -1,0 +1,83 @@
+[
+  {
+    "id": "tx0",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "DRAFT",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx1",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "VALIDATING",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx2",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "PREPARED",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx3",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "APPLYING",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx4",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "HEALTH_CHECK",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx5",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "WAITING_CONFIRMATION",
+    "started_at": "2026-01-01T00:00:00Z",
+    "deadline": "2026-01-01T00:01:00Z"
+  },
+  {
+    "id": "tx6",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "COMMITTED",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx7",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "ROLLING_BACK",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx8",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "ROLLED_BACK",
+    "started_at": "2026-01-01T00:00:00Z"
+  },
+  {
+    "id": "tx9",
+    "profile_id": "acceptance",
+    "base_revision": 1,
+    "revision": 2,
+    "state": "RECOVERY_REQUIRED",
+    "started_at": "2026-01-01T00:00:00Z"
+  }
+]

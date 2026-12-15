@@ -1,0 +1,511 @@
+{
+  "status": {
+    "request": {},
+    "response": {
+      "data": {
+        "revision": 1,
+        "drift": false
+      }
+    }
+  },
+  "config.get": {
+    "request": {},
+    "response": {
+      "data": {
+        "schema_version": 1,
+        "id": "profile_1",
+        "revision": 1,
+        "subscriptions": [],
+        "servers": [
+          {
+            "id": "srv_1",
+            "name": "Demo",
+            "type": "ss",
+            "disabled": false
+          }
+        ],
+        "server_groups": [],
+        "wan_bindings": [],
+        "devices": [],
+        "device_groups": [],
+        "services": [],
+        "rule_sources": [],
+        "rules": [
+          {
+            "id": "rule_1",
+            "name": "Demo",
+            "priority": 1,
+            "enabled": true,
+            "device_ids": [],
+            "device_group_ids": [],
+            "service_ids": [],
+            "action": {
+              "kind": "SERVER",
+              "target_id": "srv_1"
+            },
+            "failure": {
+              "kind": "BLOCK"
+            }
+          }
+        ],
+        "default_action": {
+          "kind": "BLOCK"
+        }
+      }
+    }
+  },
+  "config.validate": {
+    "request": {
+      "profile": {
+        "schema_version": 1,
+        "id": "profile_1",
+        "revision": 1,
+        "subscriptions": [],
+        "servers": [
+          {
+            "id": "srv_1",
+            "name": "Demo",
+            "type": "ss",
+            "disabled": false
+          }
+        ],
+        "server_groups": [],
+        "wan_bindings": [],
+        "devices": [],
+        "device_groups": [],
+        "services": [],
+        "rule_sources": [],
+        "rules": [
+          {
+            "id": "rule_1",
+            "name": "Demo",
+            "priority": 1,
+            "enabled": true,
+            "device_ids": [],
+            "device_group_ids": [],
+            "service_ids": [],
+            "action": {
+              "kind": "SERVER",
+              "target_id": "srv_1"
+            },
+            "failure": {
+              "kind": "BLOCK"
+            }
+          }
+        ],
+        "default_action": {
+          "kind": "BLOCK"
+        }
+      }
+    },
+    "response": {
+      "data": {
+        "valid": true
+      }
+    }
+  },
+  "config.save": {
+    "request": {
+      "revision": 1,
+      "profile": {
+        "schema_version": 1,
+        "id": "profile_1",
+        "revision": 1,
+        "subscriptions": [],
+        "servers": [
+          {
+            "id": "srv_1",
+            "name": "Demo",
+            "type": "ss",
+            "disabled": false
+          }
+        ],
+        "server_groups": [],
+        "wan_bindings": [],
+        "devices": [],
+        "device_groups": [],
+        "services": [],
+        "rule_sources": [],
+        "rules": [
+          {
+            "id": "rule_1",
+            "name": "Demo",
+            "priority": 1,
+            "enabled": true,
+            "device_ids": [],
+            "device_group_ids": [],
+            "service_ids": [],
+            "action": {
+              "kind": "SERVER",
+              "target_id": "srv_1"
+            },
+            "failure": {
+              "kind": "BLOCK"
+            }
+          }
+        ],
+        "default_action": {
+          "kind": "BLOCK"
+        }
+      }
+    },
+    "response": {
+      "data": {
+        "revision": 2
+      }
+    }
+  },
+  "config.diff": {
+    "request": {
+      "revision": 2
+    },
+    "response": {
+      "data": {
+        "active": {
+          "schema_version": 1,
+          "id": "profile_1",
+          "revision": 1,
+          "subscriptions": [],
+          "servers": [
+            {
+              "id": "srv_1",
+              "name": "Demo",
+              "type": "ss",
+              "disabled": false
+            }
+          ],
+          "server_groups": [],
+          "wan_bindings": [],
+          "devices": [],
+          "device_groups": [],
+          "services": [],
+          "rule_sources": [],
+          "rules": [
+            {
+              "id": "rule_1",
+              "name": "Demo",
+              "priority": 1,
+              "enabled": true,
+              "device_ids": [],
+              "device_group_ids": [],
+              "service_ids": [],
+              "action": {
+                "kind": "SERVER",
+                "target_id": "srv_1"
+              },
+              "failure": {
+                "kind": "BLOCK"
+              }
+            }
+          ],
+          "default_action": {
+            "kind": "BLOCK"
+          }
+        },
+        "draft": {
+          "schema_version": 1,
+          "id": "profile_1",
+          "revision": 2,
+          "subscriptions": [],
+          "servers": [
+            {
+              "id": "srv_1",
+              "name": "Demo",
+              "type": "ss",
+              "disabled": false
+            }
+          ],
+          "server_groups": [],
+          "wan_bindings": [],
+          "devices": [],
+          "device_groups": [],
+          "services": [],
+          "rule_sources": [],
+          "rules": [
+            {
+              "id": "rule_1",
+              "name": "Demo",
+              "priority": 1,
+              "enabled": true,
+              "device_ids": [],
+              "device_group_ids": [],
+              "service_ids": [],
+              "action": {
+                "kind": "SERVER",
+                "target_id": "srv_1"
+              },
+              "failure": {
+                "kind": "BLOCK"
+              }
+            }
+          ],
+          "default_action": {
+            "kind": "BLOCK"
+          }
+        }
+      }
+    }
+  },
+  "config.cancel": {
+    "request": {
+      "revision": 2
+    },
+    "response": {
+      "data": {
+        "revision": 2
+      }
+    }
+  },
+  "config.apply": {
+    "request": {
+      "revision": 2
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "config.rollback": {
+    "request": {
+      "revision": 1
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "servers.list": {
+    "request": {},
+    "response": {
+      "data": {
+        "servers": [
+          {
+            "id": "srv_1",
+            "name": "Demo",
+            "type": "ss",
+            "disabled": false
+          }
+        ]
+      }
+    }
+  },
+  "servers.check": {
+    "request": {
+      "id": "srv_1"
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "subscriptions.refresh": {
+    "request": {
+      "id": "sub_1"
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "rules.list": {
+    "request": {},
+    "response": {
+      "data": {
+        "rules": [
+          {
+            "id": "rule_1",
+            "name": "Demo",
+            "priority": 1,
+            "enabled": true,
+            "device_ids": [],
+            "device_group_ids": [],
+            "service_ids": [],
+            "action": {
+              "kind": "SERVER",
+              "target_id": "srv_1"
+            },
+            "failure": {
+              "kind": "BLOCK"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "routes.explain": {
+    "request": {
+      "destination": "example.org",
+      "device_id": "dev_1"
+    },
+    "response": {
+      "data": {
+        "kind": "SERVER",
+        "target_id": "srv_1"
+      }
+    }
+  },
+  "connections.list": {
+    "request": {
+      "offset": 0,
+      "limit": 20,
+      "device_id": "dev_1"
+    },
+    "response": {
+      "data": {
+        "connections": [],
+        "total": 0
+      }
+    }
+  },
+  "connections.close": {
+    "request": {
+      "id": "conn_1"
+    },
+    "response": {
+      "data": {
+        "closed": true
+      }
+    }
+  },
+  "diagnostics.run": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "backup.export": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "backup.export_secrets": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "backup.import": {
+    "request": {
+      "revision": 1,
+      "profile": {
+        "schema_version": 1,
+        "id": "profile_1",
+        "revision": 1,
+        "subscriptions": [],
+        "servers": [
+          {
+            "id": "srv_1",
+            "name": "Demo",
+            "type": "ss",
+            "disabled": false
+          }
+        ],
+        "server_groups": [],
+        "wan_bindings": [],
+        "devices": [],
+        "device_groups": [],
+        "services": [],
+        "rule_sources": [],
+        "rules": [
+          {
+            "id": "rule_1",
+            "name": "Demo",
+            "priority": 1,
+            "enabled": true,
+            "device_ids": [],
+            "device_group_ids": [],
+            "service_ids": [],
+            "action": {
+              "kind": "SERVER",
+              "target_id": "srv_1"
+            },
+            "failure": {
+              "kind": "BLOCK"
+            }
+          }
+        ],
+        "default_action": {
+          "kind": "BLOCK"
+        }
+      }
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running"
+      }
+    }
+  },
+  "tasks.get": {
+    "request": {
+      "id": "task_1"
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "done",
+        "result": {
+          "healthy": true
+        }
+      }
+    }
+  },
+  "config.transaction": {
+    "request": {},
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "WAITING_CONFIRMATION",
+        "started_at": "2026-01-01T00:00:00Z",
+        "deadline": "2026-01-01T00:01:00Z"
+      }
+    }
+  },
+  "config.confirm": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "id": "tx5",
+        "profile_id": "acceptance",
+        "base_revision": 1,
+        "revision": 2,
+        "state": "COMMITTED",
+        "started_at": "2026-01-01T00:00:00Z"
+      }
+    }
+  },
+  "config.abort": {
+    "request": {
+      "id": "tx5"
+    },
+    "response": {
+      "data": {
+        "state": "running",
+        "id": "task_2"
+      }
+    }
+  }
+}
