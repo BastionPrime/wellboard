@@ -17,14 +17,15 @@ import (
 const DefaultPanel = "https://pn.eatmeat.club"
 
 type Client struct {
-	Panel     string
-	Transport http.RoundTripper
+	Panel     string            `json:"-"`
+	Transport http.RoundTripper `json:"-"`
 }
 type Info struct {
-	Status            string
-	ExpireAt          time.Time
-	TrafficLimitBytes int64
-	UsedTrafficBytes  int64
+	Status             string
+	ExpireAt           time.Time
+	TrafficLimitBytes  int64
+	UsedTrafficBytes   int64
+	HasLimit, HasUsage bool
 }
 type RateLimit struct{ Until time.Time }
 
@@ -45,6 +46,7 @@ func (c Client) Lookup(ctx context.Context, shortID string) (Info, error) {
 	if e != nil {
 		return Info{}, ErrTemporary
 	}
+	req.Header.Set("Accept", "application/json")
 	client := http.Client{Transport: c.Transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, e := client.Do(req)
 	if e != nil {
@@ -63,6 +65,8 @@ func (c Client) Lookup(ctx context.Context, shortID string) (Info, error) {
 			until = time.Now().Add(time.Duration(seconds) * time.Second)
 		}
 		return Info{}, RateLimit{until}
+	case 401, 403:
+		return Info{}, subscription.ErrForbidden
 	case 410:
 		return Info{}, subscription.ErrRemoved
 	case 404:
@@ -74,7 +78,14 @@ func (c Client) Lookup(ctx context.Context, shortID string) (Info, error) {
 	var doc struct {
 		Response struct {
 			IsFound *bool
-			User    Info
+			User    struct {
+				ShortUUID string    `json:"shortUuid"`
+				Status    string    `json:"userStatus"`
+				Active    *bool     `json:"isActive"`
+				Expires   time.Time `json:"expiresAt"`
+				Used      *string   `json:"trafficUsedBytes"`
+				Limit     *string   `json:"trafficLimitBytes"`
+			}
 		}
 	}
 	const limit = 1 << 20
@@ -82,10 +93,32 @@ func (c Client) Lookup(ctx context.Context, shortID string) (Info, error) {
 	if e != nil || len(b) > limit || json.Unmarshal(b, &doc) != nil {
 		return Info{}, ErrTemporary
 	}
-	if doc.Response.IsFound != nil && !*doc.Response.IsFound {
+	if doc.Response.IsFound == nil {
+		return Info{}, ErrTemporary
+	}
+	if !*doc.Response.IsFound {
 		return Info{}, subscription.ErrRemoved
 	}
-	info := doc.Response.User
+	uinfo := doc.Response.User
+	if uinfo.ShortUUID != "" && uinfo.ShortUUID != shortID {
+		return Info{}, ErrTemporary
+	}
+	info := Info{Status: uinfo.Status, ExpireAt: uinfo.Expires.UTC()}
+	info.HasLimit = uinfo.Limit != nil && *uinfo.Limit != ""
+	info.HasUsage = uinfo.Used != nil && *uinfo.Used != ""
+	for _, field := range []struct {
+		raw *string
+		dst *int64
+	}{{uinfo.Used, &info.UsedTrafficBytes}, {uinfo.Limit, &info.TrafficLimitBytes}} {
+		if field.raw == nil || *field.raw == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(*field.raw, 10, 63)
+		if err != nil {
+			return Info{}, ErrTemporary
+		}
+		*field.dst = int64(n)
+	}
 	switch info.Status {
 	case "DISABLED", "REVOKED":
 		return info, subscription.ErrRevoked
@@ -94,6 +127,9 @@ func (c Client) Lookup(ctx context.Context, shortID string) (Info, error) {
 	case "ACTIVE", "LIMITED":
 		if !info.ExpireAt.IsZero() && !time.Now().Before(info.ExpireAt) {
 			return info, subscription.ErrExpired
+		}
+		if info.ExpireAt.IsZero() || uinfo.Active == nil || (info.Status == "ACTIVE" && !*uinfo.Active) {
+			return Info{}, ErrTemporary
 		}
 		return info, nil
 	default:

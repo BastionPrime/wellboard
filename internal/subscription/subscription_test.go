@@ -491,7 +491,7 @@ func TestUpdaterNetworkErrorKeepsServers(t *testing.T) {
 		Raw: map[string]any{"server": "1.2.3.4", "port": 8388},
 	}}
 	f := &mockFetcher{err: errors.New("network: connection refused")}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 
 	res, err := u.Update(context.Background())
 	if err != nil {
@@ -515,7 +515,7 @@ func TestUpdaterHeadersAppliedAndHWIDSent(t *testing.T) {
 	st := testState()
 	f := &mockFetcher{body: []byte(yamlBody)}
 	u := &Updater{
-		Fetcher: f, Store: &fakeStore{st},
+		Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st),
 		HWID:   "ABCDEFGHJKLM0123456789",
 		Device: &DeviceInfo{OS: "OpenWrt", OSVersion: "24.10", Model: "BPI-R4"},
 	}
@@ -545,7 +545,7 @@ func TestUpdaterSuccessUpdatesSource(t *testing.T) {
 			HWIDActive:     true,
 		},
 	}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	res, err := u.Update(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -583,7 +583,7 @@ func TestUpdaterSuccessUpdatesSource(t *testing.T) {
 func TestUpdaterDefaultIntervalApplied(t *testing.T) {
 	st := testState()
 	f := &mockFetcher{body: []byte(yamlBody)} // no interval header
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	if _, err := u.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -596,7 +596,7 @@ func TestUpdaterUserIntervalWins(t *testing.T) {
 	st := testState()
 	st.Sources[0].UpdateIntervalSec = 60 // user pinned 1 minute
 	f := &mockFetcher{body: []byte(yamlBody), hdr: ResponseHeaders{UpdateInterval: "3600"}}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	if _, err := u.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestUpdaterDisabledSourceSkipped(t *testing.T) {
 	st := testState()
 	st.Sources[0].Enabled = false
 	f := &mockFetcher{body: []byte(yamlBody)}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	res, err := u.Update(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -629,7 +629,7 @@ func TestUpdaterParseErrorKeepsServers(t *testing.T) {
 		Raw: map[string]any{"server": "1.2.3.4", "port": 8388},
 	}}
 	f := &mockFetcher{body: []byte("not a subscription at all, nope")}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	res, err := u.Update(context.Background())
 	if err != nil {
 		t.Fatalf("round must not hard-fail: %v", err)
@@ -645,7 +645,7 @@ func TestUpdaterParseErrorKeepsServers(t *testing.T) {
 func TestUpdaterUpdateOne(t *testing.T) {
 	st := testState()
 	f := &mockFetcher{body: []byte(yamlBody)}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	res, err := u.UpdateOne(context.Background(), "sub_1")
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +664,7 @@ func TestUpdaterUpdateOne(t *testing.T) {
 
 func TestUpdaterNoHWIDFails(t *testing.T) {
 	st := testState()
-	u := &Updater{Fetcher: &mockFetcher{body: []byte(yamlBody)}, Store: &fakeStore{st}}
+	u := &Updater{Fetcher: &mockFetcher{body: []byte(yamlBody)}, Store: &fakeStore{st}, Submit: acceptTestCandidate(st)}
 	if _, err := u.Update(context.Background()); err == nil {
 		t.Fatal("missing hwid must fail")
 	}
@@ -711,7 +711,7 @@ func TestUpdateResultErrorsRedacted(t *testing.T) {
 	f := &mockFetcher{err: errors.New(`subscription: network: Get "https://panel.example/sub?token=SECRET": dial tcp: refused`)}
 	var logged strings.Builder
 	u := &Updater{
-		Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789",
+		Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789",
 		Log: func(format string, args ...any) { fmt.Fprintf(&logged, format, args...) },
 	}
 	res, err := u.Update(context.Background())
@@ -734,7 +734,7 @@ func TestUpdateResultErrorsRedacted(t *testing.T) {
 func TestUpdateOneErrorsRedacted(t *testing.T) {
 	st := testState()
 	f := &mockFetcher{err: errors.New(`subscription: network: Get "https://panel.example/sub?token=SECRET": dial tcp: refused`)}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	res, err := u.UpdateOne(context.Background(), "sub_1")
 	if err != nil {
 		t.Fatal(err)
@@ -751,7 +751,7 @@ func TestUpdaterSkipsNotDueSource(t *testing.T) {
 	st.Sources[0].UpdateIntervalSec = 43200
 	st.Sources[0].LastUpdate = time.Now().UTC().Format(time.RFC3339)
 	f := &mockFetcher{body: []byte(yamlBody)}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 
 	// Scheduled: skipped (not due).
 	res, err := u.Update(context.Background())
@@ -778,7 +778,7 @@ func TestUpdaterDueAfterInterval(t *testing.T) {
 	st.Sources[0].UpdateIntervalSec = 60
 	st.Sources[0].LastUpdate = time.Now().UTC().Add(-90 * time.Second).Format(time.RFC3339)
 	f := &mockFetcher{body: []byte(yamlBody)}
-	u := &Updater{Fetcher: f, Store: &fakeStore{st}, HWID: "ABCDEFGHJKLM0123456789"}
+	u := &Updater{Fetcher: f, Store: &fakeStore{st}, Submit: acceptTestCandidate(st), HWID: "ABCDEFGHJKLM0123456789"}
 	if _, err := u.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}

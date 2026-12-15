@@ -290,7 +290,7 @@ func TestEndToEndNormalSubscription(t *testing.T) {
 
 	c := newClient(base)
 	u := &subscription.Updater{
-		Fetcher: c, Store: stStore, HWID: "ABCDEFGHJKLM0123456",
+		Fetcher: c, Store: stStore, Submit: func(_ context.Context, c *subscription.Candidate) error { return stStore.Save(c.State) }, HWID: "ABCDEFGHJKLM0123456",
 		Device: &subscription.DeviceInfo{OS: "OpenWrt"},
 	}
 	res, err := u.Update(context.Background())
@@ -325,7 +325,7 @@ func TestEndToEndNetworkFailureKeepsServers(t *testing.T) {
 
 	// Seed two servers via a successful round.
 	c := newClient(base)
-	u := &subscription.Updater{Fetcher: c, Store: stStore, HWID: "ABCDEFGHJKLM0123456"}
+	u := &subscription.Updater{Fetcher: c, Store: stStore, Submit: func(_ context.Context, c *subscription.Candidate) error { return stStore.Save(c.State) }, HWID: "ABCDEFGHJKLM0123456"}
 	if _, err := u.Update(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestEndToEndVanishedServerGoesStale(t *testing.T) {
 	stStore, _ := setupState(t, base+"/sub")
 
 	c := newClient(base)
-	u := &subscription.Updater{Fetcher: c, Store: stStore, HWID: "ABCDEFGHJKLM0123456"}
+	u := &subscription.Updater{Fetcher: c, Store: stStore, Submit: func(_ context.Context, c *subscription.Candidate) error { return stStore.Save(c.State) }, HWID: "ABCDEFGHJKLM0123456"}
 	forced := func() {
 		t.Helper()
 		if _, err := u.UpdateForced(context.Background()); err != nil {
@@ -431,7 +431,7 @@ func TestEndToEndBase64Subscription(t *testing.T) {
 	stStore, _ := setupState(t, base+"/sub/links")
 
 	c := newClient(base)
-	u := &subscription.Updater{Fetcher: c, Store: stStore, HWID: "ABCDEFGHJKLM0123456"}
+	u := &subscription.Updater{Fetcher: c, Store: stStore, Submit: func(_ context.Context, c *subscription.Candidate) error { return stStore.Save(c.State) }, HWID: "ABCDEFGHJKLM0123456"}
 	res, err := u.Update(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestEndToEndParseFailureKeepsServers(t *testing.T) {
 	stStore, _ := setupState(t, base+"/hdr")
 
 	c := newClient(base)
-	u := &subscription.Updater{Fetcher: c, Store: stStore, HWID: "ABCDEFGHJKLM0123456"}
+	u := &subscription.Updater{Fetcher: c, Store: stStore, Submit: func(_ context.Context, c *subscription.Candidate) error { return stStore.Save(c.State) }, HWID: "ABCDEFGHJKLM0123456"}
 	// First round fails (unknown format). Forced: this test is a manual
 	// retry, not a scheduled cadence scenario.
 	res, err := u.UpdateForced(context.Background())
