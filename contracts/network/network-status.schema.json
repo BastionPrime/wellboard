@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WB-03 draft for WB-02",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "drift": {
+      "type": "boolean"
+    },
+    "guards_ready": {
+      "type": "boolean"
+    },
+    "mesh_ready": {
+      "type": "boolean"
+    },
+    "wan_up": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+      }
+    },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+      }
+    }
+  },
+  "required": [
+    "profile_id",
+    "revision",
+    "drift",
+    "guards_ready",
+    "mesh_ready",
+    "wan_up",
+    "conflicts"
+  ]
+}

@@ -78,7 +78,7 @@ func TestV0Contracts(t *testing.T) {
 		})
 	}
 }
-func TestAT16(t *testing.T) {
+func TestSessionAccessUnit(t *testing.T) {
 	g := grants{"config.get": true}
 	m := NewManager(g, nil)
 	ctx := context.Background()

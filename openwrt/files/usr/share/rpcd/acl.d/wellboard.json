@@ -9,7 +9,8 @@
           "servers.list",
           "rules.list",
           "routes.explain",
-          "backup.export"
+          "backup.export",
+          "config.transaction"
         ]
       }
     }
@@ -33,7 +34,8 @@
     "write": {
       "ubus": {
         "wellboard": [
-          "config.apply"
+          "config.apply",
+          "config.confirm"
         ]
       }
     }
@@ -43,7 +45,8 @@
     "write": {
       "ubus": {
         "wellboard": [
-          "config.rollback"
+          "config.rollback",
+          "config.abort"
         ]
       }
     }

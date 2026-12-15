@@ -21,19 +21,14 @@ type Call struct {
 func ReadProfile(in io.Reader) (model.Profile, error) {
 	var p model.Profile
 	b, e := io.ReadAll(io.LimitReader(in, 524289))
-	if e != nil || len(b) > 524288 || !json.Valid(b) {
-		return p, errors.New("invalid profile")
-	}
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if e = d.Decode(&p); e != nil {
-		return p, e
+	if e != nil || len(b) > 524288 || !model.StrictJSON(b, &p) {
+		return model.Profile{}, errors.New("invalid profile")
 	}
 	return p, p.Validate()
 }
 func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	fail := func(code string) int { json.NewEncoder(out).Encode(c.Reply{Error: &c.Fault{Code: code}}); return 1 }
-	if len(args) == 0 {
+	if len(args) == 0 || args[0] != "call" && len(args) != 1 {
 		return fail("invalid")
 	}
 	methods := c.Methods()
@@ -58,6 +53,10 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 			return fail("invalid")
 		}
 		method = args[1]
+	case "transaction", "confirm", "abort", "diff", "cancel", "save", "get":
+		method = "config." + args[0]
+	case "export":
+		method = "backup.export"
 	case "diagnostics":
 		method = "diagnostics.run"
 	case "rollback":
@@ -78,7 +77,7 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	}
 	var q Call
 	b, e := io.ReadAll(io.LimitReader(in, 2<<20))
-	if e != nil || len(b) >= 2<<20 || json.Unmarshal(b, &q) != nil {
+	if e != nil || len(b) >= 2<<20 || !model.StrictJSON(b, &q) || q.Method != "" {
 		return fail("invalid")
 	}
 	q.Method = method

@@ -1,0 +1,1776 @@
+{
+  "version": "v0",
+  "object": "wellboard",
+  "transport": "LuCI same-origin rpcd; payload=JSON.stringify(request); injected SID; ACL wellboard-<role>. Dispatch 3s; data <=1048576 bytes. Async response names refer to tasks.get result; requires original session, grant and tasks. Subscription writes additionally require subscriptions.refresh.",
+  "pagination": "limit 1..200 (0/absent=50); offset 0..100000. since=cursor for same page/filter; base_cursor must match to merge changed connections and removed IDs; absent base_cursor replaces page. Missing cursor means snapshot only.",
+  "methods": {
+    "status": {
+      "role": "read",
+      "fields": [],
+      "response": "Status",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Status"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.get": {
+      "role": "read",
+      "fields": [],
+      "response": "Profile",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Profile"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.validate": {
+      "role": "edit",
+      "fields": [
+        "profile"
+      ],
+      "response": "Valid",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 524288,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "$ref": "#/$defs/Profile"
+          }
+        },
+        "required": [
+          "profile"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Valid"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.save": {
+      "role": "edit",
+      "fields": [
+        "revision",
+        "profile"
+      ],
+      "response": "Draft",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 524288,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "profile": {
+            "$ref": "#/$defs/Profile"
+          }
+        },
+        "required": [
+          "revision",
+          "profile"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Draft"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.diff": {
+      "role": "edit",
+      "fields": [
+        "revision"
+      ],
+      "response": "Diff",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Diff"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.cancel": {
+      "role": "edit",
+      "fields": [
+        "revision"
+      ],
+      "response": "Revision",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.apply": {
+      "role": "apply",
+      "fields": [
+        "revision"
+      ],
+      "response": "Transaction",
+      "async_task": true,
+      "timeout_seconds": 120,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.rollback": {
+      "role": "rollback",
+      "fields": [
+        "revision"
+      ],
+      "response": "Transaction",
+      "async_task": true,
+      "timeout_seconds": 120,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "revision"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "servers.list": {
+      "role": "read",
+      "fields": [],
+      "response": "Servers",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Servers"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "servers.check": {
+      "role": "check",
+      "fields": [
+        "id"
+      ],
+      "response": "Check",
+      "async_task": true,
+      "timeout_seconds": 30,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "subscriptions.refresh": {
+      "role": "subscriptions",
+      "fields": [
+        "id"
+      ],
+      "response": "Revision",
+      "async_task": true,
+      "timeout_seconds": 120,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "rules.list": {
+      "role": "read",
+      "fields": [],
+      "response": "Rules",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Rules"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "routes.explain": {
+      "role": "read",
+      "fields": [
+        "destination",
+        "device_id",
+        "protocol",
+        "family",
+        "port"
+      ],
+      "response": "Route",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "destination": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "protocol": {
+            "enum": [
+              "tcp",
+              "udp"
+            ]
+          },
+          "family": {
+            "enum": [
+              4,
+              6
+            ]
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": [
+          "destination"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Route"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "connections.list": {
+      "role": "connections",
+      "fields": [
+        "offset",
+        "limit",
+        "device_id",
+        "server_id",
+        "rule_id",
+        "domain",
+        "ip",
+        "protocol",
+        "since",
+        "family"
+      ],
+      "response": "Connections",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 200
+          },
+          "device_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "server_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "rule_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "protocol": {
+            "enum": [
+              "tcp",
+              "udp"
+            ]
+          },
+          "since": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "family": {
+            "enum": [
+              4,
+              6
+            ]
+          }
+        },
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Connections"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "connections.close": {
+      "role": "close",
+      "fields": [
+        "id"
+      ],
+      "response": "Closed",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Closed"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "diagnostics.run": {
+      "role": "diagnostics",
+      "fields": [],
+      "response": "Diagnostics",
+      "async_task": true,
+      "timeout_seconds": 30,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "backup.export": {
+      "role": "read",
+      "fields": [],
+      "response": "Profile",
+      "async_task": true,
+      "timeout_seconds": 30,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "backup.export_secrets": {
+      "role": "secrets",
+      "fields": [],
+      "response": "EncryptedBackup",
+      "async_task": true,
+      "timeout_seconds": 30,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "backup.import": {
+      "role": "edit",
+      "fields": [
+        "revision",
+        "profile"
+      ],
+      "response": "Draft",
+      "async_task": true,
+      "timeout_seconds": 30,
+      "max_bytes": 524288,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "profile": {
+            "$ref": "#/$defs/Profile"
+          }
+        },
+        "required": [
+          "revision",
+          "profile"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "tasks.get": {
+      "role": "tasks",
+      "fields": [
+        "id"
+      ],
+      "response": "Task",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "config.transaction": {
+      "role": "read",
+      "fields": [],
+      "response": "Transaction",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "config.confirm": {
+      "role": "apply",
+      "fields": [
+        "id"
+      ],
+      "response": "Transaction",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "config.abort": {
+      "role": "rollback",
+      "fields": [
+        "id"
+      ],
+      "response": "Transaction",
+      "async_task": true,
+      "timeout_seconds": 15,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "Fault": {
+      "$ref": "errors.json"
+    },
+    "Task": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        "state": {
+          "enum": [
+            "running",
+            "done",
+            "failed"
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Check"
+            },
+            {
+              "$ref": "#/$defs/Diagnostics"
+            },
+            {
+              "$ref": "#/$defs/Draft"
+            },
+            {
+              "$ref": "#/$defs/EncryptedBackup"
+            },
+            {
+              "$ref": "#/$defs/Profile"
+            },
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "$ref": "#/$defs/Transaction"
+            }
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/Fault"
+        },
+        "method": {
+          "enum": [
+            "config.apply",
+            "config.rollback",
+            "servers.check",
+            "subscriptions.refresh",
+            "diagnostics.run",
+            "backup.export",
+            "backup.export_secrets",
+            "backup.import",
+            "config.abort"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "method"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "running"
+            }
+          },
+          "required": [],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "error"
+                ]
+              },
+              {
+                "required": [
+                  "result"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "done"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "error"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "failed"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "result"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.apply"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.rollback"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "servers.check"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Check"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "subscriptions.refresh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Revision"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "diagnostics.run"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Diagnostics"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.export"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Profile"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.export_secrets"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/EncryptedBackup"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.import"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Draft"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.abort"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Status": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "drift": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "revision",
+        "drift"
+      ]
+    },
+    "Valid": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "valid"
+      ]
+    },
+    "Revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "revision"
+      ]
+    },
+    "Diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "$ref": "#/$defs/Profile"
+        },
+        "draft": {
+          "$ref": "#/$defs/Profile"
+        }
+      },
+      "required": [
+        "active",
+        "draft"
+      ]
+    },
+    "Servers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Server"
+          }
+        }
+      },
+      "required": [
+        "servers"
+      ]
+    },
+    "Rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
+        }
+      },
+      "required": [
+        "rules"
+      ]
+    },
+    "Connections": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        "base_cursor": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Connection"
+          }
+        }
+      },
+      "required": [
+        "total",
+        "connections"
+      ]
+    },
+    "Closed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ]
+    },
+    "Check": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "delay_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "delay_ms"
+      ]
+    },
+    "Diagnostics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "healthy": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "healthy"
+      ]
+    },
+    "EncryptedBackup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ciphertext": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ciphertext"
+      ]
+    },
+    "Profile": {
+      "$ref": "../model/profile.schema.json"
+    },
+    "Rule": {
+      "$ref": "../model/rule.schema.json"
+    },
+    "Server": {
+      "$ref": "../model/profile.schema.json#/$defs/Server"
+    },
+    "Connection": {
+      "$ref": "../core/connection-event.schema.json"
+    },
+    "Transaction": {
+      "$ref": "../model/transaction.schema.json"
+    },
+    "Draft": {
+      "$ref": "#/$defs/Revision"
+    },
+    "Route": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "rule_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+              },
+              "matched": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "rule_id",
+              "matched",
+              "reason"
+            ]
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "primary": {
+          "$ref": "../model/rule.schema.json#/$defs/RouteAction"
+        },
+        "fallback": {
+          "$ref": "../model/rule.schema.json#/$defs/RouteAction"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "wan": {
+          "type": "string"
+        },
+        "target_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        }
+      },
+      "required": [
+        "kind",
+        "rule_id",
+        "trace",
+        "reason",
+        "warnings",
+        "primary",
+        "fallback",
+        "available",
+        "wan"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "SERVER",
+                "GROUP",
+                "GEO_AUTO",
+                "MESH"
+              ]
+            },
+            "target_id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+            }
+          },
+          "required": [
+            "target_id"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "DIRECT",
+                "BLOCK",
+                "BYPASS"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "target_id"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
