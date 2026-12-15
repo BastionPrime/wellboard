@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	c "github.com/wellboard/wellboard/internal/contracts"
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 // Adapter[model.Profile, model.ApplyTransaction] implements WB-03 Store
@@ -19,7 +21,9 @@ func (a Adapter[P, T]) Active(ctx context.Context) (P, error) {
 		return p, ctx.Err()
 	}
 	m := a.Manager
-	m.mu.Lock()
+	if !m.mu.TryLock() {
+		return p, ErrBusy
+	}
 	defer m.mu.Unlock()
 	j, err := m.vault.Read()
 	if err != nil {
@@ -35,6 +39,9 @@ func (a Adapter[P, T]) Active(ctx context.Context) (P, error) {
 func transaction[T any](s Status, err error) (T, error) {
 	var t T
 	if err != nil {
+		if errors.Is(err, ErrRevision) {
+			return t, c.ErrConflict
+		}
 		return t, err
 	}
 	b, err := json.Marshal(s)
@@ -69,4 +76,26 @@ func (a Adapter[P, T]) Rollback(ctx context.Context, base uint64) (T, error) {
 		return t, ctx.Err()
 	}
 	return transaction[T](a.Manager.Restore(base, 1, "manager"))
+}
+
+func (m *SafeManager) Run(ctx context.Context, name string, r c.Request) (any, error) {
+	s := m.Status()
+	switch name {
+	case "config.transaction":
+	case "config.confirm", "config.abort":
+		var err error
+		s, err = m.decision(ctx, r.ID, name == "config.confirm")
+		if errors.Is(err, ErrTransaction) {
+			return nil, c.ErrConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, ErrTransaction
+	}
+	if !model.ValidID(s.ID) || !model.ValidID(s.ProfileID) || s.StartedAt.IsZero() || s.BaseRevision == 0 || s.Revision >= 1<<53 {
+		return nil, ErrTransaction
+	}
+	return transaction[model.ApplyTransaction](s, nil)
 }

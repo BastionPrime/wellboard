@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/store"
 	"golang.org/x/crypto/pbkdf2"
 )
@@ -22,16 +23,9 @@ func Public[P any](profile P, validate func(P) error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data, &fields) != nil || string(fields["schema_version"]) != "1" {
+	var public model.Profile
+	if !model.StrictJSON(data, &public) || public.Validate() != nil {
 		return nil, invalid
-	}
-	for k := range fields {
-		switch k {
-		case "schema_version", "id", "revision", "subscriptions", "servers", "server_groups", "wan_bindings", "devices", "device_groups", "services", "rule_sources", "rules", "default_action":
-		default:
-			return nil, invalid
-		}
 	}
 	return data, nil
 }

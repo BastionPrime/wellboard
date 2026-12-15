@@ -1,0 +1,195 @@
+// Command wellboard serves the Manager on a private Unix socket and acts as an rpcd exec plugin.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/wellboard/wellboard/internal/api"
+	"github.com/wellboard/wellboard/internal/apply"
+	"github.com/wellboard/wellboard/internal/auth"
+	"github.com/wellboard/wellboard/internal/cli"
+	c "github.com/wellboard/wellboard/internal/contracts"
+	"github.com/wellboard/wellboard/internal/coreclient"
+	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/store"
+	"github.com/wellboard/wellboard/internal/telemetry"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+)
+
+var version = "dev"
+
+const runtimeDir = "/var/run/wellboard"
+const socket = runtimeDir + "/manager.sock"
+
+func manager(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages) (*api.Manager, error) {
+	if rt == nil || resolve == nil {
+		return nil, errors.New("runtime unavailable")
+	}
+	sm := apply.NewSafe(v, rt)
+	if err := sm.Recover(); err != nil {
+		return nil, err
+	}
+	adapter := apply.Adapter[model.Profile, model.ApplyTransaction]{Manager: sm, Resolve: resolve}
+	m := api.NewManager(access, adapter)
+	for _, name := range []string{"config.transaction", "config.confirm", "config.abort"} {
+		if err := m.Register(name, sm); err != nil {
+			return nil, err
+		}
+	}
+	if pages != nil {
+		if err := m.Register("connections.list", pages); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.Register("status", health{adapter}); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+type health struct{ store c.Store }
+
+func (h health) Run(ctx context.Context, name string, _ c.Request) (any, error) {
+	p, e := h.store.Active(ctx)
+	if e == nil {
+		e = p.Validate()
+	}
+	return c.Status{Revision: p.Revision}, e
+}
+func serve() error {
+	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
+		return err
+	}
+	if prior, e := net.DialTimeout("unix", socket, time.Second); e == nil {
+		prior.Close()
+		return errors.New("already running")
+	} else if errors.Is(e, syscall.ECONNREFUSED) {
+		if err := os.Remove(socket); err != nil {
+			return err
+		}
+	}
+	l, e := net.Listen("unix", socket)
+	if e != nil {
+		return e
+	}
+	defer l.Close()
+	if e = os.Chmod(socket, 0600); e != nil {
+		return e
+	}
+	core := coreclient.New(runtimeDir + "/core.sock")
+	v := store.Vault{Root: "/etc/wellboard/profiles"}
+	rt := apply.Local{Core: core, Compile: compile, Probe: probe}
+	m, e := manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
+	if e != nil {
+		return e
+	}
+	slots := make(chan struct{}, 8)
+	for {
+		conn, e := l.Accept()
+		if e != nil {
+			return e
+		}
+		select {
+		case slots <- struct{}{}:
+			go func() {
+				defer func() { conn.Close(); <-slots }()
+				conn.SetDeadline(time.Now().Add(6 * time.Second))
+				var q cli.Call
+				if json.NewDecoder(io.LimitReader(conn, 2<<20)).Decode(&q) == nil {
+					json.NewEncoder(conn).Encode(m.Call(context.Background(), q.Session, q.Method, []byte(q.Payload)))
+				}
+			}()
+		default:
+			conn.Close()
+		}
+	}
+}
+func main() {
+	args := os.Args[1:]
+	if len(args) == 0 || len(args) == 1 && args[0] == "serve" {
+		if err := serve(); err != nil {
+			fmt.Fprintln(os.Stderr, "manager unavailable")
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) == 1 && args[0] == "version" {
+		fmt.Println(version)
+		return
+	}
+	os.Exit(cli.Run(args, os.Stdin, os.Stdout, socket))
+}
+
+// Optional trusted local compiler. No shell, no secrets in argv, no fallback
+// to the legacy generator. Missing helper blocks activation, including restore.
+const helper = "/usr/libexec/wellboard/profile"
+
+func invoke(ctx context.Context, op string, in, out any) error {
+	raw, e := json.Marshal(in)
+	if e != nil {
+		return e
+	}
+	cmd := exec.CommandContext(ctx, helper, op)
+	cmd.Stdin = bytes.NewReader(raw)
+	cmd.WaitDelay = time.Second
+	if out == nil {
+		return cmd.Run()
+	}
+	pipe, e := cmd.StdoutPipe()
+	if e != nil {
+		return e
+	}
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	b, e := io.ReadAll(io.LimitReader(pipe, 8<<20+1))
+	pipe.Close()
+	if err := cmd.Wait(); err != nil || e != nil || len(b) > 8<<20 {
+		return errors.New("profile helper failed")
+	}
+	return json.Unmarshal(b, out)
+}
+func resolve(ctx context.Context, p model.Profile) (apply.Change, error) {
+	var pins struct {
+		Sources map[string]string `json:"sources"`
+	}
+	if e := p.Validate(); e != nil {
+		return apply.Change{}, e
+	}
+	if e := invoke(ctx, "resolve", p, &pins); e != nil {
+		return apply.Change{}, e
+	}
+	if pins.Sources == nil {
+		return apply.Change{}, errors.New("missing source pins")
+	}
+	for _, src := range p.RuleSources {
+		if pins.Sources[src.ID] == "" {
+			return apply.Change{}, errors.New("unresolved source")
+		}
+	}
+	return apply.Change{Plan: apply.Plan{Sources: pins.Sources}, Reason: "apply", Initiator: "rpcd"}, nil
+}
+func compile(ctx context.Context, p apply.Plan) ([]byte, []byte, error) {
+	if _, err := cli.ReadProfile(bytes.NewReader(p.Profile)); err != nil {
+		return nil, nil, err
+	}
+	var artifacts struct{ Core, Network json.RawMessage }
+	if err := invoke(ctx, "compile", p, &artifacts); err != nil {
+		return nil, nil, err
+	}
+	for _, b := range []json.RawMessage{artifacts.Core, artifacts.Network} {
+		if len(b) == 0 || b[0] != '{' {
+			return nil, nil, errors.New("invalid artifact")
+		}
+	}
+	return artifacts.Core, artifacts.Network, nil
+}
+func probe(ctx context.Context, p apply.Plan) error { return invoke(ctx, "probe", p, nil) }
