@@ -19,7 +19,6 @@ permissions:
 
 env:
   GO_IMAGE: golang:1.23-alpine
-  PKG_VERSION: 0.1.0
   PKG_RELEASE: '1'
 
 jobs:
@@ -29,51 +28,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - openwrt_arch: aarch64_cortex-a53
-            goarch: arm64
-            goarm: ''
-            gomips: ''
-          - openwrt_arch: aarch64_generic
-            goarch: arm64
-            goarm: ''
-            gomips: ''
-          - openwrt_arch: x86_64
-            goarch: amd64
-            goarm: ''
-            gomips: ''
-          - openwrt_arch: arm_cortex-a7_neon-vfpv4
-            goarch: arm
-            goarm: '7'
-            gomips: ''
-          - openwrt_arch: mipsel_24kc
-            goarch: mipsle
-            goarm: ''
-            gomips: softfloat
+        openwrt_arch: [aarch64_cortex-a53, aarch64_generic, x86_64, arm_cortex-a7_neon-vfpv4, mipsel_24kc]
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cross-compile wellboard (docker golang:1.23-alpine)
+      - name: Build WellBoard Client
         run: |
-          docker run --rm -v "$PWD":/app -w /app \
-            -e CGO_ENABLED=0 \
-            -e GOOS=linux \
-            -e GOARCH=${{ matrix.goarch }} \
-            -e GOARM=${{ matrix.goarm }} \
-            -e GOMIPS=${{ matrix.gomips }} \
-            -e GOCACHE=/tmp/gocache \
-            -e GOPATH=/tmp/gopath \
-            $GO_IMAGE \
-            go build -trimpath -ldflags='-s -w' \
-              -o .build/wellboard-linux-${{ matrix.goarch }} ./cmd/wellboard
-          file .build/wellboard-linux-${{ matrix.goarch }}
-
-      - name: Stage prebuilt binary for the OpenWrt package
-        run: |
+          make verify-versions
+          echo "PKG_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+          ./scripts/cross-compile.sh "${{ matrix.openwrt_arch }}"
           mkdir -p packaging/openwrt/prebuilt
-          cp .build/wellboard-linux-${{ matrix.goarch }} \
-             packaging/openwrt/prebuilt/wellboard
+          for bin in wellboard profile wellboard-core; do
+            cp ".build/$bin-${{ matrix.openwrt_arch }}" "packaging/openwrt/prebuilt/$bin"
+          done
 
       - name: Build .ipk package (ipk-build via docker)
         run: |
@@ -103,6 +70,7 @@ jobs:
         with:
           name: wellboard-${{ matrix.openwrt_arch }}
           path: |
+            packaging/openwrt/prebuilt/*
             dist/*.ipk
             dist/*.apk
           if-no-files-found: error

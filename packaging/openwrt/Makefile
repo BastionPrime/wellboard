@@ -1,16 +1,17 @@
 include $(TOPDIR)/rules.mk
 
-# WellBoard is NOT compiled inside the buildroot: the binary is
+# WellBoard is NOT compiled inside the buildroot: the binaries are
 # prebuilt in a golang:1.23-alpine docker container by the Makefile in
 # the repository root (targets: make cross / scripts/cross-compile.sh)
 # and dropped into this directory before packaging. Build/Compile is
-# therefore a no-op that only verifies the expected binary exists.
+# therefore a no-op that only verifies the expected binaries exist.
 PREBUILT_DIR ?= $(CURDIR)/prebuilt
 
 PKG_NAME:=wellboard
-# Keep in sync with the repo-root VERSION file (the release process
-# updates both). The binary reports the same value via -X main.version.
-PKG_VERSION:=1.0.4
+PKG_VERSION:=$(strip $(shell cat $(CURDIR)/../../VERSION))
+ifeq ($(PKG_VERSION),)
+  $(error Missing WellBoard VERSION)
+endif
 PKG_RELEASE:=1
 PKG_LICENSE:=AGPL-3.0-only
 PKG_MAINTAINER:=WellBoard project <dev@wellboard.local>
@@ -27,10 +28,7 @@ define Package/wellboard
 endef
 
 define Package/wellboard/description
-  WellBoard manages a Remnawave subscription (servers, quotas, HWID),
-  builds routing templates and generates the nikki/mihomo profile,
-  then applies it with health checks and automatic rollback.
-  Serves a web UI on port 8090.
+  WellBoard Client includes Manager, profile compiler and core.
 endef
 
 define Package/wellboard/conffiles
@@ -38,24 +36,24 @@ define Package/wellboard/conffiles
 endef
 
 define Build/Prepare
-	mkdir -p $(PREBUILT_DIR)
-	[ -f $(PREBUILT_DIR)/wellboard ] || { \
-		echo "wellboard: prebuilt binary not found: $(PREBUILT_DIR)/wellboard" >&2; \
-		echo "build it with: make cross (repo root Makefile)" >&2; \
-		exit 1; \
-	}
+	test -f "$(PREBUILT_DIR)/wellboard"
+	test -f "$(PREBUILT_DIR)/profile"
+	test -f "$(PREBUILT_DIR)/wellboard-core"
 endef
 
 define Build/Compile
-	# nothing to compile: the binary is prebuilt (see Build/Prepare)
+	# nothing to compile: the binaries are prebuilt (see Build/Prepare)
 endef
 
 define Package/wellboard/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PREBUILT_DIR)/wellboard $(1)/usr/bin/wellboard
+	$(INSTALL_BIN) $(PREBUILT_DIR)/wellboard-core $(1)/usr/bin/wellboard-core
+	$(INSTALL_DIR) $(1)/usr/libexec/wellboard
+	$(INSTALL_BIN) $(PREBUILT_DIR)/profile $(1)/usr/libexec/wellboard/profile
 
 	$(INSTALL_DIR) $(1)/usr/share/wellboard
-	$(CP) $(CURDIR)/templates $(1)/usr/share/wellboard/templates
+	$(CP) $(CURDIR)/../../templates $(1)/usr/share/wellboard/templates
 	find $(1)/usr/share/wellboard/templates -type d | xargs chmod 0755
 	find $(1)/usr/share/wellboard/templates -type f | xargs chmod 0644
 

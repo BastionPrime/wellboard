@@ -10,13 +10,13 @@
 Пользователи — сам владелец роутера, семья и друзья без технического
 бэкграунда; в v1 один уровень доступа (админ).
 
-## Status: v1.0.0 (released)
+## WellBoard Client — [версия сборки](VERSION)
 
 Полный стек реализован: бэкенд + SPA, apply/rollback с автооткатом,
 мониторинг, пакетирование для OpenWrt, аудит безопасности
 (`docs/AUDIT-phase7.md`), экспорт/импорт состояния.
 
-Релиз `v1.0.0` опубликован (тег `v1.0.0`). Лицензионный вопрос из-за
+Лицензионный вопрос из-за
 импорта `mihomo` (GPL-3.0) закрыт решением владельца от 20.09.2026:
 WellBoard лицензируется под **GPL-3.0** (см. секцию
 [License](#license)).
@@ -71,15 +71,18 @@ WellBoard лицензируется под **GPL-3.0** (см. секцию
 make build   # docker: golang:1.23-alpine, CGO disabled
 make test    # юнит-тесты
 make lint
+make verify-versions  # источник версии для OpenWrt и CI
+make cross            # .build/{wellboard,profile,wellboard-core}-<arch>
+make manifest         # вся матрица + dist/manifest.json (Python 3)
+./scripts/cross-compile.sh aarch64_cortex-a53 x86_64  # выборочно
+./wellboard version
 ```
 
-Запуск в dev-режиме (локальный стенд с реальным mihomo):
+Manager запускается командой `wellboard serve` на Unix-сокете `/var/run/wellboard/manager.sock`.
+Для упаковки поместите три файла одной архитектуры без суффиксов в `packaging/openwrt/prebuilt/`.
+Старые настройки HTTP и LuCI ниже относятся к прежнему демону, не к Manager.
 
-```sh
-./wellboard --dev            # слушает 127.0.0.1:8090
-```
-
-## Конфигурация
+## Конфигурация прежнего демона
 
 - Порт: UCI `wellboard.main.port` (env `WELLBOARD_PORT`), дефолт 8090.
 - Адрес: UCI `wellboard.main.bind` (IP / имя интерфейса / пусто);
@@ -100,7 +103,9 @@ OpenWrt 23.05 / 24.10 / snapshot; mihomo v1.19.31; nikki main
 ## Repository layout
 
 ```
-cmd/wellboard/    daemon entry point (flags: --state/--templates/--bind/--dev)
+cmd/wellboard-v0/ Manager (serve, version, CLI)
+cmd/profile-helper/ profile compiler
+core/             WellBoard Core
 internal/api/     HTTP handlers: REST CRUD, apply/rollback, export/import, monitoring
 internal/generator/  state → mihomo profile YAML (rule injection guarded)
 internal/nikki/   nikki adapter (UCI/procd) + dry-run dev adapter

@@ -7,7 +7,7 @@
 # are unsigned, like every previous WellBoard release).
 #
 # Usage: package-apk.sh <name> <version> <release> <arch> <src>
-#   src = prebuilt binary path (wellboard only; ignored for luci-app)
+#   src = prebuilt/wellboard alongside profile and wellboard-core (ignored for luci-app)
 #
 # Toolchain resolution (first match wins):
 #   1. $APK_BIN              — explicit apk(8) with the mkpkg applet
@@ -26,6 +26,7 @@ ARCH=$4
 SRC=$5
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+[ "$VERSION" = "$(cat "$ROOT/VERSION")" ] || { echo "VERSION mismatch" >&2; exit 1; }
 PKG="$ROOT/packaging/openwrt"
 WORK="$(mktemp -d)"
 STAGE="$WORK/data"
@@ -44,7 +45,11 @@ wellboard)
              "$STAGE/etc/uci-defaults" "$STAGE/etc/wellboard" \
              "$STAGE/lib/upgrade/keep.d" \
              "$STAGE/usr/share/wellboard"
+    bin=$(dirname "$SRC")
+    mkdir -p "$STAGE/usr/libexec/wellboard"
     install -m 0755 "$SRC" "$STAGE/usr/bin/wellboard"
+    install -m 0755 "$bin/profile" "$STAGE/usr/libexec/wellboard/profile"
+    install -m 0755 "$bin/wellboard-core" "$STAGE/usr/bin/wellboard-core"
     install -m 0644 "$PKG/files/wellboard.config" "$STAGE/etc/config/wellboard"
     install -m 0755 "$PKG/files/wellboard.init" "$STAGE/etc/init.d/wellboard"
     install -m 0755 "$PKG/files/uci-defaults.sh" "$STAGE/etc/uci-defaults/99_wellboard"
@@ -54,7 +59,7 @@ wellboard)
     find "$STAGE/usr/share/wellboard/templates" -type d -exec chmod 0755 {} +
     find "$STAGE/usr/share/wellboard/templates" -type f -exec chmod 0644 {} +
     DEPENDS="ca-bundle curl nikki"
-    DESC="Remnawave subscription manager for nikki/mihomo (web UI on :8090)"
+    DESC="WellBoard Client: Manager, profile compiler and core"
     ;;
 luci-app-wellboard)
     cp -r "$PKG/luci-app-wellboard/root/." "$STAGE/"

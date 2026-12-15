@@ -23,11 +23,16 @@ import (
 	"github.com/wellboard/wellboard/internal/store"
 )
 
+var version = "dev"
 var errSS = contracts.ErrUnsupportedSS
 
 type helper struct{ current, vault, artifacts, leases string }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println(version)
+		return
+	}
 	h := helper{"/etc/wellboard/sources", "/etc/wellboard/profiles", "/var/run/wellboard/artifacts", lan.LeaseFile}
 	err := model.ErrProfile
 	if len(os.Args) == 2 {
