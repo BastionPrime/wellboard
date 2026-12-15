@@ -1,8 +1,3 @@
 config wellboard 'main'
     option enabled '0'
-    option bind 'br-lan'
-    option port '8090'
-    option state_dir '/etc/wellboard'
-    option templates_dir '/usr/share/wellboard/templates'
-    option auth '1'
     option plan '/etc/wellboard/network.json'
