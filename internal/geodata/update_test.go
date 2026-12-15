@@ -38,3 +38,19 @@ func TestInstallAndSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestWeekdaySchedule(t *testing.T) {
+	f := Feed{Enabled: true, Hour: 4, Minute: 20, Weekdays: []time.Weekday{time.Wednesday}}
+	now := time.Date(2026, 12, 16, 4, 20, 0, 0, time.UTC)
+	if next, err := f.Next(now); err != nil || !next.Equal(now.AddDate(0, 0, 7)) {
+		t.Fatal(next, err)
+	}
+	f.Weekdays = []time.Weekday{}
+	if _, err := f.Next(now); err == nil {
+		t.Fatal("accepted empty week")
+	}
+	f.ManualOnly = true
+	if next, err := f.Next(now); err != nil || !next.IsZero() {
+		t.Fatal(next, err)
+	}
+}

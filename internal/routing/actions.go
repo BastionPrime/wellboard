@@ -45,14 +45,18 @@ func (s Sources) expand(a Action) (map[string]Action, error) {
 			if cc == "" {
 				continue
 			}
+			if !countryCode.MatchString(cc) {
+				return nil, fmt.Errorf("invalid server country")
+			}
 			prev, seen := routes[cc]
 			if !seen || !s.Servers[prev.Target].Available && ep.Available {
 				routes[cc] = Action{Server, id}
 			}
 		}
 	}
-	for cc, r := range g.Routes {
-		if cc == "" || cc != strings.ToUpper(cc) {
+	for _, cc := range keys(g.Routes) {
+		r := g.Routes[cc]
+		if !countryCode.MatchString(cc) || cc != strings.ToUpper(cc) {
 			return nil, fmt.Errorf("invalid country %s", cc)
 		}
 		routes[cc] = r
@@ -64,26 +68,65 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.Action.Kind == GeoAuto {
+		c.Affected = append(c.Affected, "geo:"+r.Action.Target)
+		// Known but unmapped destinations must never inherit the unknown-country exit.
+		for _, cc := range c.countries {
+			if _, ok := options[cc]; !ok {
+				options[cc] = Action{}
+			}
+		}
+	}
+	for _, a := range r.Failover {
+		switch a.Kind {
+		case Server, Group, Block, Direct:
+		default:
+			return nil, fmt.Errorf("invalid fallback %s", a.Kind)
+		}
+	}
 	out := map[string]outcome{}
 	for _, cc := range keys(options) {
-		if cc != "" && !tag.MatchString(cc) {
+		if cc != "" && !countryCode.MatchString(cc) {
 			return nil, fmt.Errorf("invalid country")
 		}
 		chain := append([]Action{options[cc]}, r.Failover...)
 		if r.Action.Kind == GeoAuto && (chain[0].Kind == Block || chain[0].Kind == Direct) {
 			chain = chain[:1]
 		}
+		missing := cc != "" && options[cc] == (Action{})
+		if missing {
+			if _, explicit := c.sources.Geo[r.Action.Target].Routes[cc]; explicit {
+				return nil, fmt.Errorf("empty country action %s", cc)
+			}
+			chain = chain[1:]
+		}
+		var expanded []Action
+		for _, a := range chain {
+			if a.Kind != Group {
+				expanded = append(expanded, a)
+				continue
+			}
+			pool, ok := c.sources.Groups[a.Target]
+			if !ok || len(pool.Members) == 0 || (!pool.Ordered || pool.Selected != "") && !slices.Contains(pool.Members, pool.Selected) {
+				return nil, fmt.Errorf("invalid group %s", a.Target)
+			}
+			c.Affected = append(c.Affected, "GROUP:"+a.Target)
+			if pool.Ordered {
+				if pool.Selected != "" && pool.Selected != pool.Members[0] {
+					return nil, fmt.Errorf("ordered group selection conflicts with order")
+				}
+				for _, member := range pool.Members {
+					expanded = append(expanded, Action{Server, member})
+				}
+			} else {
+				expanded = append(expanded, Action{Server, pool.Selected})
+			}
+		}
+		chain = expanded
 		seen := map[Action]bool{}
 		result := outcome{action: reject, adapter: "REJECT"}
 		chosen := false
 		for i, a := range chain {
-			if a.Kind == Group {
-				p, ok := c.sources.Groups[a.Target]
-				if !ok || !slices.Contains(p.Members, p.Selected) {
-					return nil, fmt.Errorf("invalid group %s", a.Target)
-				}
-				a = Action{Server, p.Selected}
-			}
 			if seen[a] {
 				return nil, fmt.Errorf("failover cycle at %v", a)
 			}
@@ -98,7 +141,7 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				if a.Kind == Block {
 					ep.Adapter = "REJECT"
 				}
-				if i > 0 && a.Kind == Direct {
+				if (missing || i > 0) && a.Kind == Direct {
 					c.Warnings = append(c.Warnings, r.ID+": explicit DIRECT failover")
 				}
 			case Server:
@@ -122,13 +165,17 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				if !ep.Available {
 					c.Warnings = append(c.Warnings, r.ID+": unavailable "+a.Target)
 				}
+				if prev, ok := c.adapters[ep.Adapter]; ok && prev != a {
+					return nil, fmt.Errorf("ambiguous adapter")
+				}
+				c.adapters[ep.Adapter] = a
 				if prev, ok := c.NetworkPlan.PolicyRoutes[ep.Adapter]; ok && prev != ep.WAN {
 					return nil, fmt.Errorf("conflicting WAN binding")
 				}
 				c.NetworkPlan.PolicyRoutes[ep.Adapter] = ep.WAN
 			}
 			if ep.Available && !chosen {
-				result = outcome{a, ep.Adapter, ep.WAN, i == 0}
+				result = outcome{a, ep.Adapter, ep.WAN, !missing && i == 0}
 				chosen = true
 			}
 		}

@@ -1,0 +1,75 @@
+{
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "GEO_AUTO",
+        "target_id": "geo"
+      },
+      "subscriptions": [],
+      "servers": [
+        {
+          "id": "a",
+          "name": "a",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "type": "ss",
+          "disabled": false
+        }
+      ],
+      "server_groups": [
+        {
+          "id": "ab",
+          "name": "ab",
+          "strategy": "ordered",
+          "server_ids": [
+            "a",
+            "b"
+          ]
+        }
+      ],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": [],
+      "geography": [
+        {
+          "id": "geo",
+          "countries": {
+            "de": {
+              "kind": "MESH",
+              "target_id": "inferit"
+            }
+          },
+          "default": {
+            "kind": "BLOCK"
+          }
+        }
+      ],
+      "mesh_endpoints": [
+        {
+          "id": "inferit",
+          "interface": "mesh0"
+        }
+      ],
+      "default_failover": {
+        "kind": "FALLBACK",
+        "targets": [
+          "ab",
+          "c"
+        ],
+        "final": "BLOCK"
+      }
+    }

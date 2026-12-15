@@ -17,6 +17,8 @@ import (
 type Feed struct {
 	Name, Kind, URL, Format, Zone string
 	Enabled                       bool
+	ManualOnly                    bool
+	Weekdays                      []time.Weekday
 	Hour, Minute                  int
 	ETag, LastModified, SHA256    string
 	LastSuccess                   time.Time
@@ -24,7 +26,7 @@ type Feed struct {
 }
 
 func (f Feed) Next(after time.Time) (time.Time, error) {
-	if !f.Enabled {
+	if !f.Enabled || f.ManualOnly {
 		return time.Time{}, nil
 	}
 	loc, err := time.LoadLocation(f.Zone)
@@ -34,10 +36,20 @@ func (f Feed) Next(after time.Time) (time.Time, error) {
 	if f.Hour < 0 || f.Hour > 23 || f.Minute < 0 || f.Minute > 59 {
 		return time.Time{}, fmt.Errorf("invalid schedule")
 	}
+	var days [7]bool
+	if f.Weekdays != nil && len(f.Weekdays) == 0 {
+		return time.Time{}, fmt.Errorf("empty weekday selection")
+	}
+	for _, d := range f.Weekdays {
+		if d < time.Sunday || d > time.Saturday {
+			return time.Time{}, fmt.Errorf("invalid weekday")
+		}
+		days[d] = true
+	}
 	a := after.In(loc)
-	for day := 0; day < 3; day++ {
+	for day := 0; day <= 14; day++ {
 		t := time.Date(a.Year(), a.Month(), a.Day()+day, f.Hour, f.Minute, 0, 0, loc)
-		if t.After(a) && t.Hour() == f.Hour && t.Minute() == f.Minute {
+		if (f.Weekdays == nil || days[t.Weekday()]) && t.After(a) && t.Hour() == f.Hour && t.Minute() == f.Minute {
 			return t, nil
 		}
 	}
