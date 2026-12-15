@@ -99,6 +99,17 @@ type RouteAction struct {
 	TargetID string `json:"target_id,omitempty"`
 }
 
+func (a RouteAction) MarshalJSON() ([]byte, error) {
+	switch a.Kind {
+	case "DIRECT", "BLOCK", "BYPASS":
+		if a.TargetID != "" {
+			return nil, ErrProfile
+		}
+	}
+	type wire RouteAction
+	return json.Marshal(wire(a))
+}
+
 type GeoPolicy struct {
 	ID        string                 `json:"id"`
 	Countries map[string]RouteAction `json:"countries"`

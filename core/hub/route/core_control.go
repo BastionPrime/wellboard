@@ -16,6 +16,7 @@ import (
 
 func registerCoreControl(r chi.Router) {
 	r.Put("/v0/config", applyManifest)
+	r.Post("/v0/config/check", applyManifest)
 	r.Get("/v0/connections", func(w http.ResponseWriter, r *http.Request) {
 		events := []statistic.ConnectionEvent{}
 		now := time.Now()
@@ -47,7 +48,12 @@ func applyManifest(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(422)
 		return
 	}
-	if !executor.ApplyManifest(m, data) {
+	if r.Method == http.MethodPost {
+		if _, err := m.Compile(data); err != nil {
+			w.WriteHeader(422)
+			return
+		}
+	} else if !executor.ApplyManifest(m, data) {
 		w.WriteHeader(422)
 		return
 	}

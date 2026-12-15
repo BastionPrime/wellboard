@@ -1,0 +1,1 @@
+{"rules":["MATCH,edge"],"wellboard-routes":[{"rule_id":"default","rule_name":"default","primary_server":"edge"}],"devices":{"192.168.1.1":"pc1","192.168.1.2":"pc2"},"proxies":[{"name":"edge","port":443,"server":"192.0.2.1","type":"vless","uuid":"00000000-0000-4000-8000-000000000001"}],"bindings":{"edge":{"wan":"wan1","interface":"wan1"}}}

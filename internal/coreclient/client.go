@@ -32,7 +32,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode/100 != 2 {
+	if res.StatusCode/100 != 2 || (path == "v0/config" || path == "v0/config/check") && res.StatusCode != http.StatusNoContent {
 		return errors.New("core rejected operation")
 	}
 	if out == nil {
@@ -74,4 +74,11 @@ func (c *Client) Validate(ctx context.Context, config []byte) error {
 	cmd := exec.CommandContext(ctx, "/usr/bin/wellboard-core", "-t", "-f", "-")
 	cmd.Stdin = bytes.NewReader(config)
 	return cmd.Run()
+}
+
+func (c *Client) CheckManifest(ctx context.Context, manifest []byte) error {
+	return c.request(ctx, http.MethodPost, "v0/config/check", manifest, nil)
+}
+func (c *Client) ApplyManifest(ctx context.Context, manifest []byte) error {
+	return c.request(ctx, http.MethodPut, "v0/config", manifest, nil)
 }

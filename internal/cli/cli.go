@@ -97,6 +97,21 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	if json.NewDecoder(io.LimitReader(conn, 2<<20)).Decode(&reply) != nil {
 		return fail("unavailable")
 	}
+	if method == "backup.export" {
+		var envelope struct {
+			Data  json.RawMessage `json:"data"`
+			Error *c.Fault        `json:"error,omitempty"`
+		}
+		if !model.StrictJSON(reply, &envelope) {
+			return fail("invalid")
+		}
+		if envelope.Error != nil {
+			return fail(envelope.Error.Code)
+		}
+		if _, err := ReadProfile(bytes.NewReader(envelope.Data)); err != nil {
+			return fail("invalid")
+		}
+	}
 	json.NewEncoder(out).Encode(reply)
 	if args[0] != "call" && bytes.Contains(reply, []byte(`"error":`)) {
 		return 1

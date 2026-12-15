@@ -62,6 +62,13 @@ func (h helper) resolve(p model.Profile) (map[string]string, error) {
 	return pins, nil
 }
 func (h helper) pinned(pin string) (catalog.List, error) {
+	b, err := h.blob(pin)
+	if err != nil {
+		return catalog.List{}, err
+	}
+	return catalog.Parse(string(b))
+}
+func (h helper) blob(pin string) ([]byte, error) {
 	if _, err := hex.DecodeString(pin); len(pin) != 64 || err != nil {
 		return nil, sources.ErrInvalid
 	}
@@ -74,5 +81,5 @@ func (h helper) pinned(pin string) (catalog.List, error) {
 	if err != nil || len(b) > listLimit || store.Digest(b) != pin {
 		return nil, sources.ErrInvalid
 	}
-	return catalog.Parse(string(b))
+	return b, nil
 }

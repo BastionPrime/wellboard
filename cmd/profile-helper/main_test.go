@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/wellboard/wellboard/internal/coreclient"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -140,4 +142,76 @@ func TestInvalid(t *testing.T) {
 	call(t, h, "compile", raw, false)
 	call(t, h, "probe", []byte(`{"profile":{},"sources":{}}`), false)
 	call(t, h, "other", raw, false)
+}
+
+func TestExtended(t *testing.T) {
+	h, raw := fixture(t)
+	var p model.Profile
+	if !model.StrictJSON(raw, &p) {
+		t.Fatal("fixture")
+	}
+	p.Servers = []model.ProfileServer{{ID: "edge", Name: "Edge", Type: "vless", SecretRef: "local", WanBindingID: "w1"}}
+	p.ServerGroups = []model.ServerGroup{}
+	p.Rules = []model.Rule{}
+	p.DefaultAction = model.RouteAction{Kind: "SERVER", TargetID: "edge"}
+	p.DefaultFailover = nil
+	p.Geography = nil
+	legacy := apply.Plan{Profile: encode(t, p), Sources: map[string]string{}}
+	call(t, h, "resolve", legacy.Profile, true)
+	call(t, h, "compile", encode(t, legacy), true)
+	dir := filepath.Join(h.current, "proxies")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "local")
+	write(t, file, `{"type":"vless","server":"192.0.2.1","port":443,"uuid":"00000000-0000-4000-8000-000000000001"}`)
+	raw = encode(t, p)
+	var plan apply.Plan
+	pins := call(t, h, "resolve", raw, true)
+	if bytes.Contains(pins, []byte("uuid")) || !model.StrictJSON(pins, &plan) || len(plan.Sources["edge"]) != 64 {
+		t.Fatal("pins")
+	}
+	plan.Profile = raw
+	write(t, file, `{}`)
+	call(t, h, "resolve", raw, false)
+	if root := os.Getenv("WB_TEST_HOME"); root != "" {
+		h.artifacts = filepath.Join(root, "artifacts")
+	}
+	var a artifacts
+	if json.Unmarshal(call(t, h, "compile", encode(t, plan), true), &a) != nil {
+		t.Fatal("manifest")
+	}
+	call(t, h, "probe", encode(t, plan), true)
+	body := read(t, filepath.Join(h.artifacts, a.Core.ConfigRef+".json"))
+	if !bytes.Equal(body, bytes.TrimSpace(read(t, "../../test/golden/routing/extended.json"))) || store.Digest(body) != a.Core.SHA256 {
+		t.Fatal("extended golden mismatch")
+	}
+	if root := os.Getenv("WB_TEST_HOME"); root != "" {
+		client := coreclient.New(filepath.Join(root, "core.sock"))
+		ctx := context.Background()
+		m := encode(t, a.Core)
+		if client.CheckManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) != nil || client.ApplyManifest(ctx, m) == nil {
+			t.Fatal("CoreControl round trip")
+		}
+	}
+	write(t, filepath.Join(h.vault, plan.Sources["edge"]), `{}`)
+	call(t, h, "compile", encode(t, plan), false)
+}
+func TestDirectTarget(t *testing.T) {
+	h, raw := fixture(t)
+	var p model.Profile
+	if !model.StrictJSON(raw, &p) {
+		t.Fatal("fixture")
+	}
+	p.DefaultAction = model.RouteAction{Kind: "DIRECT", TargetID: "edge"}
+	if _, err := json.Marshal(p); err == nil {
+		t.Fatal("export accepted DIRECT target")
+	}
+	p.DefaultAction.TargetID = ""
+	raw = encode(t, p)
+	for _, v := range []string{`"edge"`, `""`, `null`} {
+		bad := bytes.Replace(raw, []byte(`"default_action":{"kind":"DIRECT"}`), []byte(`"default_action":{"kind":"DIRECT","target_id":`+v+`}`), 1)
+		call(t, h, "resolve", bad, false)
+		call(t, h, "compile", encode(t, apply.Plan{Profile: bad, Sources: map[string]string{}}), false)
+	}
 }

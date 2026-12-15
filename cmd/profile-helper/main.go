@@ -40,6 +40,9 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		if err := h.pinProxies(p, pins); err != nil {
+			return err
+		}
 		return json.NewEncoder(out).Encode(map[string]map[string]string{"sources": pins})
 	}
 	var plan apply.Plan
@@ -48,14 +51,14 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 		return model.ErrProfile
 	}
 	p, err := cli.ReadProfile(bytes.NewReader(plan.Profile))
-	if err != nil || len(p.RuleSources) != len(plan.Sources) {
+	if err != nil || len(p.RuleSources) > len(plan.Sources) {
 		return model.ErrProfile
 	}
 	result, err := h.compile(p, plan)
 	if err != nil {
 		return err
 	}
-	a, body, err := project(p, result)
+	a, body, err := h.project(p, result, plan.Sources)
 	if err != nil {
 		return err
 	}
@@ -145,8 +148,8 @@ type artifacts struct {
 	Network network
 }
 
-func project(p model.Profile, c routing.CompileResult) (artifacts, []byte, error) {
-	body, err := json.Marshal(c.CoreConfig)
+func (h helper) project(p model.Profile, c routing.CompileResult, pins map[string]string) (artifacts, []byte, error) {
+	body, err := h.artifact(p, c, pins)
 	if err != nil {
 		return artifacts{}, nil, err
 	}
@@ -172,12 +175,15 @@ func project(p model.Profile, c routing.CompileResult) (artifacts, []byte, error
 // Mirror WB-01 DecodeManifest without importing the separate Core module.
 func check(a artifacts, body []byte) error {
 	m, n := a.Core, a.Network
-	var cfg routing.CoreConfig
-	if len(body) > 8<<20 || !model.StrictJSON(body, &cfg) || len(cfg.Rules) == 0 || len(cfg.Rules) != len(m.RuleIDs) || m.SHA256 != store.Digest(body) || m.ConfigRef != m.SHA256 || m.SocketRef != "core" || !model.ValidID(m.ProfileID) || m.Revision == 0 || m.Revision > 9007199254740991 || n.ProfileID != m.ProfileID || n.Revision != m.Revision || !n.FailClosed || n.WAN == nil || n.Bypass == nil || n.Owned != 983040 || n.MWAN != 16128 || n.Mesh != 255 || n.MeshMode != "legacy_exact" {
+	var cfg coreArtifact
+	if len(body) > 8<<20 || json.Unmarshal(body, &cfg) != nil || len(cfg.Rules) == 0 || len(cfg.Rules) != len(m.RuleIDs) || m.SHA256 != store.Digest(body) || m.ConfigRef != m.SHA256 || m.SocketRef != "core" || !model.ValidID(m.ProfileID) || m.Revision == 0 || m.Revision > 9007199254740991 || n.ProfileID != m.ProfileID || n.Revision != m.Revision || !n.FailClosed || n.WAN == nil || n.Bypass == nil || n.Owned != 983040 || n.MWAN != 16128 || n.Mesh != 255 || n.MeshMode != "legacy_exact" {
 		return model.ErrProfile
 	}
 	for i, line := range cfg.Rules {
 		typ, payload, target, params := common.ParseRulePayload(line, true)
+		if cfg.Routes != nil && (len(cfg.Routes) != len(cfg.Rules) || cfg.Routes[i].ID != m.RuleIDs[i] || target != "DIRECT" && target != "REJECT" && cfg.Bindings[target].WAN == "") {
+			return model.ErrProfile
+		}
 		if target == "" || (i == len(cfg.Rules)-1) != (typ == "MATCH") {
 			return model.ErrProfile
 		}

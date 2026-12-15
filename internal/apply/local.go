@@ -26,7 +26,7 @@ func (l Local) Validate(ctx context.Context, p Plan) error {
 	if e != nil {
 		return e
 	}
-	if e = l.Core.Validate(ctx, core); e != nil {
+	if e = l.Core.CheckManifest(ctx, core); e != nil {
 		return e
 	}
 	return l.Network.Check(ctx, net)
@@ -43,7 +43,7 @@ func (l Local) Install(ctx context.Context, p Plan) error {
 	if e = l.Network.Prepare(ctx, net); e != nil {
 		return e
 	}
-	if e = l.Core.Reload(ctx, core); e != nil {
+	if e = l.Core.ApplyManifest(ctx, core); e != nil {
 		return e
 	}
 	if e = l.Core.Health(ctx); e != nil {
