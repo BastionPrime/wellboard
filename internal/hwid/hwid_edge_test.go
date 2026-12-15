@@ -244,7 +244,7 @@ func TestHWIDSurvivesKeepFileMove(t *testing.T) {
 	}
 
 	// Verify the keep-file contract: the state dir is exactly what
-	// packaging/openwrt/files/keep.d/wellboard preserves.
+	// openwrt/files/lib/upgrade/keep.d/wellboard preserves.
 	keep := keepFilePath(t)
 	want, err := os.ReadFile(keep)
 	if err != nil {
@@ -334,14 +334,14 @@ func TestSaveAtomicNoTmpLeftover(t *testing.T) {
 func keepFilePath(t *testing.T) string {
 	t.Helper()
 	candidates := []string{
-		filepath.Join("..", "..", "packaging", "openwrt", "files", "keep.d", "wellboard"),
-		filepath.Join("..", "..", "..", "packaging", "openwrt", "files", "keep.d", "wellboard"),
+		filepath.Join("..", "..", "openwrt", "files", "lib", "upgrade", "keep.d", "wellboard"),
+		filepath.Join("..", "..", "..", "openwrt", "files", "lib", "upgrade", "keep.d", "wellboard"),
 	}
 	for _, c := range candidates {
 		if _, err := os.Stat(c); err == nil {
 			return c
 		}
 	}
-	t.Fatal("packaging/openwrt/files/keep.d/wellboard not found relative to internal/hwid")
+	t.Fatal("openwrt/files/lib/upgrade/keep.d/wellboard not found relative to internal/hwid")
 	return ""
 }
