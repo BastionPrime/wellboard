@@ -14,7 +14,7 @@ async function exportFile() {
   busy.value = true
   message.value = ''
   try {
-    const p = await m.task<Profile>('backup.export')
+    const p = await m.task('backup.export')
     const link = document.createElement('a')
     link.href = URL.createObjectURL(
       new Blob([JSON.stringify(p)], { type: 'application/json' }),
@@ -58,16 +58,19 @@ async function restore() {
   if (!report.value || !m.active || m.draft) return
   busy.value = true
   try {
+    const generation = m.generation
     const revision = m.active.revision,
       profile = { ...report.value, revision }
-    const valid = await m.call<{ valid: boolean }>('config.validate', {
+    const valid = await m.call('config.validate', {
       profile,
     })
+    if (generation !== m.generation) return
     if (!valid.valid) throw Error('invalid')
-    const r = await m.task<{ revision: number }>('backup.import', {
+    const r = await m.task('backup.import', {
       revision,
       profile,
     })
+    if (generation !== m.generation) return
     m.draft = { ...profile, revision: r.revision }
     message.value = tr('Импортировано в черновик', 'Imported to draft')
   } catch (e) {
@@ -148,7 +151,7 @@ async function restore() {
     >
     <template v-else
       >WellBoard · Manager r{{ m.status?.revision ?? '—' }} · Core
-      {{ m.status?.core || '—' }}
+      {{ '—' }}
       <p v-if="m.status?.drift" role="alert">
         {{ tr('Расхождение профиля', 'Profile drift') }}
       </p>

@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { pages, sections } from './router'
 import { problem, useManager } from './stores/manager'
-import { tr } from './i18n'
+import { tr, t } from './i18n'
 import Preferences from './components/Preferences.vue'
 import Sheet from './components/Sheet.vue'
 const m = useManager(),
@@ -17,13 +17,20 @@ const allowed = computed(
     m.ready &&
     (route.meta.grant === 'session' || m.can(String(route.meta.grant))),
 )
-const tx = computed(() => m.status?.transaction)
+const tx = computed(() => m.tx)
 const remaining = computed(() =>
   Math.max(
     0,
     Math.ceil((Date.parse(tx.value?.deadline || '') - now.value) / 1000),
   ),
 )
+const fresh = computed(() => !m.txError && !m.issue && now.value - m.txStamp < 4000)
+watch(remaining, (n, old) => { if (!n && old > 0 && !document.hidden) poll() })
+async function decide(action: 'abort' | 'confirm') {
+  try { await m.changeNetwork(action) }
+  catch (e) { if (m.ready) m.txError = problem(e) }
+  finally { poll() }
+}
 let timer = 0,
   clock = 0,
   delay = 2000,
@@ -34,13 +41,13 @@ async function poll() {
   running = true
   try {
     await m.refresh()
-    delay = 2000
+    if (!m.txError) delay = 2000
   } catch (e) {
     if (m.ready) m.issue = problem(e)
   } finally {
     running = false
     if (m.ready && !document.hidden) timer = window.setTimeout(poll, delay)
-    if (m.issue) delay = Math.min(15000, delay * 2)
+    if (m.issue || m.txError) delay = Math.min(15000, delay * 2)
   }
 }
 function hide() {
@@ -81,7 +88,7 @@ onUnmounted(() => {
     <h1>
       {{
         !m.ready
-          ? tr('Требуется сеанс LuCI', 'LuCI session required')
+          ? m.session === 'denied' ? tr('Нет прав', 'Access denied') : m.session === 'expired' ? tr('Сеанс LuCI завершён', 'LuCI session expired') : m.session === 'offline' ? tr('LuCI недоступен', 'LuCI unavailable') : tr('Требуется сеанс LuCI', 'LuCI session required')
           : !page
             ? tr('Страница не найдена', 'Page not found')
             : tr('Нет прав', 'Access denied')
@@ -147,7 +154,7 @@ onUnmounted(() => {
         >
           ☰</button
         ><span
-          >Core · {{ m.status?.core || '—' }} / r{{
+          >Core · {{ '—' }} / r{{
             m.status?.revision ?? '—'
           }}</span
         ><RouterLink v-if="m.can('config.get')" to="/changes"
@@ -164,11 +171,18 @@ onUnmounted(() => {
         <button @click="poll">{{ tr('Повторить', 'Retry') }}</button>
       </div>
       <div
+        v-if="m.txError" class="alert" role="alert">{{ m.txError }} · {{ t('tx.unknown') }}</div>
+      <div
         v-if="tx && !['COMMITTED', 'ROLLED_BACK'].includes(tx.state)"
-        class="alert"
+        class="alert transaction row"
       >
-        {{ tx.state }}
-        <span v-if="!m.issue && remaining">{{ remaining }} s</span>
+        <strong>{{ tx.state }} · r{{ tx.revision }}</strong>
+        <template v-if="tx.state === 'WAITING_CONFIRMATION'">
+          {{ fresh ? t('tx.wait') : t('tx.unknown') }}
+          <span v-if="fresh && remaining">{{ t('tx.remaining', {time:remaining}) }}</span>
+          <button v-if="m.can('config.confirm')" class="primary" :disabled="!fresh || !remaining || m.busy" @click="decide('confirm')">{{ t('tx.confirm') }}</button>
+          <button v-if="m.can('config.abort') && m.can('tasks.get')" :disabled="!fresh || m.busy" @click="decide('abort')">{{ t('tx.abort') }}</button>
+        </template>
         <RouterLink to="/changes">{{
           tr('К изменениям', 'Review changes')
         }}</RouterLink>

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { tr } from '../i18n'
+import { t } from '../i18n'
 export interface Entity {
   id: string
   name: string
@@ -32,35 +32,8 @@ export interface Profile {
   wan_bindings: Entity[]
   rules: Entity[]
 }
-export interface Flow {
-  id: string
-  device_id: string
-  source_ip: string
-  source_port: number
-  destination_ip: string
-  destination_port: number
-  domain?: string
-  protocol: string
-  family: number
-  rule_id: string
-  rule_name: string
-  server_id: string
-  wan: string
-  failure_action: string
-  bytes: number
-  bytes_per_second: number
-  duration_ms: number
-  state: string
-}
-interface Status {
-  revision: number
-  drift: boolean
-  core?: string
-  transaction?: { id: string; state: string; deadline?: string }
-  download_bps?: number
-  upload_bps?: number
-  connections?: number
-}
+import { payload, type Method, type Args, type ResponseData, type AsyncMethod, type Results, type Task, type Transaction, type Status, type Connection as Flow } from '../v0'
+export type { Flow }
 interface Reply {
   data?: unknown
   error?: { code: string }
@@ -75,23 +48,20 @@ declare global {
 }
 let rpc: Rpc | undefined
 export function problem(e: unknown) {
-  const errors: Record<string, string> = {
-    invalid: tr('Проверьте поля и ссылки', 'Check fields and references'),
-    forbidden: tr('Нет доступа LuCI', 'LuCI access denied'),
-    busy: tr('Операция выполняется', 'Operation in progress'),
-    conflict: tr('Конфликт ревизий', 'Revision conflict'),
-    too_large: tr('Превышен размер', 'Too large'),
-    timeout: tr('Время ожидания истекло', 'Timed out'),
-  }
-  return (
-    errors[e instanceof Error ? e.message : ''] ||
-    tr('Ответ Manager недоступен', 'Manager response unavailable')
-  )
+  const code = e instanceof Error ? e.message : ''
+  return t('rpc.' + (['unknown_method','forbidden','invalid','too_large','conflict','unavailable','busy','timeout'].includes(code) ? code : 'unavailable'))
 }
 export const useManager = defineStore('manager', {
   state: () => ({
     generation: 0,
     ready: false,
+    session: 'connecting' as 'connecting' | 'denied' | 'expired' | 'active' | 'offline',
+    tx: null as Transaction | null,
+    txEpoch: 0,
+    txStamp: 0,
+    txError: '',
+    flowOffset: 0,
+    total: undefined as number | undefined,
     grants: [] as string[],
     status: null as Status | null,
     active: null as Profile | null,
@@ -107,10 +77,11 @@ export const useManager = defineStore('manager', {
     can(method: string) {
       return this.grants.includes(method) || this.grants.includes('*')
     },
-    clear() {
+    clear(reason: 'expired' | 'denied' | 'offline' = 'expired') {
       const generation = this.generation + 1
       this.$reset()
       this.generation = generation
+      this.session = reason
       rpc = undefined
     },
     async connect() {
@@ -129,14 +100,16 @@ export const useManager = defineStore('manager', {
           throw Error('forbidden')
         rpc = client
         this.grants = permissions
+        this.session = 'active'
         this.ready = true
-      } catch {
-        if (generation === this.generation) this.clear()
+      } catch (e) {
+        if (generation === this.generation) this.clear(e instanceof Error && e.message === 'forbidden' ? 'denied' : 'offline')
       }
     },
-    async call<T>(method: string, args: object = {}): Promise<T> {
+    async call<M extends Method>(method: M, ...params: Args<M>): Promise<ResponseData<M>> {
       const generation = this.generation
       if (!rpc || !this.can(method)) throw Error('forbidden')
+      const body = payload(method, params[0] || {})
       let reply: Reply
       try {
         reply = await rpc.declare({
@@ -144,7 +117,7 @@ export const useManager = defineStore('manager', {
           method,
           params: ['payload'],
           reject: true,
-        })(JSON.stringify(args))
+        })(body)
       } catch (e) {
         const failure = e as { code?: number; status?: number; name?: string }
         if (
@@ -159,35 +132,78 @@ export const useManager = defineStore('manager', {
       if (reply.error?.code === 'forbidden') this.clear()
       if (reply.error || reply.data == null)
         throw Error(reply.error?.code || 'invalid')
-      return reply.data as T
+      return reply.data as ResponseData<M>
     },
-    async task<T>(method: string, args: object = {}): Promise<T> {
+    async task<M extends AsyncMethod>(method: M, ...params: Args<M>): Promise<Results[M]> {
       if (!this.can('tasks.get')) throw Error('forbidden')
       const generation = this.generation
-      type Task = {
-        id: string
-        state: string
-        error?: { code: string }
-        result?: T
-      }
-      let task = await this.call<Task>(method, args)
-      for (let i = 0; i < 120 && task.state === 'running'; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000))
+      let task: Task = await this.call(method, ...params)
+      const id = task.id
+      for (let i = 0; ; i++) {
         if (generation !== this.generation) throw Error('forbidden')
-        task = await this.call<Task>('tasks.get', { id: task.id })
+        if (!id || task.method !== method || task.id !== id) throw Error('invalid')
+        if (task.state === 'failed') {
+          if (task.error.code === 'forbidden') this.clear()
+          throw Error(task.error.code)
+        }
+        if (task.state === 'done' && task.result != null) return task.result as Results[M]
+        if (task.state !== 'running') throw Error('invalid')
+        if (i >= 120) throw Error('timeout')
+        await new Promise(resolve => setTimeout(resolve, 1000))
+        if (generation !== this.generation) throw Error('forbidden')
+        task = await this.call('tasks.get', { id })
       }
-      if (task.state !== 'done' || task.result === undefined)
-        throw Error(task.error?.code || 'timeout')
-      return task.result
+    },
+    acceptTransaction(tx: Transaction) {
+      this.tx = tx
+      this.txStamp = Date.now()
+      this.txError = ''
+      if (tx.state === 'COMMITTED' && this.draft?.revision === tx.revision) this.draft = null
+    },
+    async syncTransaction() {
+      if (!this.can('config.transaction') || this.busy) return
+      const epoch = ++this.txEpoch, generation = this.generation
+      try {
+        const tx = await this.call('config.transaction')
+        if (generation === this.generation && epoch === this.txEpoch) this.acceptTransaction(tx)
+      } catch (e) {
+        if (generation === this.generation && epoch === this.txEpoch) this.txError = problem(e)
+      }
+    },
+    async changeNetwork(action: 'apply' | 'confirm' | 'abort') {
+      const tx = this.tx, generation = this.generation
+      if (!tx || this.busy || this.txError || Date.now() - this.txStamp > 4000) throw Error('busy')
+      if (action === 'apply') {
+        if (!this.draft || tx.state !== 'PREPARED' || this.draft.revision !== tx.revision) throw Error('conflict')
+      } else if (tx.state !== 'WAITING_CONFIRMATION' || (action === 'confirm' && !(Date.parse(tx.deadline || '') > Date.now()))) throw Error('timeout')
+      this.busy = true
+      this.txEpoch++
+      try {
+        const result = action === 'apply' ? await this.task('config.apply', { revision: tx.revision })
+          : action === 'confirm' ? await this.call('config.confirm', { id: tx.id })
+          : await this.task('config.abort', { id: tx.id })
+        if (generation === this.generation) this.acceptTransaction(result)
+      } catch (e) {
+        if (generation === this.generation) this.txError = problem(e)
+        throw e
+      } finally {
+        if (generation === this.generation) this.busy = false
+      }
     },
     async refresh() {
-      if (this.can('status')) this.status = await this.call<Status>('status')
-      if (
-        this.can('config.get') &&
-        (!this.active ||
-          (this.status && this.active.revision !== this.status.revision))
-      )
-        this.active = await this.call<Profile>('config.get')
+      const generation = this.generation
+      await this.syncTransaction()
+      if (generation !== this.generation) throw Error('forbidden')
+      if (this.can('status')) {
+        const status = await this.call('status')
+        if (generation !== this.generation) throw Error('forbidden')
+        this.status = status
+      }
+      if (this.can('config.get') && (!this.active || (this.status && this.active.revision !== this.status.revision))) {
+        const active = await this.call('config.get')
+        if (generation !== this.generation) throw Error('forbidden')
+        this.active = active
+      }
       this.stamp = Date.now()
       this.issue = ''
     },
@@ -195,10 +211,12 @@ export const useManager = defineStore('manager', {
       if (this.busy) throw Error('busy')
       this.busy = true
       try {
-        const { revision } = await this.call<{ revision: number }>(
+        const generation = this.generation
+        const { revision } = await this.call(
           'config.save',
           { revision: profile.revision, profile },
         )
+        if (generation !== this.generation) throw Error('forbidden')
         this.draft = { ...profile, revision }
       } finally {
         this.busy = false

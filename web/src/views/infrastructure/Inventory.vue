@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import {
   useRoute,
   useRouter,
@@ -123,6 +123,13 @@ function leave() {
   dialog.value = ''
   if (route.params.id) router.replace('/' + String(route.name))
 }
+function warn(event: BeforeUnloadEvent) {
+  if (!dirty.value || !m.ready) return
+  event.preventDefault()
+  event.returnValue = true
+}
+window.addEventListener('beforeunload', warn)
+onBeforeUnmount(() => window.removeEventListener('beforeunload', warn))
 const guard = () =>
   !m.ready ||
   !dirty.value ||
@@ -140,6 +147,10 @@ async function save() {
     p[key].splice(i, 1)
   } else {
     if (!item.name.trim()) return
+    if (sub && (!item.url_ref || item.url_ref.includes('://'))) {
+      error.value = tr('Нужна ссылка на секрет Manager, не URL', 'Use a Manager secret reference, not a URL')
+      return
+    }
     if (server && !item.wan_binding_id) delete item.wan_binding_id
     if (i < 0) p[key].push(item)
     else p[key][i] = item
@@ -176,14 +187,14 @@ async function save() {
 async function check(id: string) {
   busy.value = true
   try {
-    const data = await m.task<{ delay_ms?: number }>(
+    const data = await m.task(
       server ? 'servers.check' : 'subscriptions.refresh',
       { id },
     )
     result.value =
       id +
       ' · ' +
-      (data.delay_ms !== undefined
+      ('delay_ms' in data
         ? data.delay_ms + ' ms'
         : tr('Выполнено', 'Completed'))
     await m.refresh()
@@ -295,7 +306,7 @@ function move(ids: string[], i: number) {
       /></label>
       <template v-if="sub"
         ><label v-if="!active"
-          >URL ref<input v-model="form.url_ref" autocomplete="off" /></label
+          >{{ tr('ID секрета Manager (не URL)', 'Manager secret ID (not URL)') }}<input type="password" v-model="form.url_ref" autocomplete="off" /></label
         ><label
           ><input type="checkbox" v-model="form.enabled" />{{
             tr('Включена', 'Enabled')
@@ -388,7 +399,7 @@ function move(ids: string[], i: number) {
     <RouterLink
       v-if="(device || server) && m.can('connections.list')"
       to="/connections"
-      @click="m.filters = { [device ? 'device_id' : 'server_id']: form!.id }"
+      @click="m.flowOffset = 0; m.filters = { [device ? 'device_id' : 'server_id']: form!.id }"
       >{{ tr('Соединения', 'Connections') }}</RouterLink
     >
     <template #actions
