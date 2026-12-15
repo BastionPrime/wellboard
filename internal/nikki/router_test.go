@@ -54,12 +54,12 @@ func newTestRouter(t *testing.T) (*RouterAdapter, *fakeRunner, string, string) {
 	a := &RouterAdapter{
 		ProfilesDir: profiles,
 		RunDir:      runDir,
-		MihomoBin:   "/usr/bin/mihomo",
+		MihomoBin:   "/usr/bin/wellboard-core",
 		UCIBin:      "uci",
-		InitScript:  "/etc/init.d/nikki",
+		InitScript:  "/etc/init.d/wellboard-core",
 		// Keep the version probes hermetic: they must not read the
 		// test host's package databases.
-		OpkgControlPath: filepath.Join(root, "opkg-nikki.control"),
+		OpkgControlPath: filepath.Join(root, "opkg-wellboard.control"),
 		ApkDBPath:       filepath.Join(root, "apk-installed"),
 		HealthPoll:      time.Millisecond,
 		Run:             fr.run,
@@ -81,12 +81,12 @@ func TestRouterDetectSeedsLastGoodFromUci(t *testing.T) {
 	}
 	fr.handler = func(name string, args []string) ([]byte, error) {
 		switch {
-		case name == "uci" && len(args) == 3 && args[2] == "nikki.config.profile":
+		case name == "uci" && len(args) == 3 && args[2] == "wellboard.core.profile":
 			return []byte(owner + "\n"), nil
 		case name == a.MihomoBin:
 			return []byte("Mihomo Meta v1.19.0 linux arm64\n"), nil
 		case name == "opkg":
-			return []byte("nikki - 1.10.0\n"), nil
+			return []byte("wellboard - 1.10.0\n"), nil
 		}
 		return nil, nil
 	}
@@ -155,9 +155,9 @@ func TestRouterActivateDrivesUciAndRestart(t *testing.T) {
 	}
 	j := fr.joined()
 	for _, want := range []string{
-		"uci set nikki.config.profile=" + name,
-		"uci commit nikki",
-		"/etc/init.d/nikki restart",
+		"uci set wellboard.core.profile=" + name,
+		"uci commit wellboard",
+		"/etc/init.d/wellboard-core restart",
 	} {
 		if !strings.Contains(j, want) {
 			t.Fatalf("missing %q in commands:\n%s", want, j)
@@ -256,7 +256,7 @@ func TestRouterValidateRunsMihomoTest(t *testing.T) {
 	if err := a.Validate(p); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	if !strings.Contains(fr.joined(), "mihomo -t -d "+profiles+" -f "+p) {
+	if !strings.Contains(fr.joined(), "wellboard-core -t -d "+profiles+" -f "+p) {
 		t.Fatalf("validate command = %s", fr.joined())
 	}
 	fr.handler = func(string, []string) ([]byte, error) { return []byte("parse error"), fmt.Errorf("exit status 1") }
@@ -315,16 +315,16 @@ func sha256Sum(b []byte) []byte {
 // TestVersionFromApkDB covers the 25.12 package database (apk-tools 3),
 // which is what Detect must read there: opkg does not exist.
 func TestVersionFromApkDB(t *testing.T) {
-	db := "P:busybox\nV:1.36.1-r2\n\nP:nikki\nV:1.11.2-r1\n\nP:curl\nV:8.9.1\n"
-	if got := versionFromApkDB(db, "nikki"); got != "1.11.2-r1" {
+	db := "P:busybox\nV:1.36.1-r2\n\nP:wellboard\nV:1.11.2-r1\n\nP:curl\nV:8.9.1\n"
+	if got := versionFromApkDB(db, "wellboard"); got != "1.11.2-r1" {
 		t.Fatalf("nikki version = %q, want 1.11.2-r1", got)
 	}
 	if got := versionFromApkDB(db, "mihomo"); got != "" {
 		t.Fatalf("absent package must give an empty version, got %q", got)
 	}
 	// A name that is a prefix of another package must not match.
-	db2 := "P:nikki-ui\nV:9.9.9\n\nP:nikki\nV:1.2.3\n"
-	if got := versionFromApkDB(db2, "nikki"); got != "1.2.3" {
+	db2 := "P:wellboard-ui\nV:9.9.9\n\nP:wellboard\nV:1.2.3\n"
+	if got := versionFromApkDB(db2, "wellboard"); got != "1.2.3" {
 		t.Fatalf("prefix name matched: %q, want 1.2.3", got)
 	}
 }
@@ -335,7 +335,7 @@ func TestRouterDetectReadsNikkiVersionFromApk(t *testing.T) {
 	a, fr, _, _ := newTestRouter(t)
 	a.OpkgControlPath = filepath.Join(t.TempDir(), "absent.control")
 	apkDB := filepath.Join(t.TempDir(), "installed")
-	if err := os.WriteFile(apkDB, []byte("P:busybox\nV:1.36.1-r2\n\nP:nikki\nV:1.11.2-r1\n"), 0o644); err != nil {
+	if err := os.WriteFile(apkDB, []byte("P:busybox\nV:1.36.1-r2\n\nP:wellboard\nV:1.11.2-r1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	a.ApkDBPath = apkDB

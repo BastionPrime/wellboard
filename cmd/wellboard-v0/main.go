@@ -91,6 +91,9 @@ func serve() error {
 	core := coreclient.New(runtimeDir + "/core.sock")
 	v := store.Vault{Root: "/etc/wellboard/profiles"}
 	rt := apply.Local{Network: netclient.Client{}, Core: core, Compile: compile, Probe: probe}
+	if e = startRuntime(v, rt); e != nil {
+		return e
+	}
 	m, e := manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
 	if e != nil {
 		return e

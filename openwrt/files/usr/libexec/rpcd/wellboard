@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+acl=/usr/share/rpcd/acl.d/wellboard.json
+case "$1" in
+    list) jq '[.[] | (.read // .write).ubus.wellboard[] | {key:.,value:{ubus_rpc_session:"",payload:""}}] | from_entries' "$acl";;
+    call) jq -e --arg m "$2" 'any(.[]; (.read // .write).ubus.wellboard | index($m)!=null)' "$acl" >/dev/null
+          exec /usr/bin/wellboard call "$2";;
+    *) exit 1;;
+esac

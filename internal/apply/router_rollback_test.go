@@ -66,14 +66,14 @@ func TestApplyRouterAdapterRollsBackToOwnerProfile(t *testing.T) {
 		case name == "uci" && len(args) >= 2 && args[0] == "-q" && args[1] == "get":
 			return []byte(owner + "\n"), nil
 		case name == "uci" && len(args) == 2 && args[0] == "set":
-			selected := strings.TrimPrefix(args[1], "nikki.config.profile=")
+			selected := strings.TrimPrefix(args[1], "wellboard.core.profile=")
 			mu.Lock()
 			healthy = selected == owner
 			mu.Unlock()
 			return nil, nil
 		case name == "uci" && len(args) >= 1 && args[0] == "commit":
 			return nil, nil
-		case name == "/etc/init.d/nikki":
+		case name == "/etc/init.d/wellboard-core":
 			return []byte("running\n"), nil
 		}
 		return nil, nil
@@ -82,9 +82,9 @@ func TestApplyRouterAdapterRollsBackToOwnerProfile(t *testing.T) {
 	a := &nikki.RouterAdapter{
 		ProfilesDir: profiles,
 		RunDir:      runDir,
-		MihomoBin:   "/usr/bin/mihomo",
+		MihomoBin:   "/usr/bin/wellboard-core",
 		UCIBin:      "uci",
-		InitScript:  "/etc/init.d/nikki",
+		InitScript:  "/etc/init.d/wellboard-core",
 		HealthPoll:  10 * time.Millisecond,
 		Run:         run,
 	}

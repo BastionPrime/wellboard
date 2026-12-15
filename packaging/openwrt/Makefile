@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 WB_ROOT ?= $(abspath $(realpath $(CURDIR))/../..)
-PREBUILT_DIR ?= $(WB_ROOT)/.build/$(ARCH_PACKAGES)
+PREBUILT_DIR ?= $(WB_ROOT)/.build
 PKG_NAME:=wellboard
 PKG_VERSION:=$(strip $(shell cat $(WB_ROOT)/VERSION))
 PKG_RELEASE:=1
@@ -22,7 +22,7 @@ define Package/wellboard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WellBoard Client Manager and UI
-  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket
+  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket +firewall4 +kmod-nft-nat +uhttpd-mod-ubus
   EXTRA_DEPENDS:=wellboard-core (= $(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 
@@ -38,11 +38,11 @@ define Build/Compile
 endef
 
 define Package/wellboard/install
-	$(WB_ROOT)/scripts/stage-openwrt.sh wellboard $(1) $(PREBUILT_DIR)/wellboard
+	$(WB_ROOT)/scripts/stage-openwrt.sh wellboard $(1) $(PREBUILT_DIR)/wellboard-$(ARCH_PACKAGES) $(PREBUILT_DIR)/profile-$(ARCH_PACKAGES)
 endef
 
 define Package/wellboard-core/install
-	$(WB_ROOT)/scripts/stage-openwrt.sh wellboard-core $(1) $(PREBUILT_DIR)/wellboard-core
+	$(WB_ROOT)/scripts/stage-openwrt.sh wellboard-core $(1) $(PREBUILT_DIR)/wellboard-core-$(ARCH_PACKAGES)
 endef
 
 $(eval $(call BuildPackage,wellboard-core))

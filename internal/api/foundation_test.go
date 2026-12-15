@@ -53,7 +53,7 @@ func TestV0Contracts(t *testing.T) {
 	if len(ex) != len(catalog) {
 		t.Fatal("catalog drift")
 	}
-	b, e := os.ReadFile("../../openwrt/files/usr/share/rpcd/acl.d/wellboard.json")
+	b, e := os.ReadFile("../../contracts/v0/acl.json")
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -4,6 +4,7 @@ go 1.22
 
 require (
 	github.com/metacubex/mihomo v1.19.31
+	golang.org/x/crypto v0.33.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -35,6 +36,7 @@ require (
 	github.com/metacubex/sing-shadowsocks v0.2.13 // indirect
 	github.com/metacubex/tfo-go v0.0.0-20260623020846-376a77860b8c // indirect
 	github.com/metacubex/tls v0.1.8 // indirect
+	github.com/metacubex/wireguard-go v0.0.0-20250820062549-a6cecdd7f57f // indirect
 	github.com/miekg/dns v1.1.63 // indirect
 	github.com/oasisprotocol/deoxysii v0.0.0-20220228165953-2091330c22b7 // indirect
 	github.com/openacid/low v0.1.21 // indirect
@@ -50,19 +52,14 @@ require (
 	gitlab.com/yawning/bsaes.git v0.0.0-20190805113838-0a714cd429ec // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	go4.org/netipx v0.0.0-20231129151722-fdeea329fbba // indirect
-	golang.org/x/crypto v0.33.0 // indirect
 	golang.org/x/exp v0.0.0-20240904232852-e7e105dedf7e // indirect
+	golang.org/x/mod v0.20.0 // indirect
 	golang.org/x/net v0.35.0 // indirect
+	golang.org/x/sync v0.11.0 // indirect
 	golang.org/x/sys v0.30.0 // indirect
 	golang.org/x/text v0.22.0 // indirect
+	golang.org/x/tools v0.24.0 // indirect
 	google.golang.org/protobuf v1.34.2 // indirect
 )
 
-// Dependencies policy (docs/DECISIONS.md, decision D2; initial TZ 5.2):
-// stdlib + gopkg.in/yaml.v3 only, with ONE exception added in Phase 2:
-// github.com/metacubex/mihomo — used strictly as a library for
-// common/convert.ConvertsV2Ray (share-link → mihomo proxy parsing,
-// FR-1.3; "use the mihomo converter, do not write your own parser").
-// The import is wrapped in internal/convert so the GPL-3.0 question is
-// isolated to a single file (docs/DECISIONS.md C2 — licensing is flagged,
-// final call deferred to the project owner).
+replace github.com/metacubex/mihomo => ./core

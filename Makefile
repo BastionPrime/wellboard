@@ -42,7 +42,7 @@ verify-versions:
 	@grep -Ex '[0-9]+[.][0-9]+[.][0-9]+' VERSION
 	@test $$(wc -l < VERSION) -eq 1
 	@grep -Fxq 'PKG_VERSION:=$$(strip $$(shell cat $$(CURDIR)/../../../VERSION))' packaging/openwrt/luci-app-wellboard/Makefile
-	@grep -Fxq 'PKG_VERSION:=$$(strip $$(shell cat $$(CURDIR)/../../VERSION))' packaging/openwrt/Makefile
+	@grep -Fxq 'PKG_VERSION:=$$(strip $$(shell cat $$(WB_ROOT)/VERSION))' packaging/openwrt/Makefile
 	@grep -Fq 'echo "PKG_VERSION=$$(cat VERSION)" >> "$$GITHUB_ENV"' .github/workflows/build-matrix.yml
 	@! grep -Eq '^[[:space:]]*PKG_VERSION:' .github/workflows/build-matrix.yml
 

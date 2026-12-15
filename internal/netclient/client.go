@@ -57,10 +57,14 @@ func (Client) Health(ctx context.Context) error {
 		return e
 	}
 	var s struct {
-		Phase string
-		NFT   map[string]any
+		ProfileID   string `json:"profile_id"`
+		Revision    uint64
+		GuardsReady bool `json:"guards_ready"`
+		Drift       bool
+		Phase       string
+		NFT         map[string]any
 	}
-	if json.Unmarshal(b.Bytes(), &s) != nil || s.Phase != "active" || len(s.NFT) == 0 {
+	if json.Unmarshal(b.Bytes(), &s) != nil || !(s.ProfileID != "" && s.Revision > 0 && s.GuardsReady && !s.Drift || s.Phase == "active" && len(s.NFT) > 0) {
 		return errors.New("network not active")
 	}
 	return nil

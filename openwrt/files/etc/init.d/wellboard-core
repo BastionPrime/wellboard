@@ -1,27 +1,58 @@
 #!/bin/sh /etc/rc.common
-START=95
-STOP=90
+# SPDX-License-Identifier: GPL-3.0-only
+# Modified from nikkinikki-org/OpenWrt-nikki@2f47af5 nikki/files/nikki.init.
+START=99
+STOP=88
 USE_PROCD=1
+PROG=/usr/bin/wellboard-core
+RUN_DIR=/var/run/wellboard
+RUN_PROFILE_PATH=$RUN_DIR/config.yaml
+NET=/usr/share/wellboard/network
 
 start_service() {
-    local enabled runtime=/var/run/wellboard
-    [ -f /etc/config/wellboard ] || return 0
+    local enabled profile delay retry plan level dns baseline
     config_load wellboard
     config_get_bool enabled main enabled 0
     [ "$enabled" = 1 ] || return 0
+    config_get_bool enabled core enabled 0
+    [ "$enabled" = 1 ] || return 0
+    config_get plan main plan /etc/wellboard/network.json
+    config_get baseline main baseline /etc/wellboard/baseline.json
+    config_get profile core profile
+    config_get level core log_level warning
+    config_get dns core nameserver 1.1.1.1
+    config_get delay core respawn_delay 5
+    config_get retry core respawn_retry 5
+    case "$delay:$retry" in *[!0-9:]*|:*|*:) return 1;; esac
     umask 077
-    mkdir -p "$runtime" && chmod 0700 "$runtime" || return 1
-    # Avoid the upstream default mixed-port during bootstrap.
-    echo '{}' > "$runtime/bootstrap.yaml" || return 1
-    procd_open_instance wellboard-core
-    procd_set_param command /usr/bin/wellboard-core -d "$runtime" -f "$runtime/bootstrap.yaml" -ext-ctl-unix "$runtime/core.sock"
-    procd_set_param respawn 3600 5 5
+    mkdir -p "$RUN_DIR" || return 1
+    "$NET" guard "$plan" || return 1
+    ubus -t 15 wait_for network.interface || return 1
+    /usr/libexec/wellboard/profile transport "$profile" "$level" "$dns" < /var/run/wellboard-net/current > "$RUN_PROFILE_PATH.new" || return 1
+    "$PROG" -d "$RUN_DIR" -t -f "$RUN_PROFILE_PATH.new" || return 1
+    mv "$RUN_PROFILE_PATH.new" "$RUN_PROFILE_PATH" || return 1
+    procd_open_instance core
+    procd_set_param command "$PROG" -d "$RUN_DIR" -f "$RUN_PROFILE_PATH"
+    procd_set_param file "$RUN_PROFILE_PATH"
+    procd_set_param respawn 3600 "$delay" "$retry"
     procd_set_param stderr 1
-    procd_set_param file /etc/config/wellboard
     procd_close_instance
+    if [ -z "$profile" ]; then
+        procd_open_instance manager
+        procd_set_param command /usr/bin/wellboard serve
+        procd_set_param env WB_BASELINE="$baseline"
+        procd_set_param respawn 3600 5 5
+        procd_set_param stderr 1
+        procd_close_instance
+    else
+        "$NET" resume || logger -t wellboard 'waiting for routing'
+    fi
+}
+
+stop_service() {
+    "$NET" hold
 }
 
 service_triggers() {
-    procd_add_reload_trigger wellboard network
-    procd_add_interface_trigger 'interface.*' wan /etc/init.d/wellboard-core reload
+    procd_add_reload_trigger network
 }

@@ -42,28 +42,14 @@ jobs:
             cp ".build/$bin-${{ matrix.openwrt_arch }}" "packaging/openwrt/prebuilt/$bin"
           done
 
-      - name: Build .ipk package (ipk-build via docker)
+      - name: Package OpenWrt IPK and APK
         run: |
-          # Packages are produced by scripts/package-ipk.sh, which
-          # emulates the OpenWrt package/install layout and packs it
-          # with GNU ar (ipk = ar archive: debian-binary, data.tar.gz,
-          # control.tar.gz). Same layout for every matrix entry.
-          scripts/package-ipk.sh \
-            wellboard ${{ env.PKG_VERSION }} ${{ matrix.openwrt_arch }} \
-            packaging/openwrt/prebuilt/wellboard
-          scripts/package-ipk.sh \
-            luci-app-wellboard ${{ env.PKG_VERSION }} all \
-            packaging/openwrt/luci-app-wellboard
-
-      - name: Build .apk package (tar.gz apk v2 layout)
-        run: |
-          scripts/package-apk.sh \
-            wellboard ${{ env.PKG_VERSION }} ${{ env.PKG_RELEASE }} \
-            ${{ matrix.openwrt_arch }} \
-            packaging/openwrt/prebuilt/wellboard
-          scripts/package-apk.sh \
-            luci-app-wellboard ${{ env.PKG_VERSION }} ${{ env.PKG_RELEASE }} \
-            all packaging/openwrt/luci-app-wellboard
+          for pkg in wellboard wellboard-core luci-app-wellboard; do
+            arch=${{ matrix.openwrt_arch }}
+            src=packaging/openwrt/prebuilt/$pkg
+            scripts/package-ipk.sh "$pkg" "$PKG_VERSION" "$arch" "$src"
+            scripts/package-apk.sh "$pkg" "$PKG_VERSION" "$PKG_RELEASE" "$arch" "$src"
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

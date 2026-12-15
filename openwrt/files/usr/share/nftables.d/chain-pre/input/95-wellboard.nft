@@ -1,2 +1,3 @@
 # Requires reservation of 0xf0000; only transparent local sockets qualify.
 meta mark & 0xf0000 == 0x10000 socket transparent 1 counter accept comment "wellboard:tproxy"
+meta mark & 0xf0000 == 0x30000 ct status dnat counter accept comment "wellboard:redirect"

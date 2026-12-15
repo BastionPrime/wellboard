@@ -8,7 +8,6 @@
           "config.get",
           "servers.list",
           "rules.list",
-          "routes.explain",
           "backup.export",
           "config.transaction"
         ]
@@ -51,62 +50,12 @@
       }
     }
   },
-  "wellboard-check": {
-    "description": "WellBoard check",
-    "write": {
-      "ubus": {
-        "wellboard": [
-          "servers.check"
-        ]
-      }
-    }
-  },
-  "wellboard-subscriptions": {
-    "description": "WellBoard subscriptions",
-    "write": {
-      "ubus": {
-        "wellboard": [
-          "subscriptions.refresh"
-        ]
-      }
-    }
-  },
   "wellboard-connections": {
     "description": "WellBoard connections",
     "read": {
       "ubus": {
         "wellboard": [
           "connections.list"
-        ]
-      }
-    }
-  },
-  "wellboard-close": {
-    "description": "WellBoard close",
-    "write": {
-      "ubus": {
-        "wellboard": [
-          "connections.close"
-        ]
-      }
-    }
-  },
-  "wellboard-diagnostics": {
-    "description": "WellBoard diagnostics",
-    "write": {
-      "ubus": {
-        "wellboard": [
-          "diagnostics.run"
-        ]
-      }
-    }
-  },
-  "wellboard-secrets": {
-    "description": "WellBoard secrets",
-    "write": {
-      "ubus": {
-        "wellboard": [
-          "backup.export_secrets"
         ]
       }
     }

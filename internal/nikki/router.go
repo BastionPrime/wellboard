@@ -14,37 +14,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// RouterAdapter is the production Adapter: it drives the nikki package
-// that is ALREADY installed and running on the owner's router.
-//
-// Division of labour (the reason this type exists — the previous
-// non-dev path returned a DryRunAdapter that only simulated):
-//
-//   - WellBoard owns one artefact: a profile file under
-//     ProfilesDir (/etc/nikki/profiles). It writes new profiles with
-//     its own generated names and never rewrites a profile it did not
-//     create.
-//   - nikki keeps owning the runtime: the selected profile lives in
-//     UCI (nikki.config.profile). Activation is that one option plus a
-//     service restart; mihomo's mixin and run/config.yaml are never
-//     touched by WellBoard (read-only, coexistence invariant).
-//   - Health is the mihomo external-controller /version probe
-//     discovered from run/config.yaml; the apply flow gives it 15 s
-//     (apply.HealthTimeout) and auto-rolls back to LastGood.
-//
-// LastGood is seeded at Detect time from the profile UCI currently
-// selects, so the FIRST apply by WellBoard rolls back to the owner's
-// own working profile rather than to "nothing".
+// RouterAdapter preserves the legacy API in standalone YAML mode.
+// The v0 manager uses its own JSON vault and Unix socket instead.
 type RouterAdapter struct {
 	// ProfilesDir is where WellBoard writes generated profiles.
 	ProfilesDir string
-	// RunDir is nikki's runtime directory (read-only for WellBoard).
+	// RunDir is wellboard's runtime directory (read-only for WellBoard).
 	RunDir string
 	// MihomoBin is the core binary used for `-t` validation.
 	MihomoBin string
 	// UCIBin is the uci(1) executable.
 	UCIBin string
-	// InitScript is the nikki procd init script.
+	// InitScript is the wellboard procd init script.
 	InitScript string
 	// ControllerAddr / APISecret override the coordinates discovered
 	// from run/config.yaml (empty = use what Detect found).
@@ -57,7 +38,7 @@ type RouterAdapter struct {
 	Run CommandRunner
 	// HealthPoll is the delay between API probes in Health.
 	HealthPoll time.Duration
-	// OpkgControlPath is the opkg control file probed for the nikki
+	// OpkgControlPath is the opkg control file probed for the wellboard
 	// version on 23.05/24.10; ApkDBPath is the apk-tools database probed
 	// on 25.12+. Fields (not constants) so tests can use fixtures.
 	OpkgControlPath string
@@ -71,16 +52,16 @@ type RouterAdapter struct {
 // CommandRunner runs a command and returns its combined output.
 type CommandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
-// Default paths of the nikki package on OpenWrt.
+// Default paths of the wellboard package on OpenWrt.
 const (
-	DefaultProfilesDir = "/etc/nikki/profiles"
-	DefaultRunDir      = "/etc/nikki/run"
-	DefaultMihomoBin   = "/usr/bin/mihomo"
+	DefaultProfilesDir = "/etc/wellboard/yaml"
+	DefaultRunDir      = "/var/run/wellboard"
+	DefaultMihomoBin   = "/usr/bin/wellboard-core"
 	DefaultUCIBin      = "uci"
-	DefaultInitScript  = "/etc/init.d/nikki"
+	DefaultInitScript  = "/etc/init.d/wellboard-core"
 	// DefaultOpkgControl is the opkg database entry (23.05/24.10) and
 	// DefaultApkDB the apk-tools database (25.12+).
-	DefaultOpkgControl = "/usr/lib/opkg/info/nikki.control"
+	DefaultOpkgControl = "/usr/lib/opkg/info/wellboard.control"
 	DefaultApkDB       = "/lib/apk/db/installed"
 )
 
@@ -113,7 +94,7 @@ func (d *RouterAdapter) run(ctx context.Context, name string, args ...string) ([
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
-// configPath is the nikki runtime config WellBoard only ever reads.
+// configPath is the wellboard runtime config WellBoard only ever reads.
 func (d *RouterAdapter) configPath() string {
 	return filepath.Join(d.RunDir, "config.yaml")
 }
@@ -123,14 +104,14 @@ func (d *RouterAdapter) profilePath(name string) string {
 	return filepath.Join(d.ProfilesDir, sanitizeName(name)+".yaml")
 }
 
-// Detect reports the installed nikki/mihomo versions, paths and the
+// Detect reports the installed wellboard/mihomo versions, paths and the
 // mihomo API coordinates, and seeds LastGood from the currently
 // selected profile so a failed first apply can roll back to it.
 func (d *RouterAdapter) Detect() (Info, error) {
 	info := Info{ProfilesDir: d.ProfilesDir, RunDir: d.RunDir}
 	fi, err := os.Stat(d.ProfilesDir)
 	if err != nil || !fi.IsDir() {
-		return info, fmt.Errorf("nikki: profiles dir %s is not a directory (is nikki installed?)", d.ProfilesDir)
+		return info, fmt.Errorf("wellboard: profiles dir %s is not a directory (is wellboard installed?)", d.ProfilesDir)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -138,17 +119,17 @@ func (d *RouterAdapter) Detect() (Info, error) {
 	if out, err := d.run(ctx, d.MihomoBin, "-v"); err == nil {
 		info.MihomoVersion = firstLine(out)
 	}
-	info.NikkiVersion = d.nikkiVersion(ctx)
+	info.NikkiVersion = d.packageVersion(ctx)
 
 	// The profile UCI selects right now is the rollback target for the
 	// first WellBoard apply — the owner's working configuration.
-	if out, err := d.run(ctx, d.UCIBin, "-q", "get", "nikki.config.profile"); err == nil {
+	if out, err := d.run(ctx, d.UCIBin, "-q", "get", "wellboard.core.profile"); err == nil {
 		if name := strings.TrimSpace(string(out)); name != "" {
 			if _, statErr := os.Stat(d.profilePath(name)); statErr == nil {
 				d.mu.Lock()
 				d.lastGood, d.lastGoodSet = name, true
 				d.mu.Unlock()
-				d.logf("nikki: current profile %q recorded as rollback target", name)
+				d.logf("wellboard: current profile %q recorded as rollback target", name)
 			}
 		}
 	}
@@ -173,13 +154,13 @@ func (d *RouterAdapter) Detect() (Info, error) {
 	return info, nil
 }
 
-// nikkiVersion reads the installed nikki package version: opkg's
+// packageVersion reads the installed wellboard package version: opkg's
 // database on 23.05/24.10, the apk-tools database on 25.12+ (OpenWrt
 // switched package managers there), "" when neither is readable — the
 // UI shows "unknown" rather than failing Detect.
-func (d *RouterAdapter) nikkiVersion(ctx context.Context) string {
-	if out, err := d.run(ctx, "opkg", "list-installed", "nikki"); err == nil {
-		// "nikki - 1.2.3" style line
+func (d *RouterAdapter) packageVersion(ctx context.Context) string {
+	if out, err := d.run(ctx, "opkg", "list-installed", "wellboard"); err == nil {
+		// "wellboard - 1.2.3" style line
 		fields := strings.Fields(string(out))
 		if len(fields) >= 4 {
 			return fields[3]
@@ -196,7 +177,7 @@ func (d *RouterAdapter) nikkiVersion(ctx context.Context) string {
 		}
 	}
 	if data, err := os.ReadFile(d.apkDBPath()); err == nil {
-		if v := versionFromApkDB(string(data), "nikki"); v != "" {
+		if v := versionFromApkDB(string(data), "wellboard"); v != "" {
 			return v
 		}
 	}
@@ -242,19 +223,19 @@ func versionFromApkDB(db, name string) string {
 // writes names it minted itself (wellboard-<timestamp>-<seq>), so the
 // owner's profiles are never overwritten.
 func (d *RouterAdapter) WriteProfile(name string, yamlData []byte) (string, error) {
-	if err := os.MkdirAll(d.ProfilesDir, 0o755); err != nil {
+	if err := os.MkdirAll(d.ProfilesDir, 0o700); err != nil {
 		return "", fmt.Errorf("router: create profiles dir: %w", err)
 	}
 	path := d.profilePath(name)
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, yamlData, 0o644); err != nil {
+	if err := os.WriteFile(tmp, yamlData, 0o600); err != nil {
 		return "", fmt.Errorf("router: write profile: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return "", fmt.Errorf("router: commit profile: %w", err)
 	}
-	d.logf("nikki: wrote profile %s (%d bytes)", path, len(yamlData))
+	d.logf("wellboard: wrote profile %s (%d bytes)", path, len(yamlData))
 	return path, nil
 }
 
@@ -268,13 +249,12 @@ func (d *RouterAdapter) Validate(path string) error {
 	if err != nil {
 		return fmt.Errorf("mihomo -t %s: %w: %s", path, err, firstLine(out))
 	}
-	d.logf("nikki: mihomo -t OK for %s", path)
+	d.logf("wellboard: mihomo -t OK for %s", path)
 	return nil
 }
 
-// Activate selects the profile in UCI and restarts nikki. Only
-// nikki.config.profile changes: the mixin and the runtime config stay
-// byte-identical (coexistence invariant).
+// Activate selects the profile in UCI and restarts wellboard. Only
+// wellboard.core.profile changes here; procd regenerates the runtime config.
 func (d *RouterAdapter) Activate(name string) error {
 	name = sanitizeName(name)
 	if _, err := os.Stat(d.profilePath(name)); err != nil {
@@ -283,16 +263,16 @@ func (d *RouterAdapter) Activate(name string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if out, err := d.run(ctx, d.UCIBin, "set", "nikki.config.profile="+name); err != nil {
+	if out, err := d.run(ctx, d.UCIBin, "set", "wellboard.core.profile="+name); err != nil {
 		return fmt.Errorf("router activate: uci set profile: %w: %s", err, firstLine(out))
 	}
-	if out, err := d.run(ctx, d.UCIBin, "commit", "nikki"); err != nil {
+	if out, err := d.run(ctx, d.UCIBin, "commit", "wellboard"); err != nil {
 		return fmt.Errorf("router activate: uci commit: %w: %s", err, firstLine(out))
 	}
 	if out, err := d.run(ctx, d.InitScript, "restart"); err != nil {
-		return fmt.Errorf("router activate: restart nikki: %w: %s", err, firstLine(out))
+		return fmt.Errorf("router activate: restart wellboard: %w: %s", err, firstLine(out))
 	}
-	d.logf("nikki: activated %s (uci profile + service restart)", name)
+	d.logf("wellboard: activated %s (uci profile + service restart)", name)
 	return nil
 }
 
@@ -397,11 +377,11 @@ func (d *RouterAdapter) serviceHealth(timeout time.Duration) error {
 		if err != nil {
 			lastErr = err
 		} else {
-			lastErr = fmt.Errorf("nikki status reports not running")
+			lastErr = fmt.Errorf("wellboard status reports not running")
 		}
 		time.Sleep(poll)
 	}
-	return fmt.Errorf("nikki service health check failed within %s: %w", timeout, lastErr)
+	return fmt.Errorf("wellboard service health check failed within %s: %w", timeout, lastErr)
 }
 
 // LastGood reports the profile a failed apply rolls back to.

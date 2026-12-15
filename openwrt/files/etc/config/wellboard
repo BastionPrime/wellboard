@@ -1,3 +1,14 @@
 config wellboard 'main'
     option enabled '0'
     option plan '/etc/wellboard/network.json'
+    option baseline '/etc/wellboard/baseline.json'
+
+# Empty profile: transactional manager. Otherwise generated YAML basename.
+# port, dns, ipv6 and optional redirect are owned by the validated plan.
+config core 'core'
+    option enabled '1'
+    option profile ''
+    option log_level 'warning'
+    option nameserver '1.1.1.1'
+    option respawn_delay '5'
+    option respawn_retry '5'

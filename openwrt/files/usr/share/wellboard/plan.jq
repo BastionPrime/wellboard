@@ -19,10 +19,11 @@ if has("profile_id") then
              mode:(if .mesh_mode=="legacy_exact" then "exact" else "masked" end)}
   else error("invalid or unresolved NetworkPlan v0") end
 else . end |
-if ((has("contract")|not) or (.contract|contract)) and (del(.contract)|keys)==["bypass","dns","ipv6","lan","mesh","meshFailClosedApproved","mode","port","version","wan1","wan2"] and .version==1 and .meshFailClosedApproved==true
+if ((has("contract")|not) or (.contract|contract)) and (del(.contract,.redirect)|keys)==["bypass","dns","ipv6","lan","mesh","meshFailClosedApproved","mode","port","version","wan1","wan2"] and .version==1 and .meshFailClosedApproved==true
    and (.lan|devices) and (.mesh|devices) and ((.lan+.mesh)|length==(unique|length))
    and (.bypass|type=="array" and all(.[];test("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\\z")))
    and (.mode=="exact" or .mode=="masked") and (.ipv6|type=="boolean")
    and (.port|number_in(1024;65535)) and .port!=.dns and (.dns==0 or (.dns|number_in(1024;65535)))
+   and ((has("redirect")|not) or (.redirect|number_in(1024;65535)) and .redirect!=.port and .redirect!=.dns)
    and (.wan1|wan) and (.wan2|wan) and .wan1.table!=.wan2.table and .wan1.network!=.wan2.network
 then . else error("invalid NetworkPlan v1") end

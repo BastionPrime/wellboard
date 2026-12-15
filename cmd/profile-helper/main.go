@@ -35,7 +35,9 @@ func main() {
 	}
 	h := helper{"/etc/wellboard/sources", "/etc/wellboard/profiles", "/var/run/wellboard/artifacts", lan.LeaseFile}
 	err := model.ErrProfile
-	if len(os.Args) == 2 {
+	if len(os.Args) == 5 && os.Args[1] == "transport" {
+		err = transport(os.Stdin, os.Stdout, os.Args[2], os.Args[3], os.Args[4])
+	} else if len(os.Args) == 2 {
 		err = h.run(os.Args[1], os.Stdin, os.Stdout)
 	}
 	if err != nil {

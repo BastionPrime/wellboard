@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wellboard
 # Keep in sync with the repo-root VERSION file (see packaging/openwrt/Makefile).
-PKG_VERSION:=1.0.5
+PKG_VERSION:=$(strip $(shell cat $(CURDIR)/../../../VERSION))
 PKG_LICENSE:=GPL-3.0-only
 PKG_RELEASE:=1
 LUCI_TITLE:=LuCI support for WellBoard

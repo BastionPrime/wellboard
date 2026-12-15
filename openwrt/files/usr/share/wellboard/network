@@ -18,6 +18,9 @@ load() {
         fail 'internal plan not accepted'
     fi
     jq -e --slurpfile site "$site" -f "$lib/plan.jq" "$state/input" >"$plan"
+    if [ -f "$state/current" ] && [ "$1" != "$state/current" ] && jq -e 'has("contract")' "$plan" >/dev/null; then
+        jq -e --slurpfile old "$state/current" 'def listeners: [.port,.dns,.redirect,.ipv6]; listeners==($old[0]|listeners)' "$plan" >/dev/null || fail 'listener change requires core restart'
+    fi
     mesh=0x64
     if [ "$(value .mode)" = masked ]; then mesh=0x64/0xff; fi
     first=$(value .wan1.table)
@@ -161,6 +164,7 @@ status_v0() {
        ! cmp -s "$state/live" "$state/snapshot"; then conflicts=nft; fi
     (policy verify) 2>/dev/null || conflicts="$conflicts rpdb"
     (environment) 2>/dev/null || conflicts="$conflicts firewall"
+    grep -qx active "$state/phase" || conflicts="$conflicts inactive"
     up=''
     ready=false
     if grep -qx active "$state/phase"; then

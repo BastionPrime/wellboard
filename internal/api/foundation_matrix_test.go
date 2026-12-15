@@ -10,7 +10,7 @@ import (
 )
 
 func TestACLMatrixUnit(t *testing.T) {
-	raw, err := os.ReadFile("../../openwrt/files/usr/share/rpcd/acl.d/wellboard.json")
+	raw, err := os.ReadFile("../../contracts/v0/acl.json")
 	if err != nil {
 		t.Fatal(err)
 	}

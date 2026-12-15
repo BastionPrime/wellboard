@@ -1,4 +1,5 @@
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[ "$VERSION" = "$(cat "$ROOT/VERSION")" ] || { echo "VERSION mismatch" >&2; exit 1; }
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 STAGE=$WORK/data
@@ -7,7 +8,7 @@ mkdir -p "$DIST"
 case $NAME in
 wellboard)
     DESC="WellBoard Client Manager and UI"
-    DEPS="ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket"
+    DEPS="ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket firewall4 kmod-nft-nat uhttpd-mod-ubus"
     ;;
 wellboard-core)
     DESC="WellBoard Client routing core"

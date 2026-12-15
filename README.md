@@ -1,4 +1,33 @@
-# WellBoard
+# WellBoard Client — [версия](VERSION)
+
+`wellboard` (менеджер `cmd/wellboard-v0`, `cmd/profile-helper`, UI и rpcd)
+требует `wellboard-core` той же версии из `core/`. Интеграция LuCI —
+`luci-app-wellboard`. Внешний пакет Nikki не нужен. GPL-3.0-only.
+Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
+`make manifest` собирает 15 ELF и записывает `dist/manifest.json`.
+Пример упаковки из корня проекта:
+
+```sh
+arch=x86_64
+for pkg in wellboard wellboard-core luci-app-wellboard; do
+  scripts/package-ipk.sh "$pkg" "$(cat VERSION)" "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 1 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+done
+```
+
+Автоперехват выключен. До включения `wellboard.main.enabled` нужны
+`/etc/wellboard/network.json` (план начальной защиты v1, см. `openwrt/tests/plan.json`),
+`network-site.json` (те же порты и топология, bypass как словарь ID → MAC),
+`baseline.json` (проверенный оператором профиль v0) и его локальные источники.
+Не копируйте тестовую топологию на роутер. `port` — TProxy TCP/UDP,
+необязательный `redirect` переводит TCP на отдельный порт NAT; `dns=0`
+выключает выделенный DNS, иначе TCP/UDP 53 поступают в DNS ядра.
+При `wellboard.core.profile` вместо менеджера работает совместимый режим
+локального YAML (`/etc/wellboard/yaml/ИМЯ.yaml`, без расширения в UCI).
+Управление v0 — rpcd `wellboard`, не HTTP-панель. Требуется локальный `/ubus`.
+
+## Архивное описание версии 1.x (не инструкция для форка)
+
 
 **WellBoard** — веб-панель управления VPN-подписками для OpenWrt-роутеров.
 Приложение собирает несколько подписок (Remnawave и совместимые бэкенды) и
