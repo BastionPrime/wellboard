@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
 import { useDraft } from '../../stores/draft'
 import { useEditor } from '../../stores/editor'
 import {
@@ -19,7 +20,8 @@ import Condition from './Condition.vue'
 import Target from './Target.vue'
 import { t } from './i18n'
 const Graph = defineAsyncComponent(() => import('../graph/GraphView.vue'))
-const d = useDraft(),
+const router = useRouter(),
+  d = useDraft(),
   e = useEditor(),
   problem = ref(false),
   inspector = ref<HTMLElement>()
@@ -48,7 +50,8 @@ const rows = computed(() => {
 })
 const r = computed(() => d.profile.rules.find((x) => x.id === e.selected))
 function select(id: string) {
-  e.selected = id
+  router.push({ name: e.graph ? 'routes/graph' : 'routes/table', params: { id } })
+  if (!id) return
   if (!e.open.includes(id)) e.open.push(id)
   nextTick(() => {
     if (window.innerWidth <= 980) inspector.value?.scrollIntoView()
@@ -96,6 +99,7 @@ function batch(op: string, ids = e.checked) {
       if (op === 'BLOCK') x.failure = { kind: 'BLOCK' }
       else x.enabled = op === 'ON'
     })
+  if (op === 'remove' && ids.includes(e.selected)) select('')
   e.checked = []
 }
 function key(ev: KeyboardEvent) {
@@ -117,7 +121,7 @@ function key(ev: KeyboardEvent) {
         v-for="mode in ['table', 'graph']"
         :key="mode"
         :aria-pressed="e.graph === (mode === 'graph')"
-        @click="e.graph = mode === 'graph'"
+        @click="router.push({ name: 'routes/' + mode, params: { id: e.selected } })"
       >
         {{ t(mode) }}
       </button>
@@ -271,7 +275,7 @@ function key(ev: KeyboardEvent) {
       <article v-if="r" ref="inspector" :key="r.id">
         <div class="bar">
           <b>{{ r.id }}</b
-          ><button @click="e.selected = ''">{{ t('close') }}</button>
+          ><button @click="select('')">{{ t('close') }}</button>
         </div>
         <div class="bar">
           <label

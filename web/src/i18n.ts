@@ -52,3 +52,5 @@ export function fmtDate(unix: number): string {
 }
 
 export default t
+
+export const tr = (ru:string,en:string) => getLocale()==='ru'?ru:en

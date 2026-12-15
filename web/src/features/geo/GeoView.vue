@@ -54,7 +54,7 @@ async function request(s?: Source, schedule = false) {
       const before = JSON.stringify(s),
         next = await api!.schedule!(copy(s))
       if (before === JSON.stringify(s)) message.value = t('next') + ': ' + next
-    } else message.value = await api!.refresh!(s.id)
+    } else message.value = await api!.refreshSource!(s.id)
   } catch (e) {
     message.value = fault(e)
   } finally {
@@ -131,7 +131,7 @@ function use(v: string) {
           ><button
             :disabled="
               busy ||
-              !api?.refresh ||
+              !api?.refreshSource ||
               !d.base.rule_sources.some((x) => x.id === s.id)
             "
             @click="request(s)"

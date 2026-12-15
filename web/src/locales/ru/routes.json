@@ -52,7 +52,7 @@
   "source_cidr": "Сеть источника",
   "cidr": "CIDR",
   "export": "Экспорт",
-  "unsupported": "Не поддерживается Manager v0",
+  "unsupported": "Списки, mappings, дополнительные условия сервисов и расписания сохраняются только в локальном экспорте: схема Manager v0 их не допускает.",
   "unavailable": "Manager недоступен",
   "unknown_method": "Метод недоступен",
   "forbidden": "Недостаточно прав",

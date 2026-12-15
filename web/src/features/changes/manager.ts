@@ -1,4 +1,3 @@
-import {defineStore,storeToRefs} from 'pinia'
 import { t } from '../routes/i18n'
 import type { InjectionKey } from 'vue'
 import { copy, type Profile, type Source } from '../routes/model'
@@ -10,28 +9,14 @@ export type Status = {
   base_revision: number
   revision: number
 }
-export type Report = {
-  token: string
-  errors: string[]
-  warnings: string[]
-  affected?: number
-  allowed: boolean
-  rollback: boolean
-  current?: Profile
-}
-export interface Manager {
-  read(): Promise<Profile>
-  validate(profile: Profile): Promise<Report>
-  apply(token: string, scope: 'new' | 'terminate'): Promise<Status>
-  status(): Promise<Status>
-  confirm(id: string): Promise<Status>
+import type { useManager } from '../../stores/manager'
+export type Manager = ReturnType<typeof useManager> & {
   registerSource?(url:string):Promise<{url_ref:string}>
-  abort(id: string): Promise<Status>
   lookup?(
     kind: string,
     value: string,
   ): Promise<{ value: string; source: string; version: string }[]>
-  refresh?(id: string): Promise<string>
+  refreshSource?(id: string): Promise<string>
   schedule?(source: Source): Promise<string>
 }
 export const managerKey: InjectionKey<Manager> = Symbol('WellBoard Manager')
@@ -83,5 +68,3 @@ export function fault(e:unknown){
   const code=f?.error?.code ?? f?.code ?? f?.message ?? ''
   return ['unknown_method','forbidden','invalid','too_large','conflict','unavailable','busy','timeout','unsupported'].includes(code) ? t(code) : t('unavailable')
 }
-const transaction=defineStore('wb08-transaction',{state:()=>({status:undefined as Status|undefined})})
-export function useTransaction(){ return storeToRefs(transaction()).status }

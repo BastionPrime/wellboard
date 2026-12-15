@@ -1,20 +1,10 @@
 <script setup lang="ts">
-import {
-  defineAsyncComponent,
-  ref,
-  inject,
-  onMounted,
-  onUnmounted,
-  watch,
-} from 'vue'
-import { importProfile, type FlatProfile } from './model'
-import { routeLocationKey } from 'vue-router'
+import { computed, defineAsyncComponent, inject, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useEditor } from '../../stores/editor'
-import { useDraft } from '../../stores/draft'
-import { managerKey, fault, useTransaction, remaining } from '../changes/manager'
+import type { Profile } from '../../stores/manager'
+import { managerKey } from '../changes/manager'
 import { t } from './i18n'
-const transaction=useTransaction(), clock=ref(Date.now())
-let timer:number
 const pages = {
   routes: defineAsyncComponent(() => import('./RoutesView.vue')),
   services: defineAsyncComponent(() => import('../catalog/ServicesView.vue')),
@@ -22,88 +12,33 @@ const pages = {
   geo: defineAsyncComponent(() => import('../geo/GeoView.vue')),
   changes: defineAsyncComponent(() => import('../changes/ChangesView.vue')),
 }
-const props = defineProps<{
-  page?: keyof typeof pages
-  profile?: FlatProfile
-}>()
-const current = ref<keyof typeof pages>(props.page ?? 'routes'),
-  api = inject(managerKey, null),
-  d = useDraft(),
-  error = ref(''),
-  loading = ref(false)
-watch(
-  () => props.page,
-  (v) => {
-    if (v) current.value = v
-  },
-)
-const route = inject(routeLocationKey, null),
-  editor = useEditor()
-watch(
-  () => route?.fullPath,
-  () => {
-    const name = String(route?.name)
-    if (name.startsWith('routes/')) {
-      current.value = 'routes'
-      editor.graph = name === 'routes/graph'
-      if (typeof route?.params.id === 'string' && route.params.id) {
-        editor.selected = route.params.id
-        if (!editor.open.includes(editor.selected))
-          editor.open.push(editor.selected)
-      }
-    } else if (Object.prototype.hasOwnProperty.call(pages, name))
-      current.value = name as keyof typeof pages
-  },
-  { immediate: true },
-)
-function leave(ev: BeforeUnloadEvent) {
-  if (d.dirty) {
-    ev.preventDefault()
-    ev.returnValue = ''
-  }
+defineProps<{ profile: Profile | null }>()
+const route = useRoute(), router = useRouter(), editor = useEditor(), m = inject(managerKey)!
+const current = computed(() => String(route.name).startsWith('routes/') ? 'routes' : route.name as keyof typeof pages)
+watch(() => route.fullPath, () => {
+  if (current.value !== 'routes') return
+  editor.graph = route.name === 'routes/graph'
+  editor.selected = String(route.params.id || '')
+  if (editor.selected && !editor.open.includes(editor.selected)) editor.open.push(editor.selected)
+}, { immediate: true })
+function go(key: keyof typeof pages) {
+  if (key === 'routes') router.push({ name: editor.graph ? 'routes/graph' : 'routes/table', params: { id: editor.selected } })
+  else router.push({ name: key })
 }
-onMounted(async () => {
-  window.addEventListener('beforeunload', leave)
-  timer=window.setInterval(()=>clock.value=Date.now(),1000)
-  if (d.dirty) return
-  if (!api) {
-    if (props.profile) d.load(importProfile(props.profile))
-    return
-  }
-  loading.value = true
-  try {
-    const p = await api.read()
-    if (!d.dirty) d.load(p)
-  } catch (e) {
-    error.value = fault(e)
-  } finally {
-    loading.value = false
-  }
-})
-onUnmounted(() => { clearInterval(timer);window.removeEventListener('beforeunload', leave) })
 </script>
 <template>
-  <div>
-    <aside v-if="transaction?.state==='WAITING_CONFIRMATION' && current!=='changes'" class="wb8" style="position:sticky;top:0;z-index:5" role="status">
-      {{t('wait')}} · {{remaining(transaction,clock)}} s <button @click="current='changes'">{{t('changes')}}</button>
-    </aside>
+  <div v-if="profile">
     <nav class="wb8">
       <div class="bar">
-        <button
-          v-for="(_, key) in pages"
-          :key="key"
-          :aria-pressed="current === key"
-          @click="current = key"
-        >
+        <span>r{{ profile.revision }}</span>
+        <button v-for="(_, key) in pages" :key="key" :aria-pressed="current === key" @click="go(key)">
           {{ key === 'geo' ? 'GeoIP' : t(key) }}
         </button>
       </div>
-      <small v-if="!api || error" role="alert"
-        >{{ t('offline') }} {{ error }}</small
-      >
     </nav>
-    <KeepAlive v-if="!loading"
-      ><component :is="pages[current]" @changes="current = 'changes'"
-    /></KeepAlive>
+    <div :inert="current !== 'changes' && (m.busy || m.reloadProfile || (!!m.tx && !['PREPARED','DRAFT','COMMITTED','ROLLED_BACK'].includes(m.tx.state)))">
+      <KeepAlive><component :is="pages[current]" @changes="go('changes')" /></KeepAlive>
+    </div>
   </div>
+  <p v-else role="status">{{ m.issue || '…' }}</p>
 </template>

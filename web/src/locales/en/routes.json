@@ -52,7 +52,7 @@
   "source_cidr": "Source CIDR",
   "cidr": "CIDR",
   "export": "Export",
-  "unsupported": "Not supported by Manager v0",
+  "unsupported": "Lists, mappings, extra service conditions and schedules are local export only: the Manager v0 schema excludes them.",
   "unavailable": "Manager unavailable",
   "unknown_method": "Unknown method",
   "forbidden": "Forbidden",

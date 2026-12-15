@@ -246,11 +246,11 @@ export function complete(p: Profile, n: Node) {
         (objects(p, n.kind)?.some((i) => i.id === n.value) ?? true)
 }
 export function target(p: Profile, a: Action) {
-  return (
-    ['BLOCK','DIRECT','BYPASS','MESH','SERVER','GROUP','GEO_AUTO','FALLBACK'].includes(a.kind) &&
-    (objects(p, a.kind)?.some((i) => !i.disabled && i.id === a.target_id) ??
-      true)
-  )
+  if (['BLOCK', 'DIRECT', 'BYPASS'].includes(a.kind))
+    return Object.keys(a).every(k => k === 'kind')
+  return routed(a) && Object.keys(a).every(k => k === 'kind' || k === 'target_id') &&
+    typeof a.target_id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(a.target_id) &&
+    !!objects(p,a.kind)?.some(i => !i.disabled && i.id === a.target_id)
 }
 function failureOK(p:Profile, primary:Action, f:Action) {
   if (f.kind !== 'FALLBACK') return ['DIRECT','BLOCK'].includes(f.kind) && !f.targets && !f.target_id && !f.final
@@ -258,7 +258,7 @@ function failureOK(p:Profile, primary:Action, f:Action) {
   const ids = f.targets ?? [f.target_id ?? '']
   const seen = new Set([primary.target_id, ...(p.server_groups.find(g=>g.id===primary.target_id)?.server_ids ?? [])])
   return ids.length > 0 && ids.every(id => {
-    if (!target(p,{kind:'FALLBACK',target_id:id})) return false
+    if (!objects(p,'FALLBACK')?.some(i => !i.disabled && i.id === id)) return false
     const members = p.server_groups.find(g=>g.id===id)?.server_ids ?? [id]
     if (!members.length || members.some(x=>seen.has(x))) return false
     members.forEach(x=>seen.add(x))
@@ -336,7 +336,9 @@ type WireRule = Item & Pick<Rule,'enabled'|'priority'|'action'|'failure'> & {
   device_ids:string[]; device_group_ids:string[]; service_ids:string[]
   condition?:WireNode; exception?:boolean
 }
+type Extra = Pick<Profile, 'mappings' | 'lists' | 'rule_sources' | 'services'>
 export type FlatProfile = Omit<Profile,'rules'|'mappings'|'lists'|'rule_sources'> & {
+  extra?: Extra
   rules:WireRule[]
   rule_sources:Pick<Source,'id'|'name'|'kind'|'url_ref'>[]
 }
@@ -351,8 +353,8 @@ function unchanged(r:Rule) {
   return r.original && JSON.stringify(r.original.tree)===JSON.stringify(r.condition)
 }
 export function importProfile(profile:FlatProfile):Profile {
-  const p=copy(profile)
-  return {...p,mappings:[],lists:[],rule_sources:p.rule_sources.map(s=>({...s,enabled:true,auto:false,zone:'UTC',time:'03:00',days:[1,2,3,4,5,6,7]})),
+  const {extra,...p}=copy(profile)
+  return {...p,mappings:[],lists:[],rule_sources:p.rule_sources.map(s=>({...s,...scheduleDefaults()})),...extra,
     rules:p.rules.map(wire=>{
       const {device_ids,device_group_ids,service_ids,condition,exception,...r}=wire
       const parts=[device_ids.map(x=>node('device',x)),device_group_ids.map(x=>node('device_group',x)),service_ids.map(x=>node('service',x))]
@@ -362,12 +364,18 @@ export function importProfile(profile:FlatProfile):Profile {
       return {...r,condition:tree,exception:exception??false,loose:[],original:{wire:copy(wire),tree:copy(tree)}}
     })}
 }
-// Never drop local-only data when targeting a strict v0 Manager.
+const scheduleDefaults = () => ({enabled:true, auto:false, zone:'UTC', time:'03:00', days:[1,2,3,4,5,6,7]})
+// Local archives may carry extra. The strict v0 RPC boundary rejects them.
+
 export function exportProfile(profile:Profile):FlatProfile {
   if(errors(profile).length) throw new Error('invalid')
   const {mappings,lists,rules,rule_sources,...rest}=copy(profile)
-  if(mappings.length || lists.length || rest.services.some(s=>s.extra) || rule_sources.some(s=>s.auto || !s.enabled)) throw new Error('unsupported')
-  return {...rest,rule_sources:rule_sources.map(({id,name,kind,url_ref})=>({id,name,kind,url_ref})),rules:rules.map(r=>{
+  const local = mappings.length || lists.length || rest.services.some(s=>s.extra) ||
+    rule_sources.some(s => s.auto || !s.enabled || s.zone !== 'UTC' || s.time !== '03:00' ||
+      JSON.stringify(s.days) !== JSON.stringify(scheduleDefaults().days) ||
+      s.last !== undefined || s.next !== undefined || s.version !== undefined)
+  const archive = local ? {extra:{mappings,lists,rule_sources,services:rest.services}} : {}
+  return {...rest,...archive,services:rest.services.map(({extra,...s})=>s),rule_sources:rule_sources.map(({id,name,kind,url_ref})=>({id,name,kind,url_ref})),rules:rules.map(r=>{
     const {loose,original,condition,exception,...base}=r
     if(original && unchanged(r)) {
       const wire={...original.wire,...base}

@@ -234,3 +234,18 @@ it('measures reactive edits including undo snapshot, ordering and local validati
  }
  console.log('300 rules p95 ms',times.sort((a,b)=>a-b)[56])
 },20000)
+
+it.each(['DIRECT','BLOCK','BYPASS','FALLBACK'])('rejects invalid primary %s with target_id', kind => {
+  const p = importProfile(fixture)
+  p.rules[0].action = {kind, target_id:'de'}
+  expect(() => exportProfile(p)).toThrow('invalid')
+})
+it('preserves local-only lists, mappings and inactive schedules in extra', () => {
+  const p = importProfile(fixture)
+  p.lists.push({id:'mine', name:'Mine', kind:'domain', values:['example.org']})
+  p.mappings.push({id:'a', country:'DE', mode:'DIRECT', action:{kind:'DIRECT'}})
+  p.rule_sources.push({id:'source',name:'Test',url_ref:'ref',kind:'GeoIP',enabled:true,auto:false,time:'12:00',zone:'UTC',days:[3]})
+  const archive = exportProfile(p)
+  expect(archive.extra?.lists).toEqual(p.lists)
+  expect(exportProfile(importProfile(archive))).toEqual(archive)
+})
