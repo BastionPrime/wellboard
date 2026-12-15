@@ -8,7 +8,7 @@ export PATH="$WB_RUN:$PATH"
 cat >"$WB_RUN/ubus" <<'UBUS'
 #!/bin/sh
 case "$2" in
-network.interface.wan) echo '{"up":true,"l3_device":"wan1"}';;
+network.interface.wan) [ ! -f "$WB_RUN/down" ] || exit 1; echo '{"up":true,"l3_device":"wan1"}';;
 network.interface.wanb) echo '{"up":true,"l3_device":"wan2"}';;
 esac
 UBUS
@@ -34,7 +34,24 @@ ip route add default dev wg1 table 200
 ip rule add pref 110 fwmark 100 table 200
 sysctl -qw net.ipv4.ip_forward=1
 sysctl -qw net.ipv6.conf.all.forwarding=1
+ip rule add pref 2010 fwmark 0x100/0x3f00 table 11
+ip rule add pref 2011 fwmark 0x200/0x3f00 table 12
+ip -6 -N rule >"$WB_RUN/before6"
 ip -N rule >"$WB_RUN/before"
+nft add table inet foreign
+ip rule add pref 3000 fwmark 0x10000/0xff0000 table 44
+reject "$n" check plan.json
+ip rule del pref 3000
+cat >"$WB_RUN/uci" <<'UCI'
+#!/bin/sh
+case "$3" in
+    mwan3.globals.mmx_mask) echo "${MASK:-0x3f00}";;
+    *flow_offloading_hw) echo "${HW:-0}";;
+esac
+UCI
+chmod +x "$WB_RUN/uci"
+reject env MASK=0xff0000 "$n" check plan.json
+reject env HW=1 "$n" check plan.json
 $n check plan.json
 $n prepare plan.json
 $n reconcile
@@ -43,17 +60,68 @@ $n activate
 $n reconcile
 $n restore plan.json
 ip route get 203.0.113.1 mark 0x64 | grep 'dev wg1'
+export WB_SITE="$WB_RUN/site"
+jq 'del(.mode)|.bypass={pc2:.bypass[0]}' plan.json >"$WB_SITE"
+jq '.owned_mask=8192' plan-v0.json >"$WB_RUN/bad"
+reject "$n" check "$WB_RUN/bad"
+$n restore plan-v0.json
+$n status >"$WB_RUN/status"
+jq -e '.guards_ready and .mesh_ready and .wan_up==["wan","wanb"] and (.drift|not)' "$WB_RUN/status"
+if [ -n "${WB_SCHEMAS:-}" ]; then
+    python3 - "$WB_SCHEMAS" "$WB_RUN/status" <<'SCHEMA'
+import json, sys, jsonschema
+for kind, path in [('plan','plan-v0.json'),('status',sys.argv[2])]:
+    jsonschema.validate(json.load(open(path)),json.load(open(f'{sys.argv[1]}/network-{kind}.schema.json')))
+SCHEMA
+fi
+ip -6 -N rule >"$WB_RUN/active6"
+ip -N rule >"$WB_RUN/active4"
+$n reconcile
+ip -6 -N rule | diff "$WB_RUN/active6" -
+ip -N rule | diff "$WB_RUN/active4" -
+touch "$WB_RUN/down"
+$n reconcile
+python3 packets.py wrong
+$n status | jq -e '.wan_up==["wanb"]'
+rm "$WB_RUN/down"
+$n hold
+python3 packets.py guard
+python3 packets.py wrong
+$n resume
+python3 packets.py 0x64 203.0.113.1 pass
+python3 packets.py 0x20064 203.0.113.1 drop
+python3 packets.py 0xa0000 203.0.113.1 pass
+ip link set wan1 mtu 1492
+ip -6 addr add 2001:db8:3::1/64 dev wan1 nodad
+ip -6 addr add 2001:db8:4::1/64 dev wan2 nodad
+ip -6 route add default dev wan1 table 11
+$n reconcile
+python3 packets.py mtu
+python3 packets.py 0x60000 2001:db8:2::1 pass
+ip -6 route replace default dev wan2 table 11
+python3 packets.py 0x60000 2001:db8:2::1 drop
+ip -6 route del default dev wan2 table 11
+python3 packets.py 0x60000 2001:db8:2::1 drop
+nft add chain inet wellboard drift
+$n status | jq -e '.drift and (.guards_ready|not)'
+$n reconcile
 ip route del default dev wg1 table 200
 reject ip route get 203.0.113.1 mark 0x64
 ip route get 203.0.113.1 mark 0x60000 | grep 'dev wan1'
 python3 packets.py
+$n status | jq -e '.drift and (.mesh_ready|not)'
+$n reconcile
 ip route replace default dev wan2 table 11
 python3 packets.py wrong
+$n status | jq -e '.wan_up==["wanb"]'
 ip route del default dev wan2 table 11
 reject ip route get 203.0.113.1 mark 0x60000
 $n remove
 $n remove
 ip -N rule | diff "$WB_RUN/before" -
+ip -6 -N rule | diff "$WB_RUN/before6" -
+nft list table inet foreign
+ip route show table 12 | grep 'dev wan2'
 reject nft list table inet wellboard
 jq '.mode="masked" | .ipv6=false' plan.json >"$WB_RUN/masked"
 reject "$n" check "$WB_RUN/masked"
@@ -61,6 +129,9 @@ ip rule del pref 110
 ip rule add pref 110 fwmark 100/255 table 200
 $n restore "$WB_RUN/masked"
 reject ip route get 203.0.113.1 mark 0x20064
+ip route add default dev wg1 table 200
+python3 packets.py 0x20164 203.0.113.1 pass
+python3 packets.py 0x60064 203.0.113.1 drop
 $n remove
 ip rule add pref 100 lookup 42
 reject "$n" prepare "$WB_RUN/masked"
