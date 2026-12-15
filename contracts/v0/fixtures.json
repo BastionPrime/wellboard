@@ -33,6 +33,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -78,6 +82,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -129,6 +137,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -183,6 +195,10 @@
           "rules": [
             {
               "id": "rule_1",
+              "condition": {
+                "op": "domain",
+                "value": "example.org"
+              },
               "name": "Demo",
               "priority": 1,
               "enabled": true,
@@ -224,6 +240,10 @@
           "rules": [
             {
               "id": "rule_1",
+              "condition": {
+                "op": "domain",
+                "value": "example.org"
+              },
               "name": "Demo",
               "priority": 1,
               "enabled": true,
@@ -326,6 +346,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,
@@ -453,6 +477,10 @@
         "rules": [
           {
             "id": "rule_1",
+            "condition": {
+              "op": "domain",
+              "value": "example.org"
+            },
             "name": "Demo",
             "priority": 1,
             "enabled": true,

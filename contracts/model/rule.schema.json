@@ -70,7 +70,35 @@
         "action",
         "failure"
       ],
-      "description": "condition AND legacy selectors (OR within each list). Depth <=5, <=128 nodes per rule. Unknown stays unknown under NOT. BYPASS source selectors only. Exception stage before regular rules; ascending priority, then array position."
+      "description": "condition AND legacy selectors (OR within each list). Depth <=5, <=128 nodes per rule. Unknown stays unknown under NOT. BYPASS source selectors only. Exception stage before regular rules; ascending priority, then array position.",
+      "anyOf": [
+        {
+          "required": [
+            "condition"
+          ]
+        },
+        {
+          "properties": {
+            "device_ids": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "device_group_ids": {
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "service_ids": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
     },
     "Condition": {
       "oneOf": [

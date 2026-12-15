@@ -56,3 +56,24 @@ func TestProfileCollections(t *testing.T) {
 		t.Fatal(string(b), e)
 	}
 }
+
+func TestProfileWireFields(t *testing.T) {
+	for _, tc := range []struct {
+		raw string
+		dst any
+	}{
+		{`{"kind":"BLOCK","target_id":""}`, &RouteAction{}},
+		{`{"kind":"BYPASS","target_id":""}`, &RouteAction{}},
+		{`{"kind":"DIRECT","unknown":true}`, &RouteAction{}},
+		{`{"kind":"BLOCK","target_id":""}`, &FailurePolicy{}},
+		{`{"kind":"DIRECT","final":""}`, &FailurePolicy{}},
+		{`{"kind":"FALLBACK","targets":["a"],"target_id":"","final":"BLOCK"}`, &FailurePolicy{}},
+		{`{"id":"s","name":"s","url_ref":"ref"}`, &Subscription{}},
+		{`{"id":"a","name":"a","type":"ss"}`, &ProfileServer{}},
+		{`{"id":"w","interface":"wan"}`, &WanBinding{}},
+	} {
+		if StrictJSON([]byte(tc.raw), tc.dst) {
+			t.Errorf("decoded %s", tc.raw)
+		}
+	}
+}

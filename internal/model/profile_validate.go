@@ -218,8 +218,11 @@ func (p Profile) Validate() error {
 		if !add(r.ID, r.Name, "rule") || r.Priority < 0 || uint64(r.Priority) >= 1<<53 || !refs("device", r.DeviceIDs) || !refs("devices", r.DeviceGroupIDs) || !refs("service", r.ServiceIDs) || !action(r.Action) {
 			return ErrProfile
 		}
+		if r.Condition == nil && len(r.DeviceIDs)+len(r.DeviceGroupIDs)+len(r.ServiceIDs) == 0 {
+			return ErrProfile
+		}
 		bypass := r.Action.Kind == "BYPASS"
-		if bypass && (r.Exception || len(r.ServiceIDs) > 0 || (r.Condition == nil && len(r.DeviceIDs)+len(r.DeviceGroupIDs) == 0)) {
+		if bypass && (r.Exception || len(r.ServiceIDs) > 0) {
 			return ErrProfile
 		}
 		if r.Condition != nil {
