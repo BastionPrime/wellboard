@@ -1,17 +1,8 @@
 {
-  "profile": {
-    "default": {"kind":"DIRECT"},
-    "rules": [
-      {"rule_id":"DEVICE-BYPASS","stage":3,"when":{"op":"device","value":"pc2"},"action":{"kind":"BYPASS"}},
-      {"rule_id":"R-010","stage":4,"priority":10,"when":{"op":"AND","children":[{"op":"device","value":"pc1"},{"op":"domain","value":"www.youtube.com"}]},"action":{"kind":"SERVER","target":"fi"},"failover":[{"kind":"BLOCK"}]},
-      {"rule_id":"R-020","stage":5,"priority":20,"when":{"op":"AND","children":[{"op":"device","value":"pc1"},{"op":"service","value":"youtube"}]},"action":{"kind":"SERVER","target":"de"},"failover":[{"kind":"BLOCK"}]},
-      {"rule_id":"R-030","stage":5,"priority":30,"when":{"op":"AND","children":[{"op":"device","value":"pc1"},{"op":"service","value":"netflix"}]},"action":{"kind":"SERVER","target":"nl"},"failover":[{"kind":"BLOCK"}]}
-    ]
-  },
   "pc1": [
     {"domain":"www.youtube.com","rule":"R-010","action":{"kind":"SERVER","target":"fi"}},
-    {"domain":"m.youtube.com","rule":"R-020","action":{"kind":"SERVER","target":"de"}},
-    {"domain":"v.googlevideo.com","rule":"R-020","action":{"kind":"SERVER","target":"de"}},
+    {"domain":"media.googlevideo.com","rule":"R-020","action":{"kind":"SERVER","target":"de"}},
+    {"domain":"m.youtube.com","rule":"default","action":{"kind":"DIRECT"}},
     {"domain":"www.netflix.com","rule":"R-030","action":{"kind":"SERVER","target":"nl"}},
     {"domain":"control.test","rule":"default","action":{"kind":"DIRECT"}}
   ],

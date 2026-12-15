@@ -28,7 +28,7 @@ const (
 	Block   = "BLOCK"
 )
 
-// Local execution IR до контракта v0 with stages, predicates and persisted positions.
+// Local execution IR with stages, predicates and persisted positions.
 type Action struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
@@ -100,7 +100,7 @@ type Sources struct {
 	Groups          map[string]Pool
 	Geo             map[string]Geography
 	Services, Lists map[string]Expr
-	// Shared, already validated data snapshots. Never serialized into profiles.
+	// Copied by Compile for simulation. Never serialized into profiles.
 	GeoIP   map[netip.Prefix]string
 	GeoSite map[string][]string
 }

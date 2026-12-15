@@ -5,10 +5,20 @@ import (
 	. "github.com/wellboard/wellboard/internal/routing"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	b, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
 
 func TestGolden183(t *testing.T) {
 	type row struct {
@@ -16,9 +26,8 @@ func TestGolden183(t *testing.T) {
 		Action       Action
 	}
 	var g struct {
-		Profile Profile
-		PC1     []row
-		PC2     row
+		PC1 []row
+		PC2 row
 	}
 	data, err := os.ReadFile("../../test/golden/routing/acceptance-18.3.json")
 	if err != nil {
@@ -27,24 +36,62 @@ func TestGolden183(t *testing.T) {
 	if err = json.Unmarshal(data, &g); err != nil || len(g.PC1) != 5 {
 		t.Fatal("invalid fixture", err)
 	}
-	_, inv, s := scenario()
-	c := valid(t, g.Profile, inv, s)
+	profile, inv, s := acceptance(t)
+	c := CompileV0(profile, inv, s)
+	s.Services = nil
+	other := CompileV0(profile, inv, s)
+	if len(c.Errors) > 0 || !reflect.DeepEqual(mustJSON(t, c), mustJSON(t, other)) {
+		t.Fatal("unstable profile compilation", c.Errors, other.Errors)
+	}
+	count := 0
 	pre := c.NetworkPlan.PreRouting
 	if len(pre) != 1 || !pre[0].SkipFakeIP || c.RuleMap[pre[0].ID] != g.PC2.Rule {
 		t.Fatal(pre)
 	}
 	for _, proto := range []string{"tcp", "udp"} {
-		for _, ip := range []string{"192.0.2.1", "2001:db8::1"} {
+		for family, ip := range []string{"192.0.2.1", "2001:db8::1"} {
 			for _, test := range g.PC1 {
 				for id, want := range map[string]row{"pc1": test, "pc2": g.PC2} {
-					f := Flow{Device: id, Source: inv[id].Addresses[0], MAC: inv[id].MACs[0], Domain: test.Domain, IP: netip.MustParseAddr(ip), Protocol: proto, DstPort: 443}
-					if d := c.Simulate(f); d.RuleID != want.Rule || d.Action != want.Action {
+					f := Flow{Source: inv[id].Addresses[family], MAC: inv[id].MACs[0], Domain: test.Domain, IP: netip.MustParseAddr(ip), Protocol: proto, DstPort: 443}
+					count++
+					if f.Source.BitLen() != f.IP.BitLen() {
+						t.Fatal(f)
+					}
+					if d := c.Simulate(f); !reflect.DeepEqual(d, other.Simulate(f)) || d.RuleID != want.Rule || d.Action != want.Action {
 						t.Errorf("%+v: got %+v want %+v", f, d, want)
 					}
 				}
 			}
 		}
 	}
+	if count != 40 {
+		t.Fatal(count)
+	}
+}
+
+// Snapshot of WB-03 contracts/fixtures/acceptance-profile.json; set WB03_PROFILE
+// in integration runs to detect drift from the sibling checkout.
+func acceptance(t *testing.T) ([]byte, Inventory, Sources) {
+	t.Helper()
+	data, err := os.ReadFile("testdata/acceptance-profile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := os.Getenv("WB03_PROFILE"); path != "" {
+		live, err := os.ReadFile(path)
+		if err != nil || !reflect.DeepEqual(data, live) {
+			t.Fatal("WB-03 fixture drift", err)
+		}
+		data = live
+	}
+	_, inv, s := scenario()
+	for id, ip := range map[string]string{"pc1": "2001:db8:1::11", "pc2": "2001:db8:1::12"} {
+		d := inv[id]
+		d.Addresses = append(d.Addresses, netip.MustParseAddr(ip))
+		inv[id] = d
+	}
+	s.Servers["uk"] = Endpoint{Available: true}
+	return data, inv, s
 }
 
 func TestPositionGroupRestore(t *testing.T) {
@@ -57,8 +104,8 @@ func TestPositionGroupRestore(t *testing.T) {
 	if !strings.Contains(strings.Join(first.Warnings, " "), "a: unreachable after z") {
 		t.Fatal(first.Warnings)
 	}
-	expected, _ := json.Marshal(first)
-	data, _ := json.Marshal(p)
+	expected := mustJSON(t, first)
+	data := mustJSON(t, p)
 	var restored Profile
 	if err := json.Unmarshal(data, &restored); err != nil {
 		t.Fatal(err)
@@ -66,7 +113,7 @@ func TestPositionGroupRestore(t *testing.T) {
 	slices.Reverse(restored.Rules)
 	for _, profile := range []Profile{p, restored} {
 		c := valid(t, profile, inv, s)
-		b, _ := json.Marshal(c)
+		b := mustJSON(t, c)
 		if string(b) != string(expected) || c.Simulate(Flow{Device: "pc1"}).RuleID != "z" {
 			t.Fatal("unstable tie")
 		}
