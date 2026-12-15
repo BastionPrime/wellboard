@@ -16,7 +16,6 @@ wellboard-core)
     ;;
 luci-app-wellboard)
     DESC="LuCI integration for WellBoard Client"
-    ARCH=all
     DEPS="luci-base wellboard"
     ;;
 *) echo "unknown package: $NAME" >&2; exit 1 ;;

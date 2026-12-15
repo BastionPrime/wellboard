@@ -18,6 +18,18 @@ start_service() {
     fi
 }
 
+# The early guard has no daemon. Both processes are supervised by wellboard-core.
+status_service() {
+    local profile
+    config_load wellboard
+    config_get profile core profile
+    if [ -n "$profile" ]; then
+        /etc/init.d/wellboard-core status core
+    else
+        /etc/init.d/wellboard-core status manager
+    fi
+}
+
 stop_service() {
     "$NET" hold
     /etc/init.d/wellboard-core stop

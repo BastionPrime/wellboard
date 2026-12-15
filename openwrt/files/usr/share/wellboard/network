@@ -17,7 +17,7 @@ load() {
     elif [ "$1" != "$state/current" ] && jq -e 'has("contract")' "$state/input" >/dev/null; then
         fail 'internal plan not accepted'
     fi
-    jq -e --slurpfile site "$site" -f "$lib/plan.jq" "$state/input" >"$plan"
+    jq -L "$lib" -e --slurpfile site "$site" -f "$lib/plan.jq" "$state/input" >"$plan"
     if [ -f "$state/current" ] && [ "$1" != "$state/current" ] && jq -e 'has("contract")' "$plan" >/dev/null; then
         jq -e --slurpfile old "$state/current" 'def listeners: [.port,.dns,.redirect,.ipv6]; listeners==($old[0]|listeners)' "$plan" >/dev/null || fail 'listener change requires core restart'
     fi
@@ -30,7 +30,7 @@ load() {
 wan() {
     network=$(value ".$1.network")
     info=$(ubus call "network.interface.$network" status 2>/dev/null) || info=null
-    device=$(echo "$info" | jq -er 'select(.up==true)|.l3_device|strings|select(test("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}\\z"))') || { echo null; return; }
+    device=$(printf '%s\n' "$info" | jq -L "$lib" -er 'include "names"; select(.up==true)|.l3_device|select(name)') || { echo null; return; }
     ip -j addr show dev "$device" 2>/dev/null | jq -sc '.[0][0] | if .==null then null else
         .mtu as $mtu | {name:.ifname,index:.ifindex,mtu:.mtu,up:((.flags|index("UP")!=null) and .operstate!="DOWN" and .operstate!="LOWERLAYERDOWN"),
          addr:[.addr_info[]|select(.scope=="global" and (.tentative|not) and (.dadfailed|not) and (.deprecated|not) and (.family!="inet6" or $mtu>=1280))|.local]} end'

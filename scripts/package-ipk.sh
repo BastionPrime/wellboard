@@ -3,6 +3,7 @@
 set -eu
 NAME=$1 VERSION=$2 ARCH=$3 SRC=${4:-} PROFILE=${5:-}
 . "$(dirname "$0")/package-common.sh"
+if [ "$NAME" = luci-app-wellboard ]; then ARCH=all; fi
 mkdir -p "$STAGE/CONTROL"
 DEPENDS=$(echo "$DEPS" | sed 's/ /, /g')
 if [ "$NAME" = wellboard ]; then
