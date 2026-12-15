@@ -30,6 +30,10 @@ func (p Profile) Validate() error {
 	if p.SchemaVersion != ProfileSchema {
 		return ErrSchema
 	}
+	if p.Subscriptions == nil || p.Servers == nil || p.ServerGroups == nil || p.WanBindings == nil ||
+		p.Devices == nil || p.DeviceGroups == nil || p.Services == nil || p.RuleSources == nil || p.Rules == nil {
+		return ErrProfile
+	}
 	if p.Revision == 0 || p.Revision >= 1<<53 {
 		return ErrProfile
 	}
@@ -42,6 +46,9 @@ func (p Profile) Validate() error {
 		return true
 	}
 	refs := func(kind string, list []string) bool {
+		if list == nil {
+			return false
+		}
 		seen := map[string]bool{}
 		for _, id := range list {
 			if ids[id] != kind || seen[id] {
@@ -69,8 +76,10 @@ func (p Profile) Validate() error {
 			return ErrProfile
 		}
 	}
+	groups := map[string][]string{}
 	for _, g := range p.ServerGroups {
-		if !add(g.ID, g.Name, "group") || !ValidID(g.Strategy) || !refs("server", g.ServerIDs) {
+		groups[g.ID] = g.ServerIDs
+		if !add(g.ID, g.Name, "group") || len(g.ServerIDs) == 0 || !ValidID(g.Strategy) || !refs("server", g.ServerIDs) {
 			return ErrProfile
 		}
 	}
@@ -92,7 +101,7 @@ func (p Profile) Validate() error {
 		}
 	}
 	for _, s := range p.Services {
-		if !add(s.ID, s.Name, "service") || !refs("source", s.RuleSourceIDs) {
+		if s.Domains == nil || s.CIDRs == nil || s.Ports == nil || !add(s.ID, s.Name, "service") || !refs("source", s.RuleSourceIDs) {
 			return ErrProfile
 		}
 		for _, cidr := range s.CIDRs {
@@ -111,22 +120,102 @@ func (p Profile) Validate() error {
 			}
 		}
 	}
+	for _, m := range p.MeshEndpoints {
+		if !add(m.ID, m.Interface, "mesh") || !ValidID(m.Interface) {
+			return ErrProfile
+		}
+	}
+	geo := map[string]GeoPolicy{}
+	for _, g := range p.Geography {
+		if !add(g.ID, g.ID, "geo") || len(g.Countries) == 0 {
+			return ErrProfile
+		}
+		geo[g.ID] = g
+	}
 	action := func(a RouteAction) bool {
 		switch a.Kind {
 		case "SERVER":
 			return ids[a.TargetID] == "server"
 		case "GROUP":
 			return ids[a.TargetID] == "group"
-		case "DIRECT", "BLOCK", "BYPASS", "GEO_AUTO", "MESH":
+		case "GEO_AUTO":
+			return ids[a.TargetID] == "geo"
+		case "MESH":
+			return ids[a.TargetID] == "mesh"
+		case "DIRECT", "BLOCK", "BYPASS":
 			return a.TargetID == ""
 		}
 		return false
+	}
+	leaf := func(a RouteAction) bool { return a.Kind != "BYPASS" && a.Kind != "GEO_AUTO" && action(a) }
+	for _, g := range geo {
+		if !leaf(g.Default) {
+			return ErrProfile
+		}
+		for country, a := range g.Countries {
+			if !countryCode.MatchString(country) || !leaf(a) {
+				return ErrProfile
+			}
+		}
+	}
+	failure := func(primary RouteAction, f FailurePolicy) bool {
+		if f.Kind != "FALLBACK" {
+			return (f.Kind == "BLOCK" || f.Kind == "DIRECT") && f.TargetID == "" && f.Final == "" && f.Targets == nil
+		}
+		if f.Final != "DIRECT" && f.Final != "BLOCK" {
+			return false
+		}
+		targets := f.Targets
+		if f.TargetID != "" {
+			if targets != nil {
+				return false
+			}
+			targets = []string{f.TargetID}
+		}
+		if len(targets) == 0 {
+			return false
+		}
+		seen := map[string]bool{}
+		visit := func(id string, reserve bool) bool {
+			members, ok := groups[id]
+			if !ok {
+				if ids[id] != "server" {
+					return !reserve
+				}
+				members = []string{id}
+			}
+			for _, member := range members {
+				if reserve && seen[member] {
+					return false
+				}
+				seen[member] = true
+			}
+			return true
+		}
+		// Geography branches are mutually exclusive; no reserve may repeat any primary.
+		if g, ok := geo[primary.TargetID]; ok {
+			visit(g.Default.TargetID, false)
+			for _, a := range g.Countries {
+				visit(a.TargetID, false)
+			}
+		} else {
+			visit(primary.TargetID, false)
+		}
+		for _, id := range targets {
+			if !visit(id, true) {
+				return false
+			}
+		}
+		return true
+	}
+	if p.DefaultFailover != nil && !failure(p.DefaultAction, *p.DefaultFailover) {
+		return ErrProfile
 	}
 	if p.DefaultAction.Kind == "BYPASS" || !action(p.DefaultAction) {
 		return ErrProfile
 	}
 	for _, r := range p.Rules {
-		if !add(r.ID, r.Name, "rule") || r.Priority < 0 || !refs("device", r.DeviceIDs) || !refs("devices", r.DeviceGroupIDs) || !refs("service", r.ServiceIDs) || !action(r.Action) {
+		if !add(r.ID, r.Name, "rule") || r.Priority < 0 || uint64(r.Priority) >= 1<<53 || !refs("device", r.DeviceIDs) || !refs("devices", r.DeviceGroupIDs) || !refs("service", r.ServiceIDs) || !action(r.Action) {
 			return ErrProfile
 		}
 		bypass := r.Action.Kind == "BYPASS"
@@ -139,23 +228,15 @@ func (p Profile) Validate() error {
 				return ErrProfile
 			}
 		}
-		f := r.Failure
-		switch f.Kind {
-		case "BLOCK", "DIRECT":
-			if f.TargetID != "" || f.Final != "" {
-				return ErrProfile
-			}
-		case "FALLBACK":
-			if ids[f.TargetID] != "server" && ids[f.TargetID] != "group" || f.Final != "BLOCK" && f.Final != "DIRECT" || f.TargetID == r.Action.TargetID {
-				return ErrProfile
-			}
-		default:
+		if !failure(r.Action, r.Failure) {
 			return ErrProfile
 		}
+
 	}
 	return nil
 }
 
+var countryCode = regexp.MustCompile(`^[a-z]{2}$`)
 var label = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 func ValidDomain(s string) bool {

@@ -71,7 +71,29 @@
       }
     },
     "default_action": {
-      "$ref": "#/$defs/RouteAction"
+      "$ref": "#/$defs/RouteAction",
+      "not": {
+        "properties": {
+          "kind": {
+            "const": "BYPASS"
+          }
+        }
+      }
+    },
+    "geography": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GeoPolicy"
+      }
+    },
+    "mesh_endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MeshEndpoint"
+      }
+    },
+    "default_failover": {
+      "$ref": "rule.schema.json#/$defs/FailurePolicy"
     }
   },
   "required": [
@@ -183,7 +205,9 @@
           "items": {
             "type": "string",
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
-          }
+          },
+          "minItems": 1,
+          "uniqueItems": true
         }
       },
       "required": [
@@ -354,6 +378,72 @@
     },
     "RouteAction": {
       "$ref": "rule.schema.json#/$defs/RouteAction"
+    },
+    "GeoPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        "countries": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z]{2}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/RouteAction",
+            "not": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "GEO_AUTO",
+                    "BYPASS"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "default": {
+          "$ref": "#/$defs/RouteAction",
+          "not": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "GEO_AUTO",
+                  "BYPASS"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "id",
+        "countries",
+        "default"
+      ]
+    },
+    "MeshEndpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        },
+        "interface": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        }
+      },
+      "required": [
+        "id",
+        "interface"
+      ]
     }
   }
 }

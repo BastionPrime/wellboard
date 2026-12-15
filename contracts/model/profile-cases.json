@@ -1,0 +1,499 @@
+{
+  "minimal": {
+    "valid": true,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "geo": {
+    "valid": true,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "GEO_AUTO",
+        "target_id": "geo"
+      },
+      "subscriptions": [],
+      "servers": [
+        {
+          "id": "a",
+          "name": "a",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "type": "ss",
+          "disabled": false
+        }
+      ],
+      "server_groups": [
+        {
+          "id": "ab",
+          "name": "ab",
+          "strategy": "ordered",
+          "server_ids": [
+            "a",
+            "b"
+          ]
+        }
+      ],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": [],
+      "geography": [
+        {
+          "id": "geo",
+          "countries": {
+            "de": {
+              "kind": "MESH",
+              "target_id": "inferit"
+            }
+          },
+          "default": {
+            "kind": "BLOCK"
+          }
+        }
+      ],
+      "mesh_endpoints": [
+        {
+          "id": "inferit",
+          "interface": "mesh0"
+        }
+      ],
+      "default_failover": {
+        "kind": "FALLBACK",
+        "targets": [
+          "ab",
+          "c"
+        ],
+        "final": "BLOCK"
+      }
+    }
+  },
+  "incomplete": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      }
+    }
+  },
+  "missing_mesh_target": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "MESH"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_geo_target": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "GEO_AUTO"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "recursive_geo": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "GEO_AUTO",
+        "target_id": "geo"
+      },
+      "subscriptions": [],
+      "servers": [
+        {
+          "id": "a",
+          "name": "a",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "type": "ss",
+          "disabled": false
+        }
+      ],
+      "server_groups": [
+        {
+          "id": "ab",
+          "name": "ab",
+          "strategy": "ordered",
+          "server_ids": [
+            "a",
+            "b"
+          ]
+        }
+      ],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": [],
+      "geography": [
+        {
+          "id": "geo",
+          "countries": {
+            "de": {
+              "kind": "MESH",
+              "target_id": "inferit"
+            }
+          },
+          "default": {
+            "kind": "GEO_AUTO",
+            "target_id": "geo"
+          }
+        }
+      ],
+      "mesh_endpoints": [
+        {
+          "id": "inferit",
+          "interface": "mesh0"
+        }
+      ],
+      "default_failover": {
+        "kind": "FALLBACK",
+        "targets": [
+          "ab",
+          "c"
+        ],
+        "final": "BLOCK"
+      }
+    }
+  },
+  "repeat": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "GEO_AUTO",
+        "target_id": "geo"
+      },
+      "subscriptions": [],
+      "servers": [
+        {
+          "id": "a",
+          "name": "a",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "b",
+          "name": "b",
+          "type": "ss",
+          "disabled": false
+        },
+        {
+          "id": "c",
+          "name": "c",
+          "type": "ss",
+          "disabled": false
+        }
+      ],
+      "server_groups": [
+        {
+          "id": "ab",
+          "name": "ab",
+          "strategy": "ordered",
+          "server_ids": [
+            "a",
+            "b"
+          ]
+        }
+      ],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": [],
+      "geography": [
+        {
+          "id": "geo",
+          "countries": {
+            "de": {
+              "kind": "MESH",
+              "target_id": "inferit"
+            }
+          },
+          "default": {
+            "kind": "BLOCK"
+          }
+        }
+      ],
+      "mesh_endpoints": [
+        {
+          "id": "inferit",
+          "interface": "mesh0"
+        }
+      ],
+      "default_failover": {
+        "kind": "FALLBACK",
+        "targets": [
+          "ab",
+          "ab"
+        ],
+        "final": "BLOCK"
+      }
+    }
+  },
+  "missing_subscriptions": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_servers": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_server_groups": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_wan_bindings": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_devices": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_device_groups": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_services": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "rule_sources": [],
+      "rules": []
+    }
+  },
+  "missing_rule_sources": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rules": []
+    }
+  },
+  "missing_rules": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": []
+    }
+  },
+  "null": {
+    "valid": false,
+    "profile": {
+      "schema_version": 1,
+      "id": "p",
+      "revision": 1,
+      "default_action": {
+        "kind": "DIRECT"
+      },
+      "subscriptions": [],
+      "servers": [],
+      "server_groups": [],
+      "wan_bindings": [],
+      "devices": [],
+      "device_groups": [],
+      "services": [],
+      "rule_sources": [],
+      "rules": null
+    }
+  }
+}

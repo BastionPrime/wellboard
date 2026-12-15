@@ -263,7 +263,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "config.apply"
       }
     }
   },
@@ -274,7 +275,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "config.rollback"
       }
     }
   },
@@ -300,7 +302,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "servers.check"
       }
     }
   },
@@ -311,7 +314,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "subscriptions.refresh"
       }
     }
   },
@@ -348,7 +352,26 @@
     "response": {
       "data": {
         "kind": "SERVER",
-        "target_id": "srv_1"
+        "target_id": "srv_1",
+        "primary": {
+          "kind": "SERVER",
+          "target_id": "srv_1"
+        },
+        "fallback": {
+          "kind": "BLOCK"
+        },
+        "rule_id": "rule_1",
+        "trace": [
+          {
+            "rule_id": "rule_1",
+            "matched": true,
+            "reason": "domain"
+          }
+        ],
+        "warnings": [],
+        "reason": "domain",
+        "available": true,
+        "wan": "wan1"
       }
     }
   },
@@ -380,7 +403,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "diagnostics.run"
       }
     }
   },
@@ -389,7 +413,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.export"
       }
     }
   },
@@ -398,7 +423,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.export_secrets"
       }
     }
   },
@@ -450,7 +476,8 @@
     "response": {
       "data": {
         "id": "task_1",
-        "state": "running"
+        "state": "running",
+        "method": "backup.import"
       }
     }
   },
@@ -464,7 +491,8 @@
         "state": "done",
         "result": {
           "healthy": true
-        }
+        },
+        "method": "diagnostics.run"
       }
     }
   },
@@ -504,7 +532,8 @@
     "response": {
       "data": {
         "state": "running",
-        "id": "task_2"
+        "id": "task_2",
+        "method": "config.abort"
       }
     }
   }

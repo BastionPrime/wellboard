@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestAT16Matrix(t *testing.T) {
+func TestACLMatrixUnit(t *testing.T) {
 	raw, err := os.ReadFile("../../openwrt/files/usr/share/rpcd/acl.d/wellboard.json")
 	if err != nil {
 		t.Fatal(err)
@@ -22,22 +22,25 @@ func TestAT16Matrix(t *testing.T) {
 	}
 	ex := loadExamples(t)
 	for role, rights := range acl {
-		g := grants{}
-		for _, name := range append(rights.Read.Ubus["wellboard"], rights.Write.Ubus["wellboard"]...) {
-			if _, ok := catalog[name]; !ok {
-				t.Fatal(name)
+		for access, methods := range map[string][]string{"read": rights.Read.Ubus["wellboard"], "write": rights.Write.Ubus["wellboard"]} {
+			g := grants{}
+			for _, name := range methods {
+				if _, ok := catalog[name]; !ok {
+					t.Fatal(name)
+				}
+				g[name] = true
 			}
-			g[name] = true
-		}
-		m := NewManager(g, nil)
-		for name, spec := range catalog {
-			if g[name] != (role == "wellboard-"+spec.Role) {
-				t.Fatal(role, name)
-			}
-			if !g[name] {
-				r := m.Call(context.Background(), testSID, name, ex[name].Request)
-				if r.Error == nil || r.Error.Code != "forbidden" {
+			m := NewManager(g, nil)
+			for name, spec := range catalog {
+				read := spec.Role == "read" || spec.Role == "connections" || spec.Role == "tasks"
+				if g[name] != (role == "wellboard-"+spec.Role && read == (access == "read")) {
 					t.Fatal(role, name)
+				}
+				if !g[name] {
+					r := m.Call(context.Background(), testSID, name, ex[name].Request)
+					if r.Error == nil || r.Error.Code != "forbidden" {
+						t.Fatal(role, name)
+					}
 				}
 			}
 		}

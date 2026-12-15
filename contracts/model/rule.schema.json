@@ -167,7 +167,9 @@
             "kind": {
               "enum": [
                 "SERVER",
-                "GROUP"
+                "GROUP",
+                "GEO_AUTO",
+                "MESH"
               ]
             },
             "target_id": {
@@ -188,9 +190,7 @@
               "enum": [
                 "DIRECT",
                 "BLOCK",
-                "BYPASS",
-                "GEO_AUTO",
-                "MESH"
+                "BYPASS"
               ]
             }
           },
@@ -240,6 +240,35 @@
           "required": [
             "kind",
             "target_id",
+            "final"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "FALLBACK"
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "final": {
+              "enum": [
+                "BLOCK",
+                "DIRECT"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "targets",
             "final"
           ]
         }

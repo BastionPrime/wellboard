@@ -1,0 +1,58 @@
+package model
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestProfileCorpus(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/model/profile-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]struct {
+		Valid   bool
+		Profile json.RawMessage
+	}
+	if err = json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range cases {
+		var p Profile
+		if (StrictJSON(c.Profile, &p) && p.Validate() == nil) != c.Valid {
+			t.Error(name)
+		}
+	}
+	var p Profile
+	if !StrictJSON(cases["geo"].Profile, &p) || p.Validate() != nil {
+		t.Fatal("geo")
+	}
+	for _, id := range []string{"unknown", "geo", "a"} {
+		p.Geography[0].Countries["de"] = RouteAction{"MESH", id}
+		if p.Validate() == nil {
+			t.Fatal(id)
+		}
+	}
+	p.Geography[0].Countries["de"] = RouteAction{"SERVER", "a"}
+	if p.Validate() == nil {
+		t.Fatal("primary repeated inside group")
+	}
+	p.Geography[0].Countries["de"] = RouteAction{"BLOCK", ""}
+	p.DefaultFailover.Targets = []string{"ab", "b"}
+	if p.Validate() == nil {
+		t.Fatal("expanded duplicate")
+	}
+	p.DefaultFailover.Targets = []string{"ab", "c"}
+	p.DefaultAction.TargetID = "inferit"
+	if p.Validate() == nil {
+		t.Fatal("mesh is not a geo policy")
+	}
+}
+func TestProfileCollections(t *testing.T) {
+	b, e := json.Marshal(Profile{Rules: List[Rule]{{}}, Services: List[Service]{{}}})
+	if e != nil || bytes.Contains(b, []byte("null")) {
+		t.Fatal(string(b), e)
+	}
+}

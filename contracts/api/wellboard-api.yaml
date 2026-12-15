@@ -1211,14 +1211,260 @@
             "failed"
           ]
         },
-        "result": {},
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Check"
+            },
+            {
+              "$ref": "#/$defs/Diagnostics"
+            },
+            {
+              "$ref": "#/$defs/Draft"
+            },
+            {
+              "$ref": "#/$defs/EncryptedBackup"
+            },
+            {
+              "$ref": "#/$defs/Profile"
+            },
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "$ref": "#/$defs/Transaction"
+            }
+          ]
+        },
         "error": {
           "$ref": "#/$defs/Fault"
+        },
+        "method": {
+          "enum": [
+            "config.apply",
+            "config.rollback",
+            "servers.check",
+            "subscriptions.refresh",
+            "diagnostics.run",
+            "backup.export",
+            "backup.export_secrets",
+            "backup.import",
+            "config.abort"
+          ]
         }
       },
       "required": [
         "id",
-        "state"
+        "state",
+        "method"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "running"
+            }
+          },
+          "required": [],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "error"
+                ]
+              },
+              {
+                "required": [
+                  "result"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "done"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "error"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "state": {
+              "const": "failed"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "result"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.apply"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.rollback"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "servers.check"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Check"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "subscriptions.refresh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Revision"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "diagnostics.run"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Diagnostics"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.export"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Profile"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.export_secrets"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/EncryptedBackup"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "backup.import"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Draft"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "config.abort"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Transaction"
+              }
+            }
+          }
+        }
       ]
     },
     "Status": {
@@ -1416,7 +1662,115 @@
       "$ref": "#/$defs/Revision"
     },
     "Route": {
-      "$ref": "../model/rule.schema.json#/$defs/RouteAction"
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "trace": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "rule_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+              },
+              "matched": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "rule_id",
+              "matched",
+              "reason"
+            ]
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "primary": {
+          "$ref": "../model/rule.schema.json#/$defs/RouteAction"
+        },
+        "fallback": {
+          "$ref": "../model/rule.schema.json#/$defs/RouteAction"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "wan": {
+          "type": "string"
+        },
+        "target_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+        }
+      },
+      "required": [
+        "kind",
+        "rule_id",
+        "trace",
+        "reason",
+        "warnings",
+        "primary",
+        "fallback",
+        "available",
+        "wan"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "SERVER",
+                "GROUP",
+                "GEO_AUTO",
+                "MESH"
+              ]
+            },
+            "target_id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+            }
+          },
+          "required": [
+            "target_id"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "DIRECT",
+                "BLOCK",
+                "BYPASS"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "target_id"
+            ]
+          }
+        }
+      ]
     }
   }
 }

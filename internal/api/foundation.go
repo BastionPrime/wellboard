@@ -158,7 +158,7 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	default:
 		return fault("busy")
 	}
-	task := c.Task{ID: model.NewID(), State: "running"}
+	task := c.Task{Method: method, ID: model.NewID(), State: "running"}
 	j := job{owner, method, task, time.Now().Add(5 * time.Minute)}
 	m.jobs[task.ID] = j
 	go func(j job) {
@@ -194,6 +194,9 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 			return answer(nil, err)
 		}
 		if reflect.TypeOf(data) != reflect.TypeOf(moduleTypes[name]) {
+			return fault("unavailable")
+		}
+		if route, ok := data.(c.Route); ok && (route.Reason == "" || route.Primary.Kind == "" || route.Fallback.Kind == "" || route.Kind == "") {
 			return fault("unavailable")
 		}
 		if page, ok := data.(c.Connections); ok && !validPage(page, r) {
