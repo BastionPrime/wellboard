@@ -206,7 +206,7 @@ func TestNikkiAfterRestart(t *testing.T) {
 	v := store.Vault{Root: filepath.Join(dir, "profiles")}
 	req, _ := decodeCall("config.save", catalog["config.save"], loadExamples(t)["config.save"].Request)
 	raw, _ := json.Marshal(req.Profile)
-	if err := apply.NewSafe(v, nikkiRuntime{}).Bootstrap(apply.Change{Plan: apply.Plan{Profile: raw}}, 1); err != nil {
+	if err := apply.NewSafe(v, nikkiRuntime{}, 0).Bootstrap(apply.Change{Plan: apply.Plan{Profile: raw}}, 1); err != nil {
 		t.Fatal(err)
 	}
 	paths := []string{filepath.Join(dir, "a.yaml"), filepath.Join(dir, "b.yaml")}
@@ -217,7 +217,7 @@ func TestNikkiAfterRestart(t *testing.T) {
 	}
 	g := grants{previewMethod: true, importMethod: true, "config.get": true, "config.save": true, "config.apply": true, "config.cancel": true, "config.confirm": true, "tasks.get": true}
 	boot := func() *Manager {
-		sm := apply.NewSafe(store.Vault{Root: v.Root}, nikkiRuntime{})
+		sm := apply.NewSafe(store.Vault{Root: v.Root}, nikkiRuntime{}, 0)
 		if err := sm.Recover(); err != nil {
 			t.Fatal(err)
 		}

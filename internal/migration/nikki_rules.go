@@ -2,11 +2,19 @@ package migration
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/nikki"
 )
+
+type NikkiRuleError struct {
+	Index  int
+	Reason string
+}
+
+func (e *NikkiRuleError) Error() string { return fmt.Sprintf("Nikki rule %d: %s", e.Index, e.Reason) }
 
 // StageNikkiRules builds a separate candidate, never merges into existing policy.
 // A missing terminal rule or an ambiguous conversion invalidates the entire set.
@@ -16,13 +24,13 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 	}
 	p := base
 	p.Rules = make(model.List[model.Rule], 0, len(rows)-1)
-	ops := map[string]string{"DOMAIN": "domain", "DOMAIN-SUFFIX": "suffix", "DOMAIN-KEYWORD": "keyword", "DST-PORT": "port", "SRC-PORT": "source_port", "NETWORK": "protocol", "SRC-IP-CIDR": "source_cidr", "IP-CIDR": "cidr"}
+	ops := map[string]string{"DOMAIN": "domain", "DOMAIN-SUFFIX": "suffix", "DOMAIN-KEYWORD": "keyword", "DST-PORT": "port", "SRC-PORT": "source_port", "NETWORK": "protocol", "SRC-IP-CIDR": "source_cidr", "IP-CIDR": "cidr", "IP-CIDR6": "cidr", "GEOIP": "geoip", "GEOSITE": "geosite", "PROCESS-NAME": "process_name"}
 	for i, r := range rows {
 		pos := i + 1
 		fail := func(reason string) (model.Profile, error) {
-			return model.Profile{}, fmt.Errorf("Nikki rule %d: %s", pos, reason)
+			return model.Profile{}, &NikkiRuleError{Index: pos, Reason: reason}
 		}
-		if r.Index != pos || r.NoResolve || r.Target == "" || strings.Contains(r.Target, ",") {
+		if r.Index != pos || (r.NoResolve && r.Type != "GEOIP") || r.Target == "" || strings.Contains(r.Target, ",") {
 			return fail("invalid position or unsupported modifier")
 		}
 		var action model.RouteAction
@@ -36,7 +44,7 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 		default:
 			action = targets[r.Target]
 			if action.Kind != "SERVER" && action.Kind != "GROUP" {
-				return fail("unmapped target")
+				return fail("target")
 			}
 		}
 		if r.Type == "MATCH" {
@@ -52,11 +60,37 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 		if pos == len(rows) {
 			return fail("missing final MATCH")
 		}
+		if r.Type == "PROCESS-NAME" && !model.ValidID(r.Value) {
+			return fail("process")
+		}
 		op := ops[r.Type]
-		if op == "" || r.Value == "" || strings.Count(r.Raw, ",") != 2 {
+		expected := 2
+		if r.NoResolve {
+			expected++
+		}
+		if op == "" || r.Value == "" || strings.Count(r.Raw, ",") != expected {
 			return fail("unsupported condition")
 		}
+		if op == "cidr" || op == "source_cidr" {
+			prefix, err := netip.ParsePrefix(r.Value)
+			if err != nil || prefix.Addr().Is4In6() || (r.Type == "IP-CIDR6" && !prefix.Addr().Is6()) {
+				return fail("invalid address family or prefix")
+			}
+		}
 		value := r.Value
+		if op == "geoip" || op == "geosite" {
+			if !model.ValidID(value) {
+				return fail("unsupported category selector")
+			}
+			if op == "geoip" {
+				value = strings.ToUpper(value)
+				if r.NoResolve {
+					op = "geoip_no_resolve"
+				}
+			} else {
+				value = strings.ToLower(value)
+			}
+		}
 		if op == "protocol" {
 			value = strings.ToLower(value)
 		}

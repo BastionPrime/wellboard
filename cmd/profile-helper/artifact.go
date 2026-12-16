@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/routing"
 	"github.com/wellboard/wellboard/internal/sources"
@@ -26,6 +27,7 @@ type binding struct {
 	Interface string `json:"interface"`
 }
 type coreArtifact struct {
+	Geo      *geodata.Snapshot     `json:"geo,omitempty"`
 	Rules    []string              `json:"rules"`
 	Routes   []route               `json:"wellboard-routes"`
 	Devices  map[netip.Addr]string `json:"devices"`
@@ -186,7 +188,15 @@ func (h helper) artifact(p model.Profile, c routing.CompileResult, pins map[stri
 	}
 	// Older confirmed snapshots pin even unused proxies. Verify those pins
 	// without adding the proxies to the new routing table.
+	if pins[ipPin] != "" || pins[sitePin] != "" {
+		a.Geo = &geodata.Snapshot{IP: pins[ipPin], Site: pins[sitePin]}
+	}
 	known := len(p.RuleSources)
+	for _, key := range []string{ipPin, sitePin} {
+		if _, ok := pins[key]; ok {
+			known++
+		}
+	}
 	for _, s := range p.Servers {
 		if s.Disabled || (s.Type != "vless" && s.Type != "hysteria2") {
 			continue

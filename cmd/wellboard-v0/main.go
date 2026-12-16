@@ -31,10 +31,14 @@ const runtimeDir = "/var/run/wellboard"
 const socket = runtimeDir + "/manager.sock"
 
 func manager(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages) (*api.Manager, error) {
+ return managerAt(access, v, rt, resolve, pages, 0)
+}
+
+func managerAt(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages, base uint64) (*api.Manager, error) {
 	if rt == nil || resolve == nil {
 		return nil, errors.New("runtime unavailable")
 	}
-	sm := apply.NewSafe(v, rt)
+	sm := apply.NewSafe(v, rt, base)
 	if err := sm.Recover(); err != nil {
 		return nil, err
 	}

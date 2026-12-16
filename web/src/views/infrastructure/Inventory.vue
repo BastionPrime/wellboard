@@ -8,11 +8,13 @@ import {
 } from 'vue-router'
 import { tr } from '../../i18n'
 import {
+  NikkiRuleError,
   problem,
   useManager,
   type Entity,
   type Profile,
 } from '../../stores/manager'
+import { groupIndex } from '../../groupMembers'
 import Sheet from '../../components/Sheet.vue'
 const route = useRoute(),
   router = useRouter(),
@@ -64,12 +66,15 @@ const includes = (r: Entity, v: string) =>
     .toLowerCase()
     .includes(v.toLowerCase())
 const filtered = computed(() => rows.value.filter((r) => includes(r, q.value)))
-const members = computed(
-  () =>
-    (sg ? m.profile?.servers : m.profile?.devices)?.filter((r) =>
-      includes(r, search.value),
-    ) || [],
-)
+const memberOptions = computed(() => {
+  const p = m.profile
+  if (!p) return []
+  if (!sg) return p.devices
+  return [...p.servers, ...p.server_groups.filter(g => g.id !== form.value?.id)]
+})
+const members = computed(() => memberOptions.value.filter(r => includes(r, search.value)))
+const memberNames = computed(() => new Map(memberOptions.value.map(x => [x.id, x.name])))
+const invalidGroup = computed(() => sg && !!form.value && !!m.profile && !groupIndex(m.profile, form.value).valid())
 const dirty = computed(
   () =>
     !!form.value &&
@@ -146,7 +151,7 @@ async function save() {
       return
     p[key].splice(i, 1)
   } else {
-    if (!item.name.trim()) return
+    if (!item.name.trim() || invalidGroup.value) return
     if (sub && (!item.url_ref || item.url_ref.includes('://'))) {
       error.value = tr('Нужна ссылка на секрет Manager, не URL', 'Use a Manager secret reference, not a URL')
       return
@@ -200,6 +205,38 @@ async function importNikki() {
     result.value = problem(e) + ' ' + (m.pendingRevision !== undefined
       ? tr(`Импорт сохранён в черновике r${m.pendingRevision}. Повторяем чтение.`, `Imported into draft r${m.pendingRevision}. Retrying read.`)
       : tr('Обновите предпросмотр.', 'Refresh the preview.'))
+  } finally {
+    busy.value = false
+  }
+}
+async function importRules() {
+  const revision = m.profile?.revision
+  if (!revision) return
+  busy.value = true
+  result.value = ''
+  try {
+    const count = await m.importNikkiRules(revision)
+    result.value = tr(`В черновике: ${count} правил и действие по умолчанию. Сеть не изменена.`,
+      `Draft: ${count} rules and the default action. Network unchanged.`)
+  } catch (e) {
+    if (e instanceof NikkiRuleError) {
+      const reasons: Record<string, string> = {
+        process: tr('Укажите имя процесса без пути и шаблонов.', 'Use a process name without paths or wildcards.'),
+        target: tr('Не найден сервер или группа с таким именем.', 'No matching server or group.'),
+        modifier: tr('Проверьте формат и модификаторы правила.', 'Check the rule format and modifiers.'),
+        match: tr('В конце списка требуется одно правило MATCH.', 'The list must end with one MATCH rule.'),
+        condition: tr('Проверьте тип условия и его значение.', 'Check the condition type and value.'),
+      }
+      result.value = tr(`Правило Nikki №${e.index}. ${reasons[e.reason]} Ничего не перенесено.`,
+        `Nikki rule ${e.index}. ${reasons[e.reason]} Nothing imported.`)
+      return
+    }
+    result.value = m.pendingRevision !== undefined
+      ? tr('Черновик сохранён. Ожидаем повторного чтения.', 'Draft saved. Waiting to read it again.')
+      : e instanceof Error && e.message === 'invalid'
+        ? tr('Проверьте типы правил и совпадение имён серверов и групп. Набор не перенесён.',
+          'Check rule types and server and group names. No rules imported.')
+        : problem(e)
   } finally {
     busy.value = false
   }
@@ -276,6 +313,17 @@ function move(ids: string[], i: number) {
       )
     }}
   </p>
+  <section class="card" v-if="sub && m.profile && m.can('rules.import_nikki') && m.can('config.save') && m.can('config.diff')">
+    <strong>{{ tr('Правила маршрутизации Nikki', 'Nikki routing rules') }}</strong>
+    <p v-if="m.profile.rules.length">{{ tr('В профиле уже есть правила. Импорт их не заменит.', 'Existing rules will not be overwritten.') }}</p>
+    <template v-else>
+      <p>{{ tr('Имена серверов и групп должны совпадать. Если хотя бы одно правило не поддерживается, импорт отменится целиком.',
+        'Server and group names must match. One unsupported rule cancels the entire import.') }}</p>
+      <button :disabled="busy || m.busy || !!form || m.pendingRevision !== undefined" @click="importRules">
+        {{ tr('Перенести правила в черновик', 'Import rules into draft') }}
+      </button>
+    </template>
+  </section>
   <p v-if="wan">
     {{
       tr(
@@ -394,9 +442,14 @@ function move(ids: string[], i: number) {
       >
       <template v-if="group && form[field]"
         ><h3>{{ tr('Состав', 'Members') }} · {{ form[field]?.length }}</h3>
+        <p v-if="invalidGroup" role="alert" class="alert">
+          {{ form.server_ids?.length
+            ? tr('Проверьте вложенные группы: цикл, повтор сервера, отсутствующий участник или более 16 уровней.', 'Check nested groups for cycles, repeated servers, missing members or more than 16 levels.')
+            : tr('Выберите сервер или группу.', 'Select a server or group.') }}
+        </p>
         <ol v-if="sg">
           <li v-for="(id, i) in form.server_ids" :key="id">
-            {{ id }}
+            {{ memberNames.get(id) || id }}
             <button v-if="i" @click="move(form.server_ids!, i)">
               ↑ {{ tr('Выше', 'Move up') }}
             </button>
@@ -409,6 +462,7 @@ function move(ids: string[], i: number) {
           ><input type="checkbox" v-model="form[field]" :value="x.id" />{{
             x.name
           }}
+          <span v-if="sg && x.server_ids">{{ tr('Группа', 'Group') }}</span>
           · {{ x.id }}</label
         ></template
       >
@@ -471,7 +525,7 @@ function move(ids: string[], i: number) {
             busy ||
             (dialog === 'delete'
               ? !!deps.length || confirm !== active?.name
-              : !dirty ||
+              : invalidGroup || !dirty ||
                 !form.name.trim() ||
                 (sub &&
                   !active &&

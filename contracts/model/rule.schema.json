@@ -164,6 +164,8 @@
                 "keyword",
                 "regex",
                 "geoip",
+                "geoip_no_resolve",
+                "process_name",
                 "geosite",
                 "ip",
                 "cidr",

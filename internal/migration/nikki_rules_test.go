@@ -2,6 +2,7 @@ package migration
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,76 @@ func TestStageNikkiRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	targets := map[string]model.RouteAction{"Lab": {Kind: "SERVER", TargetID: "edge"}}
+	t.Run("private without DNS", func(t *testing.T) {
+		candidate, err := StageNikkiRules(base, load("  - GEOIP,private,DIRECT,no-resolve\n  - MATCH,REJECT"), targets)
+		if err != nil || len(candidate.Rules) != 1 || candidate.Rules[0].Condition.Op != "geoip_no_resolve" || candidate.Rules[0].Condition.Value != "PRIVATE" {
+			t.Fatal(candidate, err)
+		}
+	})
+	t.Run("process name", func(t *testing.T) {
+		candidate, err := StageNikkiRules(base, load("  - PROCESS-NAME,bittorrent,DIRECT\n  - MATCH,REJECT"), targets)
+		if err != nil || len(candidate.Rules) != 1 || candidate.Rules[0].Condition.Op != "process_name" || candidate.Rules[0].Condition.Value != "bittorrent" {
+			t.Fatal(candidate, err)
+		}
+		raw, err := json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := routing.CompileV0(raw, nil, routing.Sources{})
+		if len(c.Errors) > 0 || c.CoreConfig.Rules[0] != "PROCESS-NAME,bittorrent,DIRECT" {
+			t.Fatal(c.Errors, c.CoreConfig.Rules)
+		}
+	})
+	t.Run("geo categories", func(t *testing.T) {
+		rows := load(`  - GEOSITE,category-ru,DIRECT
+  - GEOIP,ru,REJECT
+  - GEOIP,re-filter,Lab
+  - GEOSITE,google-gemini,Lab
+  - MATCH,REJECT
+`)
+		candidate, err := StageNikkiRules(base, rows, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(candidate.Rules) != 4 || candidate.DefaultAction.Kind != "BLOCK" {
+			t.Fatal(candidate)
+		}
+		for i, want := range []struct{ op, value, action, target string }{{"geosite", "category-ru", "DIRECT", ""}, {"geoip", "RU", "BLOCK", ""}, {"geoip", "RE-FILTER", "SERVER", "edge"}, {"geosite", "google-gemini", "SERVER", "edge"}} {
+			r := candidate.Rules[i]
+			if r.Priority != i+1 || r.Condition.Op != want.op || r.Condition.Value != want.value || r.Action.Kind != want.action || r.Action.TargetID != want.target {
+				t.Fatal(i, r)
+			}
+		}
+	})
+	t.Run("IPv6 destination and exception order", func(t *testing.T) {
+		rows := load(`  - IP-CIDR6,2001:db8:1::/48,DIRECT
+  - IP-CIDR6,2001:db8::/32,REJECT
+  - MATCH,DIRECT
+`)
+		candidate, err := StageNikkiRules(base, rows, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled := routing.CompileV0(raw, nil, routing.Sources{})
+		if len(compiled.Errors) != 0 {
+			t.Fatal(compiled.Errors)
+		}
+		for _, tc := range []struct{ ip, id, action string }{
+			{"2001:db8:1::1", "nikki_1", "DIRECT"},
+			{"2001:db8:2::1", "nikki_2", "BLOCK"},
+			{"2001:db9::1", "default", "DIRECT"},
+			{"192.0.2.1", "default", "DIRECT"},
+		} {
+			got := compiled.Simulate(routing.Flow{IP: netip.MustParseAddr(tc.ip), Protocol: "TCP", DstPort: 443})
+			if got.RuleID != tc.id || got.Action.Kind != tc.action {
+				t.Errorf("%s: %+v", tc.ip, got)
+			}
+		}
+	})
 	rows := load(`  - DOMAIN,local.example.org,DIRECT
   - DOMAIN-SUFFIX,example.org,Lab
   - DOMAIN-SUFFIX,example.org,REJECT
@@ -77,8 +148,15 @@ func TestStageNikkiRules(t *testing.T) {
 		t.Fatal("replaced existing policy")
 	}
 	for name, body := range map[string]string{
+		"geo-modifier":     "  - GEOSITE,google,DIRECT\n  - GEOSITE,private,DIRECT,no-resolve\n  - MATCH,REJECT",
+		"geo-inverse":      "  - GEOIP,!RU,DIRECT\n  - MATCH,REJECT",
+		"geo-attribute":    "  - GEOSITE,google@cn,DIRECT\n  - MATCH,REJECT",
+		"geo-special":      "  - GEOIP,lan,DIRECT\n  - MATCH,REJECT",
 		"unmapped":         "  - DOMAIN,example.org,Unknown\n  - MATCH,DIRECT",
 		"no-resolve":       "  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve\n  - MATCH,DIRECT",
+		"wrong-family":     "  - IP-CIDR6,192.0.2.0/24,DIRECT\n  - MATCH,REJECT",
+		"invalid-v6":       "  - DOMAIN,example.org,DIRECT\n  - IP-CIDR6,2001:db8::/129,REJECT\n  - MATCH,DIRECT",
+		"mapped-v6":        "  - IP-CIDR6,::ffff:192.0.2.0/120,REJECT\n  - MATCH,DIRECT",
 		"missing-final":    "  - DOMAIN,example.org,DIRECT",
 		"early-match":      "  - MATCH,DIRECT\n  - MATCH,REJECT",
 		"invalid-entry":    "  - false\n  - MATCH,DIRECT",

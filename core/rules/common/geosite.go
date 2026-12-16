@@ -12,6 +12,7 @@ import (
 )
 
 type GEOSITE struct {
+	snapshot router.DomainMatcher
 	Base
 	country    string
 	adapter    string
@@ -47,6 +48,9 @@ func (gs *GEOSITE) Payload() string {
 }
 
 func (gs *GEOSITE) GetDomainMatcher() (router.DomainMatcher, error) {
+	if gs.snapshot != nil {
+		return gs.snapshot, nil
+	}
 	matcher, err := geodata.LoadGeoSiteMatcher(gs.country)
 	if err != nil {
 		return nil, fmt.Errorf("load GeoSite data error, %w", err)
@@ -78,6 +82,9 @@ func NewGEOSITE(country string, adapter string) (*GEOSITE, error) {
 		return nil, err
 	}
 
+	if C.Path.ManagedGeo() {
+		geoSite.snapshot = matcher
+	}
 	log.Infoln("Finished initial GeoSite rule %s => %s, records: %d", country, adapter, matcher.Count())
 
 	return geoSite, nil

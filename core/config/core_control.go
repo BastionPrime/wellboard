@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/metacubex/mihomo/component/geodata"
 	"io"
 	"net/netip"
 	"regexp"
@@ -92,6 +93,7 @@ type binding struct {
 	Interface string `json:"interface"`
 }
 type artifact struct {
+	Geo      *geodata.Snapshot     `json:"geo,omitempty"`
 	Rules    []string              `json:"rules"`
 	Routes   []C.RouteInfo         `json:"wellboard-routes"`
 	Devices  map[netip.Addr]string `json:"devices"`
@@ -140,8 +142,13 @@ func (b binding) apply(p map[string]any) error {
 	return nil
 }
 
-// Routing only: do not run ParseRawConfig, which changes process globals even during validation.
+// Managed rules retain their own matchers. Rebuild the shared parser cache
+// once per candidate, never during a live routing decision.
 func (m CoreConfig) Compile(data []byte) (*Config, error) {
+	return m.compileWithVault(data, "/etc/wellboard/profiles")
+}
+
+func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) {
 	var a artifact
 	if fmt.Sprintf("%x", sha256.Sum256(data)) != m.SHA256 || strictJSON(data, &a) != nil || len(a.Rules) == 0 || len(a.Rules) != len(m.RuleIDs) || len(a.Routes) != len(a.Rules) || len(a.Proxies) != len(a.Bindings) {
 		return nil, invalid
@@ -174,6 +181,16 @@ func (m CoreConfig) Compile(data []byte) (*Config, error) {
 		}
 	}
 	cfg.Proxies["DIRECT"] = adapter.NewProxy(outbound.NewDirectWithOption(outbound.DirectOption{Name: "DIRECT", BasicOption: outbound.BasicOption{RoutingMark: ownMark}}))
+	if a.Geo != nil && !C.Path.ManagedGeo() {
+		return nil, invalid
+	}
+	if C.Path.ManagedGeo() {
+		finish, e := geodata.BeginSnapshot(root, a.Geo)
+		if e != nil {
+			return nil, e
+		}
+		defer finish()
+	}
 	cfg.Rules, err = parseRules(a.Rules, cfg.Proxies, nil, nil, "rules")
 	if err != nil || cfg.Rules[len(cfg.Rules)-1].RuleType() != C.MATCH {
 		return nil, invalid

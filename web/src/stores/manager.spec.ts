@@ -82,8 +82,9 @@ import { limits, mergePage, payload, type Connection, type Transaction } from '.
 import ru from '../locales/ru.json'
 import en from '../locales/en.json'
 
-it('bounds all 25 payloads in UTF-8 bytes', () => {
-  expect(Object.keys(limits)).toHaveLength(25)
+it('bounds all 26 payloads in UTF-8 bytes', () => {
+  expect(Object.keys(limits)).toHaveLength(26)
+  expect(limits['rules.import_nikki']).toBe(4096)
   expect(() => payload('routes.explain', { destination: 'я'.repeat(2048) })).toThrow('too_large')
 })
 it('pairs RPC and transaction translations', () => {
@@ -305,4 +306,29 @@ it('limits task wall time including slow reads', async () => {
     expect(await result).toBe('timeout')
     expect(request).toHaveBeenCalledTimes(12)
   } finally { vi.useRealTimers() }
+})
+
+it('reads the new draft even when MATCH is the only imported rule', async () => {
+  const m = useManager()
+  m.active = { revision: 1 } as import('./manager').Profile
+  m.grants.push('config.diff')
+  await expect(m.importNikkiRules(1)).rejects.toThrow('forbidden')
+  m.grants.push('rules.import_nikki')
+  await expect(m.importNikkiRules(2)).rejects.toThrow('conflict')
+  expect(request).not.toHaveBeenCalled()
+  request.mockResolvedValueOnce({ data: { revision: 2, rules: 0 } })
+    .mockResolvedValueOnce({ data: { draft: { revision: 2, rules: [], default_action: { kind: 'BLOCK' } } } })
+  expect(await m.importNikkiRules(1)).toBe(0)
+  expect(request.mock.calls).toEqual([['{"revision":1}'], ['{"revision":2}']])
+  expect(m.draft).toMatchObject({ revision: 2, default_action: { kind: 'BLOCK' } })
+  expect(m.active?.revision).toBe(1)
+})
+
+it('accepts only safe Nikki diagnostics', async () => {
+  const m = useManager()
+  m.grants.push('rules.import_nikki')
+  request.mockResolvedValueOnce({ error: { code: 'invalid', message: 'nikki:2:process' } })
+  await expect(m.call('rules.import_nikki', { revision: 1 })).rejects.toMatchObject({ index: 2, reason: 'process' })
+  request.mockResolvedValueOnce({ error: { code: 'invalid', message: 'nikki:2:private-canary' } })
+  await expect(m.call('rules.import_nikki', { revision: 1 })).rejects.toMatchObject({ message: 'invalid' })
 })

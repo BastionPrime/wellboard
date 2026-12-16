@@ -139,6 +139,16 @@ func (v Vault) object(key string, limit int64, output io.Writer) (int64, error) 
 	return n, nil
 }
 
+// PinSource uses the same durable object format and quota as Stage.
+func (v Vault) PinSource(data []byte) (string, error) {
+ if len(data)>sourceLimit {return "",ErrQuota}
+ if err:=os.MkdirAll(v.Root,dirMode);err!=nil {return "",err}
+ key:=Digest(data)
+ if _,err:=v.object(key,int64(len(data)),io.Discard);err==nil {return key,nil}
+ if err:=durable(v.Root,key,data);err!=nil {return "",err}
+ return key,nil
+}
+
 func (v Vault) Profile(s Snapshot) (json.RawMessage, error) {
 	var data bytes.Buffer
 	_, err := v.object(s.Digest, profileLimit, &data)

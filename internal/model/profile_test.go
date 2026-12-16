@@ -107,3 +107,29 @@ func TestStandalone(t *testing.T) {
 		t.Fatal("indirect mesh")
 	}
 }
+
+func TestNestedGroupValidation(t *testing.T) {
+	p := Profile{ID: "profile", SchemaVersion: 1, Revision: 1, DefaultAction: RouteAction{Kind: "GROUP", TargetID: "root"}, Servers: []ProfileServer{{ID: "fi", Name: "FI", Type: "vless"}, {ID: "nl", Name: "NL", Type: "vless"}, {ID: "vn", Name: "VN", Type: "vless"}}, ServerGroups: []ServerGroup{{ID: "root", Name: "Root", Strategy: "ordered", ServerIDs: []string{"eu", "vn"}}, {ID: "eu", Name: "Europe", Strategy: "fallback", ServerIDs: []string{"fi", "nl"}}}}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !StrictJSON(raw, &p) || !p.Standalone() {
+		t.Fatal("forward reference rejected")
+	}
+	if p.ServerGroups[0].ServerIDs[0] != "eu" {
+		t.Fatal("group flattened in profile")
+	}
+	p.DefaultFailover = &FailurePolicy{Kind: "FALLBACK", TargetID: "fi", Final: "BLOCK"}
+	if p.Validate() == nil {
+		t.Fatal("nested primary reused as reserve")
+	}
+	p.DefaultFailover = nil
+	p.DefaultAction = RouteAction{Kind: "DIRECT"}
+	for _, members := range [][]string{{"root"}, {"eu"}, {"unknown"}, {"fi", "fi"}, {"fi", "vn"}} {
+		p.ServerGroups[1].ServerIDs = members
+		if p.Validate() == nil {
+			t.Errorf("accepted invalid inactive branch %v", members)
+		}
+	}
+}

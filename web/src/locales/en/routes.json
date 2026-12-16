@@ -1,4 +1,6 @@
 {
+  "process_name": "Process name on router",
+  "geoip_no_resolve": "GeoIP without DNS lookup",
   "routes": "Routes",
   "table": "Table",
   "graph": "Graph",

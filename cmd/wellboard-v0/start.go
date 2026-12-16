@@ -111,7 +111,7 @@ func startRuntime(v store.Vault, rt apply.Local) (err error) {
 		return err
 	}
 	if fresh {
-		return apply.NewSafe(v, rt).Bootstrap(c, rev)
+		return apply.NewSafe(v, rt, 0).Bootstrap(c, rev)
 	}
 	return rt.Health(ctx, c.Plan)
 }

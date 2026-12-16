@@ -1,4 +1,6 @@
 {
+  "process_name": "Имя процесса на роутере",
+  "geoip_no_resolve": "GeoIP без DNS-запроса",
   "routes": "Маршруты",
   "table": "Таблица",
   "graph": "Граф",

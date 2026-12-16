@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/metacubex/mihomo/component/geodata"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/rules"
 	"github.com/metacubex/mihomo/rules/common"
 	"github.com/wellboard/wellboard/internal/apply"
@@ -28,12 +31,19 @@ var errSS = contracts.ErrUnsupportedSS
 
 type helper struct{ current, vault, artifacts, leases string }
 
+func configureGeo(dir string) {
+	log.SetLevel(log.SILENT)
+	C.SetManagedGeoDir(dir)
+	geodata.SetGeodataMode(true)
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println(version)
 		return
 	}
 	h := helper{"/etc/wellboard/sources", "/etc/wellboard/profiles", "/var/run/wellboard/artifacts", lan.LeaseFile}
+	configureGeo(h.current)
 	err := model.ErrProfile
 	if len(os.Args) == 5 && os.Args[1] == "transport" {
 		err = transport(os.Stdin, os.Stdout, os.Args[2], os.Args[3], os.Args[4])
@@ -85,7 +95,7 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			return check(a, body)
+			return h.check(a, body)
 		}
 		return json.NewEncoder(out).Encode(map[string]map[string]string{"sources": pins})
 	}
@@ -106,7 +116,7 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err = check(a, body); err != nil || op == "probe" {
+	if err = h.check(a, body); err != nil || op == "probe" {
 		return err
 	}
 	if err = os.MkdirAll(h.artifacts, 0700); err != nil {
@@ -133,6 +143,9 @@ func (h helper) run(op string, in io.Reader, out io.Writer) error {
 
 func (h helper) compile(p model.Profile, plan apply.Plan) (routing.CompileResult, error) {
 	s := routing.Sources{Servers: map[string]routing.Endpoint{}, Mesh: map[string]routing.Endpoint{}, Groups: map[string]routing.Pool{}, Lists: map[string]routing.Expr{}}
+	if err := h.categories(p, plan.Sources, &s); err != nil {
+		return routing.CompileResult{}, err
+	}
 	for _, x := range p.RuleSources {
 		list, err := h.pinned(plan.Sources[x.ID])
 		if err != nil {
@@ -228,11 +241,18 @@ func (h helper) project(p model.Profile, c routing.CompileResult, pins map[strin
 
 // Typed projection fixes the required keys and excludes additional properties.
 // Mirror WB-01 DecodeManifest without importing the separate Core module.
-func check(a artifacts, body []byte) error {
+func (h helper) check(a artifacts, body []byte) error {
 	m, n := a.Core, a.Network
 	var cfg coreArtifact
 	if len(body) > 8<<20 || json.Unmarshal(body, &cfg) != nil || len(cfg.Rules) == 0 || len(cfg.Rules) != len(m.RuleIDs) || m.SHA256 != store.Digest(body) || m.ConfigRef != m.SHA256 || m.SocketRef != "core" || !model.ValidID(m.ProfileID) || m.Revision == 0 || m.Revision > 9007199254740991 || n.ProfileID != m.ProfileID || n.Revision != m.Revision || !n.FailClosed || n.WAN == nil || n.Bypass == nil || n.Owned != 983040 || n.MWAN != 16128 || n.Mesh != 255 || n.MeshMode != "legacy_exact" {
 		return model.ErrProfile
+	}
+	if cfg.Geo != nil {
+		finish, err := geodata.BeginSnapshot(h.vault, cfg.Geo)
+		if err != nil {
+			return err
+		}
+		defer finish()
 	}
 	for i, line := range cfg.Rules {
 		typ, payload, target, params := common.ParseRulePayload(line, true)

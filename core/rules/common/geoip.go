@@ -16,6 +16,7 @@ import (
 )
 
 type GEOIP struct {
+	snapshot router.IPMatcher
 	Base
 	country     string
 	adapter     string
@@ -49,6 +50,9 @@ func (g *GEOIP) Match(metadata *C.Metadata, helper C.RuleMatchHelper) (bool, str
 		return g.isLan(ip), g.adapter
 	}
 
+	if g.snapshot != nil {
+		return g.snapshot.Match(ip), g.adapter
+	}
 	if geodata.GeodataMode() {
 		if g.isSourceIP {
 			if slices.Contains(metadata.SrcGeoIP, g.country) {
@@ -179,6 +183,9 @@ func (g *GEOIP) GetIPMatcher() (router.IPMatcher, error) {
 }
 
 func (g *GEOIP) getIPMatcher() (router.IPMatcher, error) {
+	if g.snapshot != nil {
+		return g.snapshot, nil
+	}
 	geoIPMatcher, err := geodata.LoadGeoIPMatcher(g.country)
 	if err != nil {
 		return nil, fmt.Errorf("[GeoIP] %w", err)
@@ -223,6 +230,9 @@ func NewGEOIP(country string, adapter string, isSrc, noResolveIP bool) (*GEOIP, 
 		geoIPMatcher, err := geoip.getIPMatcher() // test load
 		if err != nil {
 			return nil, err
+		}
+		if C.Path.ManagedGeo() {
+			geoip.snapshot = geoIPMatcher
 		}
 		log.Infoln("Finished initial GeoIP rule %s => %s, records: %d", country, adapter, geoIPMatcher.Count())
 	}

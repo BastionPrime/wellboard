@@ -85,7 +85,8 @@
     "write": {
       "ubus": {
         "wellboard": [
-          "subscriptions.import_nikki"
+          "subscriptions.import_nikki",
+          "rules.import_nikki"
         ]
       }
     }

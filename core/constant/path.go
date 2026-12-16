@@ -52,11 +52,16 @@ var Path = func() *path {
 }()
 
 type path struct {
+	managedGeoDir   string
 	homeDir         string
 	configFile      string
 	allowUnsafePath bool
 	safePaths       []string
 }
+
+// SetManagedGeoDir is set once at startup, independently of the runtime cache.
+func SetManagedGeoDir(dir string) { Path.managedGeoDir = dir }
+func (p *path) ManagedGeo() bool  { return p.managedGeoDir != "" }
 
 // SetHomeDir is used to set the configuration path
 func SetHomeDir(root string) {
@@ -191,6 +196,9 @@ func (p *path) Cache() string {
 }
 
 func (p *path) GeoIP() string {
+	if p.ManagedGeo() {
+		return p.GetAssetLocation(GeoipName)
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -210,6 +218,9 @@ func (p *path) GeoIP() string {
 }
 
 func (p *path) GeoSite() string {
+	if p.ManagedGeo() {
+		return p.GetAssetLocation(GeositeName)
+	}
 	files, err := os.ReadDir(p.homeDir)
 	if err != nil {
 		return ""
@@ -229,6 +240,9 @@ func (p *path) GeoSite() string {
 }
 
 func (p *path) GetAssetLocation(file string) string {
+	if p.ManagedGeo() && (file == GeoipName || file == GeositeName) {
+		return filepath.Join(p.managedGeoDir, file)
+	}
 	return P.Join(p.homeDir, file)
 }
 

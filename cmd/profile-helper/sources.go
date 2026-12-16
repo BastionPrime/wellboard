@@ -33,6 +33,13 @@ func regular(path string) (io.ReadCloser, error) {
 // WB-06 restores by digest, so publish the validated bytes before returning pins.
 func (h helper) resolve(p model.Profile) (map[string]string, error) {
 	pins := map[string]string{}
+	ips, sites := categoryTags(p)
+	if err := pinTags(h, pins, ipPin, "GeoIP.dat", ips); err != nil {
+		return nil, err
+	}
+	if err := pinTags(h, pins, sitePin, "GeoSite.dat", sites); err != nil {
+		return nil, err
+	}
 	if len(p.RuleSources) == 0 {
 		return pins, nil
 	}

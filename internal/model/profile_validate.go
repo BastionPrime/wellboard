@@ -76,10 +76,39 @@ func (p Profile) Validate() error {
 			return ErrProfile
 		}
 	}
-	groups := map[string][]string{}
+	byID := make(map[string]ServerGroup, len(p.ServerGroups))
 	for _, g := range p.ServerGroups {
-		groups[g.ID] = g.ServerIDs
-		if !add(g.ID, g.Name, "group") || len(g.ServerIDs) == 0 || !ValidID(g.Strategy) || !refs("server", g.ServerIDs) {
+		if !add(g.ID, g.Name, "group") || len(g.ServerIDs) == 0 || !ValidID(g.Strategy) {
+			return ErrProfile
+		}
+		byID[g.ID] = g
+	}
+	// Resolve forward references without changing the saved order or group IDs.
+	groups := make(map[string][]string, len(byID))
+	for _, g := range p.ServerGroups {
+		seen := map[string]bool{}
+		var visit func(string, int) bool
+		visit = func(id string, depth int) bool {
+			if seen[id] {
+				return false
+			}
+			seen[id] = true
+			if ids[id] == "server" {
+				groups[g.ID] = append(groups[g.ID], id)
+				return true
+			}
+			child, ok := byID[id]
+			if !ok || depth > 16 {
+				return false
+			}
+			for _, member := range child.ServerIDs {
+				if !visit(member, depth+1) {
+					return false
+				}
+			}
+			return true
+		}
+		if !visit(g.ID, 1) {
 			return ErrProfile
 		}
 	}
@@ -288,10 +317,10 @@ func (c Condition) valid(ids map[string]string, bypass bool, depth int, budget *
 		return ids[v] == "service"
 	case "domain", "suffix":
 		return ValidDomain(v)
-	case "keyword", "geosite":
+	case "keyword", "geosite", "process_name":
 		return ValidID(v)
-	case "geoip":
-		return len(v) == 2 && v[0] >= 'A' && v[0] <= 'Z' && v[1] >= 'A' && v[1] <= 'Z'
+	case "geoip", "geoip_no_resolve":
+		return ValidID(v) && !strings.EqualFold(v, "lan")
 	case "regex":
 		_, err := regexp.Compile(v)
 		return err == nil

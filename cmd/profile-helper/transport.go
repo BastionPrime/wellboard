@@ -20,6 +20,10 @@ func transport(in io.Reader, out io.Writer, profile, level, upstream string) err
 		return model.ErrProfile
 	}
 	cfg := map[string]any{"mode": "rule", "log-level": level, "ipv6": p.IPv6, "allow-lan": true, "tproxy-port": p.Port, "external-controller-unix": "/var/run/wellboard/core.sock", "rules": []string{"MATCH,REJECT"}}
+	if profile == "" {
+		cfg["geodata-mode"] = true
+		cfg["geo-auto-update"] = false
+	}
 	if p.Redirect != 0 {
 		cfg["redir-port"] = p.Redirect
 	}
@@ -28,7 +32,16 @@ func transport(in io.Reader, out io.Writer, profile, level, upstream string) err
 		if err != nil || !addr.IsGlobalUnicast() || addr.Zone() != "" {
 			return model.ErrProfile
 		}
-		cfg["dns"] = map[string]any{"enable": true, "ipv6": p.IPv6, "listen": fmt.Sprintf(":%d", p.DNS), "enhanced-mode": "redir-host", "nameserver": []string{upstream}}
+		dns := map[string]any{"enable": true, "ipv6": p.IPv6, "listen": fmt.Sprintf(":%d", p.DNS), "enhanced-mode": "redir-host", "nameserver": []string{upstream}}
+		if profile == "" {
+			// A shared origin IP cannot identify the requested domain on parallel connections.
+			dns["enhanced-mode"] = "fake-ip"
+			dns["fake-ip-range"] = "198.18.0.1/16"
+			if p.IPv6 {
+				dns["fake-ip-range6"] = "fdfe:dcba:9876::1/64"
+			}
+		}
+		cfg["dns"] = dns
 	}
 	if profile != "" {
 		if !regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`).MatchString(profile) {

@@ -101,25 +101,14 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 			chain = chain[1:]
 		}
 		var expanded []Action
+		visited := make(map[string]bool)
 		for _, a := range chain {
 			if a.Kind != Group {
 				expanded = append(expanded, a)
 				continue
 			}
-			pool, ok := c.sources.Groups[a.Target]
-			if !ok || len(pool.Members) == 0 || (!pool.Ordered || pool.Selected != "") && !slices.Contains(pool.Members, pool.Selected) {
-				return nil, fmt.Errorf("invalid group %s", a.Target)
-			}
-			c.Affected = append(c.Affected, "GROUP:"+a.Target)
-			if pool.Ordered {
-				if pool.Selected != "" && pool.Selected != pool.Members[0] {
-					return nil, fmt.Errorf("ordered group selection conflicts with order")
-				}
-				for _, member := range pool.Members {
-					expanded = append(expanded, Action{Server, member})
-				}
-			} else {
-				expanded = append(expanded, Action{Server, pool.Selected})
+			if err := c.expandGroup(a.Target, visited, &expanded); err != nil {
+				return nil, err
 			}
 		}
 		chain = expanded
@@ -189,4 +178,37 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 		out[cc] = result
 	}
 	return out, nil
+}
+
+// Only the selected branch participates in manual selection. An ordered
+// branch contributes its candidates in place, before the next fallback.
+func (c *CompileResult) expandGroup(id string, visited map[string]bool, out *[]Action) error {
+	pool, ok := c.sources.Groups[id]
+	_, server := c.sources.Servers[id]
+	if !ok || server || id == "" || len(pool.Members) == 0 || visited[id] {
+		return fmt.Errorf("invalid or repeated group %s", id)
+	}
+	visited[id] = true
+	c.Affected = append(c.Affected, "GROUP:"+id)
+	members := pool.Members
+	if pool.Ordered {
+		if pool.Selected != "" && pool.Selected != members[0] {
+			return fmt.Errorf("ordered group selection conflicts with order")
+		}
+	} else {
+		if pool.Selected == "" || !slices.Contains(members, pool.Selected) {
+			return fmt.Errorf("invalid selection in group %s", id)
+		}
+		members = []string{pool.Selected}
+	}
+	for _, member := range members {
+		if _, nested := c.sources.Groups[member]; nested {
+			if err := c.expandGroup(member, visited, out); err != nil {
+				return err
+			}
+		} else {
+			*out = append(*out, Action{Server, member})
+		}
+	}
+	return nil
 }

@@ -8,7 +8,7 @@ mkdir -p "$DIST"
 case $NAME in
 wellboard)
     DESC="WellBoard Client Manager and UI"
-    DEPS="ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket firewall4 kmod-nft-nat uhttpd-mod-ubus"
+    DEPS="ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-inet-diag firewall4 kmod-nft-nat uhttpd-mod-ubus"
     ;;
 wellboard-core)
     DESC="WellBoard Client routing core"

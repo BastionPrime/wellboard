@@ -22,7 +22,7 @@ define Package/wellboard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WellBoard Client Manager and UI
-  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket +firewall4 +kmod-nft-nat +uhttpd-mod-ubus
+  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket +kmod-inet-diag +firewall4 +kmod-nft-nat +uhttpd-mod-ubus
   EXTRA_DEPENDS:=wellboard-core (= $(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 

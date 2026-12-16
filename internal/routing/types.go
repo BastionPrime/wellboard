@@ -104,8 +104,13 @@ type Sources struct {
 	// Copied by Compile for simulation. Never serialized into profiles.
 	GeoIP   map[netip.Prefix]string
 	GeoSite map[string][]string
+	// Immutable category matchers, indexed by lowercase tag. Unlike countries,
+	// IP categories may overlap and are evaluated in policy order.
+	IPCategories   map[string]func(netip.Addr) bool
+	SiteCategories map[string]func(string) bool
 }
 type Flow struct {
+	Process                                      string
 	Device, Domain, Protocol, UnknownReason, MAC string
 	Source, IP                                   netip.Addr
 	SrcPort, DstPort                             uint16

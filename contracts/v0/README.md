@@ -1,6 +1,6 @@
 # WellBoard v0
 
-7 `*.schema.json` files, `api/errors.json`, `api/wellboard-api.yaml`, 3 fixtures in `fixtures/`. 25 RPC methods declared, not necessarily implemented. `model/profile-cases.json` is the shared Go and Python validation corpus. Schema covers structure; Go additionally checks references, expression budgets and expanded server uniqueness.
+7 `*.schema.json` files, `api/errors.json`, `api/wellboard-api.yaml`, 3 fixtures in `fixtures/`. 26 RPC methods declared, not necessarily implemented. `model/profile-cases.json` is the shared Go and Python validation corpus. Schema covers structure; Go additionally checks references, expression budgets and expanded server uniqueness.
 
 Install the manager binary as `/usr/libexec/rpcd/wellboard` (symlink) and start `wellboard serve` as root. No TCP listener. LuCI calls object `wellboard`, method key from `methods.json`, with `{payload: JSON.stringify(request)}` via its authenticated same-origin RPC client. Never supply the SID from page data: uhttpd injects `ubus_rpc_session`. Use LuCI CSRF protections. Manager checks `session.access` for every call via local uhttpd `/ubus` (no redirects). No fallback after denial. Grant `wellboard-<role>` and also `wellboard-tasks` to poll async methods.
 
@@ -11,6 +11,8 @@ Every method returns `{data: RESPONSE}` or `{error:{code: CODE}}` (unknown_metho
 `subscriptions.preview_nikki` takes `{}` with the dedicated wellboard-import grant. Local discovery only: unique HTTP(S) URL count, ordinal names and skipped file count (invalid or unsafe files; missing files ignored). No import, draft, refresh or apply.
 
 `subscriptions.import_nikki` takes the session-bound preview id and expected revision. Requires wellboard-nikki-import, preview and config.save. Returns revision and added count. Only the shared draft changes; cancel drops staged URLs. Explicit apply persists private URLs before profile publication. No refresh permission is granted.
+
+`rules.import_nikki` takes the expected revision and requires wellboard-nikki-import and config.save. Stages supported rules into an empty policy, preserving pending subscriptions. Requires a final MATCH (excluded from the returned rule count). Unknown or ambiguous targets and unsupported rows reject the entire batch. No apply.
 
 config.get reads active; save sends expected revision both outside and inside the profile, returns new shared draft revision. Subsequent diff/cancel/apply use that revision. Import creates a draft; changing subscriptions additionally requires subscriptions.refresh. Rollback uses active revision. Store must atomically compare base and advance revision after confirmed apply/rollback. Draft and task state are volatile. Normal export is the public Profile, never Server.Raw.
 

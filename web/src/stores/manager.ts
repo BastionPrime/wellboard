@@ -36,7 +36,7 @@ import { payload, type Method, type Args, type ResponseData, type AsyncMethod, t
 export type { Flow }
 interface Reply {
   data?: unknown
-  error?: { code: string }
+  error?: { code: string; message?: string }
 }
 interface Rpc {
   declare(opts: Record<string, unknown>): (...args: string[]) => Promise<Reply>
@@ -67,6 +67,9 @@ async function bounded<T>(pending: Promise<T>, ms = rpcLimit): Promise<T> {
   } finally { clearTimeout(timer) }
 }
 let rpc: Rpc | undefined
+export class NikkiRuleError extends Error {
+  constructor(readonly index: number, readonly reason: string) { super('invalid') }
+}
 export function problem(e: unknown) {
   const code = e instanceof Error ? e.message : ''
   return t('rpc.' + (['unknown_method','forbidden','invalid','too_large','conflict','unavailable','busy','timeout'].includes(code) ? code : 'unavailable'))
@@ -163,6 +166,10 @@ export const useManager = defineStore('manager', {
       }
       if (generation !== this.generation) throw Error('forbidden')
       if (reply.error?.code === 'forbidden') this.clear()
+      if (method === 'rules.import_nikki' && reply.error?.code === 'invalid' && typeof reply.error.message === 'string') {
+        const detail = /^nikki:([1-9][0-9]{0,8}):(process|target|match|modifier|condition)$/.exec(reply.error.message)
+        if (detail) throw new NikkiRuleError(Number(detail[1]), detail[2])
+      }
       if (reply.error || reply.data == null)
         throw Error(reply.error?.code || 'invalid')
       return reply.data as ResponseData<M>
@@ -304,28 +311,39 @@ export const useManager = defineStore('manager', {
       }
     },
     async importNikki(id: string, revision: number) {
+      return this.stageNikki(revision, { id })
+    },
+    async importNikkiRules(revision: number) {
+      return this.stageNikki(revision, null)
+    },
+    async stageNikki(revision: number, sources: { id: string } | null) {
       if (this.busy || this.pendingRevision !== undefined) throw Error('busy')
-      if (!this.can('config.save') || !this.can('config.diff') || !this.can('subscriptions.preview_nikki')) throw Error('forbidden')
+      if (!this.can('config.save') || !this.can('config.diff') || (sources && !this.can('subscriptions.preview_nikki'))) throw Error('forbidden')
       if (this.profile?.revision !== revision) throw Error('conflict')
       const generation = this.generation
       this.busy = true
       this.txEpoch++
       try {
-        const result = await this.call('subscriptions.import_nikki', { revision, id })
+        const result = sources
+          ? await this.call('subscriptions.import_nikki', { revision, id: sources.id })
+          : await this.call('rules.import_nikki', { revision })
         if (generation !== this.generation) throw Error('forbidden')
-        if (!Number.isSafeInteger(result.added) || result.added < 0 || !Number.isSafeInteger(result.revision) ||
-            (result.added === 0 ? result.revision !== revision : result.revision <= revision)) throw Error('invalid')
-        if (result.added) {
-          this.validated = null
-          this.draft = null
-          this.pendingRevision = result.revision
-          remember(result.revision)
-          const diff = await this.call('config.diff', { revision: result.revision })
-          if (generation !== this.generation) throw Error('forbidden')
-          if (diff.draft?.revision !== result.revision) throw Error('invalid')
-          this.setDraft(diff.draft)
+        const count = 'added' in result ? result.added : result.rules
+        if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(result.revision)) throw Error('invalid')
+        if (sources && count === 0) {
+          if (result.revision !== revision) throw Error('invalid')
+          return 0
         }
-        return result.added
+        if (result.revision <= revision) throw Error('invalid')
+        this.validated = null
+        this.draft = null
+        this.pendingRevision = result.revision
+        remember(result.revision)
+        const diff = await this.call('config.diff', { revision: result.revision })
+        if (generation !== this.generation) throw Error('forbidden')
+        if (diff.draft?.revision !== result.revision) throw Error('invalid')
+        this.setDraft(diff.draft)
+        return count
       } finally {
         if (generation === this.generation) this.busy = false
       }

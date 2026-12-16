@@ -4,6 +4,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "message": {
+      "type": "string",
+      "maxLength": 256
+    },
     "code": {
       "enum": [
         "unknown_method",

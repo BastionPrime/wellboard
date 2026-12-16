@@ -1,3 +1,4 @@
+import { groupIndex } from '../../groupMembers'
 export type Item = { id: string; name: string; disabled?: boolean }
 export const fields = [
   'device',
@@ -12,6 +13,8 @@ export const fields = [
   'regex',
   'geosite',
   'geoip',
+  'geoip_no_resolve',
+  'process_name',
   'ip',
   'port',
   'source_port',
@@ -228,7 +231,8 @@ export function valid(k: string, v: string) {
       v.length <= 253 &&
       v.split('.').every((x) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i.test(x))
     )
-  if (k === 'geoip') return /^[A-Z]{2}$/.test(v)
+  if (k === 'process_name' || k === 'geoip' || k === 'geoip_no_resolve' || k === 'geosite')
+    return /^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(v) && !(k !== 'geosite' && v.toLowerCase() === 'lan')
   if (k === 'protocol') return ['tcp', 'udp'].includes(v)
   if (k === 'regex') {
     try {
@@ -256,11 +260,15 @@ function failureOK(p:Profile, primary:Action, f:Action) {
   if (f.kind !== 'FALLBACK') return ['DIRECT','BLOCK'].includes(f.kind) && !f.targets && !f.target_id && !f.final
   if ((f.targets && f.target_id) || !['BLOCK','DIRECT'].includes(f.final ?? '')) return false
   const ids = f.targets ?? [f.target_id ?? '']
-  const seen = new Set([primary.target_id, ...(p.server_groups.find(g=>g.id===primary.target_id)?.server_ids ?? [])])
+  const index = groupIndex(p)
+  const primaryMembers = primary.kind === 'GROUP' || primary.kind === 'SERVER'
+    ? index.expand(primary.target_id ?? '') : []
+  if (!primaryMembers) return false
+  const seen = new Set(primaryMembers)
   return ids.length > 0 && ids.every(id => {
     if (!target(p,{kind:'FALLBACK',target_id:id})) return false
-    const members = p.server_groups.find(g=>g.id===id)?.server_ids ?? [id]
-    if (!members.length || members.some(x=>seen.has(x))) return false
+    const members = index.expand(id)
+    if (!members?.length || members.some(x=>seen.has(x))) return false
     members.forEach(x=>seen.add(x))
     return true
   })

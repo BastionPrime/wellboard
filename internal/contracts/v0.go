@@ -15,6 +15,11 @@ type NikkiImport struct {
 	Added    int    `json:"added"`
 }
 
+type NikkiRules struct {
+	Revision uint64 `json:"revision"`
+	Rules    int    `json:"rules"`
+}
+
 type NikkiPreview struct {
 	ID      string   `json:"id"`
 	Unique  int      `json:"unique"`

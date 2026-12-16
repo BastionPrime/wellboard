@@ -12,10 +12,24 @@ type loader struct {
 }
 
 func (l *loader) LoadGeoSite(list string) ([]*router.Domain, error) {
+	if snap := currentSnapshot.Load(); snap != nil {
+		loader, err := getGeoDataLoaderImplementation("standard")
+		if err != nil {
+			return nil, err
+		}
+		return loader.LoadSiteByBytes(snap.site, list)
+	}
 	return l.LoadSiteByPath(C.GeositeName, list)
 }
 
 func (l *loader) LoadGeoIP(country string) ([]*router.CIDR, error) {
+	if snap := currentSnapshot.Load(); snap != nil {
+		loader, err := getGeoDataLoaderImplementation("standard")
+		if err != nil {
+			return nil, err
+		}
+		return loader.LoadIPByBytes(snap.ip, country)
+	}
 	return l.LoadIPByPath(C.GeoipName, country)
 }
 

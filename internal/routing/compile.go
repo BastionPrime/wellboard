@@ -13,6 +13,8 @@ import (
 func Compile(p Profile, inv Inventory, s Sources) CompileResult {
 	s.GeoIP = maps.Clone(s.GeoIP)
 	s.GeoSite = maps.Clone(s.GeoSite)
+	s.IPCategories = maps.Clone(s.IPCategories)
+	s.SiteCategories = maps.Clone(s.SiteCategories)
 	for tag, domains := range s.GeoSite {
 		s.GeoSite[tag] = slices.Clone(domains)
 	}

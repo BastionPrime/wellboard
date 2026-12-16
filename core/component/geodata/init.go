@@ -87,7 +87,26 @@ func downloadToPath(url string, path string) (err error) {
 	return err
 }
 
+// Managed databases are read-only. Validate the requested category in the
+// matcher loader, not a hard-coded CN category that may legitimately be absent.
+func checkManagedFile(path string) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 128<<20 {
+		return fmt.Errorf("invalid managed geodata file")
+	}
+	return nil
+}
+
 func InitGeoSite() error {
+	if currentSnapshot.Load() != nil {
+		return nil
+	}
+	if C.Path.ManagedGeo() {
+		return checkManagedFile(C.Path.GeoSite())
+	}
 	geoSiteEnable.Store(true)
 	initGeoSiteMutex.Lock()
 	defer initGeoSiteMutex.Unlock()
@@ -115,6 +134,15 @@ func InitGeoSite() error {
 }
 
 func InitGeoIP() error {
+	if currentSnapshot.Load() != nil {
+		return nil
+	}
+	if C.Path.ManagedGeo() {
+		if !GeodataMode() {
+			return fmt.Errorf("managed GeoIP requires dat mode")
+		}
+		return checkManagedFile(C.Path.GeoIP())
+	}
 	geoIpEnable.Store(true)
 	initGeoIPMutex.Lock()
 	defer initGeoIPMutex.Unlock()

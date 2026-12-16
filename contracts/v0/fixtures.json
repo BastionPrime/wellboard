@@ -590,5 +590,16 @@
         "added": 2
       }
     }
+  },
+  "rules.import_nikki": {
+    "request": {
+      "revision": 1
+    },
+    "response": {
+      "data": {
+        "revision": 2,
+        "rules": 4
+      }
+    }
   }
 }

@@ -132,6 +132,10 @@ func main() {
 		C.SetHomeDir(homeDir)
 	}
 
+	if os.Getenv("WB_MANAGED_GEO") == "1" {
+		C.SetManagedGeoDir("/etc/wellboard/sources")
+		geodataMode = true
+	}
 	if geodataMode {
 		geodata.SetGeodataMode(true)
 	}

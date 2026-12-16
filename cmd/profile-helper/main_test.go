@@ -78,7 +78,7 @@ func TestAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := read(t, filepath.Join(h.artifacts, a.Core.ConfigRef+".json"))
-	if !bytes.Contains(body, []byte(`"wellboard-routes"`)) || check(a, body) != nil || !slices.Equal(a.Network.WAN, []string{"w1", "w2"}) {
+	if !bytes.Contains(body, []byte(`"wellboard-routes"`)) || h.check(a, body) != nil || !slices.Equal(a.Network.WAN, []string{"w1", "w2"}) {
 		t.Fatal(a)
 	}
 	// The acceptance fixture declares BLOCK for unavailable ss endpoints.
@@ -114,7 +114,7 @@ func TestAcceptance(t *testing.T) {
 		}
 	}
 	a.Core.RuleIDs[0] = "!"
-	if check(a, body) == nil {
+	if h.check(a, body) == nil {
 		t.Fatal("bad rule id")
 	}
 }
@@ -331,7 +331,7 @@ func TestCoreRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	vault := store.Vault{Root: h.vault}
-	m := apply.NewSafe(vault, rt)
+	m := apply.NewSafe(vault, rt, 0)
 	if err = m.Bootstrap(base, 10); err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +411,7 @@ func TestCoreRollback(t *testing.T) {
 	}
 	recoverAt := func(t *testing.T, rev uint64) {
 		t.Helper()
-		m = apply.NewSafe(vault, rt)
+		m = apply.NewSafe(vault, rt, 0)
 		if err := m.Recover(); err != nil {
 			t.Fatal(err)
 		}
@@ -473,7 +473,7 @@ func TestCoreRollback(t *testing.T) {
 			}
 			return b, n, e
 		}
-		m = apply.NewSafe(vault, rt)
+		m = apply.NewSafe(vault, rt, 0)
 		st, err := m.Begin(26, next, true)
 		if calls != 3 || !errors.Is(err, coreclient.ErrManifestUnavailable) || st.State != "RECOVERY_REQUIRED" {
 			t.Fatal(calls, st, err)

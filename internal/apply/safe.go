@@ -65,11 +65,13 @@ type SafeManager struct {
 	checkpoint func(string)
 }
 
-func NewSafe(v store.Vault, r Runtime) *SafeManager {
+func NewSafe(v store.Vault, r Runtime, base uint64) *SafeManager {
 	m := &SafeManager{vault: v, runtime: r, window: time.Minute}
-	m.status.Store(&Status{State: "DRAFT"})
+	m.status.Store(&Status{ID: "bootstrap", BaseRevision: base, Revision: base, State: "DRAFT"})
 	return m
 }
+
+func (m *SafeManager) Base() uint64 { return m.status.Load().Revision }
 
 func (m *SafeManager) Status() Status {
 	s := *m.status.Load()

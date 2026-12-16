@@ -45,7 +45,7 @@ func candidate(i int) Change {
 func baseline(t *testing.T) (*SafeManager, *stubRuntime) {
 	t.Helper()
 	r := new(stubRuntime)
-	m := NewSafe(store.Vault{Root: t.TempDir()}, r)
+	m := NewSafe(store.Vault{Root: t.TempDir()}, r, 0)
 	if err := m.Bootstrap(candidate(1), 1); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSafeRestart(t *testing.T) {
 		t.Fatal(e)
 	}
 	m.timer.Stop()
-	m = NewSafe(m.vault, r)
+	m = NewSafe(m.vault, r, 0)
 	if err := m.Recover(); err != nil || !strings.Contains(r.installed, "p1") {
 		t.Fatal(err, r.installed)
 	}

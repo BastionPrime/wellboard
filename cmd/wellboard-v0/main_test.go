@@ -38,7 +38,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("fixture URL")
 	}
 	b = bytes.ReplaceAll(b, []byte(`"source1"`), []byte(`"`+ref+`"`))
-	if e = apply.NewSafe(v, mock{}).Bootstrap(apply.Change{Plan: apply.Plan{Profile: b}}, 1); e != nil {
+	if e = apply.NewSafe(v, mock{}, 0).Bootstrap(apply.Change{Plan: apply.Plan{Profile: b}}, 1); e != nil {
 		t.Fatal(e)
 	}
 	m, e := manager(mock{}, v, mock{}, func(context.Context, model.Profile) (apply.Change, error) { return apply.Change{}, nil }, nil)

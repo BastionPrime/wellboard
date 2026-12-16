@@ -3,7 +3,7 @@ import type { Entity, Profile } from './stores/manager'
 type Server = Entity
 type Rule = Entity
 type RouteAction = NonNullable<Entity['action']>
-export type Fault = {code: "unknown_method"|"forbidden"|"invalid"|"too_large"|"conflict"|"unavailable"|"busy"|"timeout"}
+export type Fault = {message?: string; code: "unknown_method"|"forbidden"|"invalid"|"too_large"|"conflict"|"unavailable"|"busy"|"timeout"}
 export type Transaction = {deadline?: string; id: string; profile_id: string; base_revision: number; revision: number; state: "DRAFT"|"VALIDATING"|"PREPARED"|"APPLYING"|"HEALTH_CHECK"|"WAITING_CONFIRMATION"|"COMMITTED"|"ROLLING_BACK"|"ROLLED_BACK"|"RECOVERY_REQUIRED"; started_at: string; completed_at?: string}
 export type Connection = {revision?: number; action?: string; reason?: string; id: string; device_id: string; source_ip: string; source_port: number; destination_ip: string; destination_port: number; domain?: string; protocol: "tcp"|"udp"; family: 4|6; rule_id: string; rule_name: string; server_id: string|""; wan: string; failure_action: string; bytes: number; bytes_per_second: number; duration_ms: number; state: string}
 export type NikkiPreview = {id: string; unique: number; skipped: number; names: string[]}
@@ -23,6 +23,7 @@ export type Route = {kind: string; rule_id: string; trace: Array<{rule_id: strin
 export interface Requests {
   'subscriptions.preview_nikki': Record<string, never>
   'subscriptions.import_nikki': {revision: number; id: string}
+  'rules.import_nikki': {revision: number},
   'status': Record<string, never>
   'config.get': Record<string, never>
   'config.validate': {profile: Profile}
@@ -50,6 +51,7 @@ export interface Requests {
 export interface Results {
   'subscriptions.preview_nikki': NikkiPreview
   'subscriptions.import_nikki': {revision: number; added: number}
+  'rules.import_nikki': {revision: number; rules: number},
   'status': Status
   'config.get': Profile
   'config.validate': Valid
@@ -77,6 +79,7 @@ export interface Results {
 export const limits = {
   'subscriptions.preview_nikki': 4096,
   'subscriptions.import_nikki': 4096,
+  'rules.import_nikki': 4096,
   'status': 4096,
   'config.get': 4096,
   'config.validate': 524288,

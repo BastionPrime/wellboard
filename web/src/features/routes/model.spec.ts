@@ -20,6 +20,12 @@ import { rebase, compare, remaining } from '../changes/manager'
 import { presets, parse, install, template, usage } from '../catalog/data'
 
 describe('WB-08', () => {
+  it('accepts named data categories but rejects unsupported selectors', () => {
+    for (const tag of ['RU', 'private', 're-filter', 'ru-blocked']) expect(valid('geoip', tag)).toBe(true)
+    expect(valid('geosite', 'google-gemini')).toBe(true)
+    for (const tag of ['!RU', 'LAN', 'a/b', 'a'.repeat(65)]) expect(valid('geoip', tag)).toBe(false)
+    expect(valid('geosite', 'google@cn')).toBe(false)
+  })
   beforeEach(() => setActivePinia(createPinia()))
   it('imports flat v0 selectors without mutating their source', () => {
     const flat = {

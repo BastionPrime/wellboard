@@ -157,12 +157,25 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 		n.positive = "DOMAIN-REGEX," + v
 		guard = hostKnown
 	case "geosite":
-		if len(c.sources.GeoSite[v]) == 0 || !tag.MatchString(v) {
+		if !tag.MatchString(v) || (c.sources.SiteCategories[strings.ToLower(v)] == nil && len(c.sources.GeoSite[v]) == 0) {
 			return nil, bad
 		}
 		n.positive = "GEOSITE," + v
 		guard = hostKnown
+	case "geoip_no_resolve":
+		if !tag.MatchString(v) || c.sources.IPCategories[strings.ToLower(v)] == nil {
+			return nil, bad
+		}
+		n.value = strings.ToUpper(v)
+		// Keep the modifier inside a subrule so the outer target remains last.
+		n.positive = "AND,((GEOIP," + n.value + ",no-resolve))"
 	case "geoip":
+		if c.sources.IPCategories[strings.ToLower(v)] != nil && tag.MatchString(v) {
+			n.value = strings.ToUpper(v)
+			n.positive = "GEOIP," + n.value
+			guard = ipKnown
+			break
+		}
 		if len(c.sources.GeoIP) == 0 || !countryCode.MatchString(v) {
 			return nil, bad
 		}
@@ -188,6 +201,11 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 			guard = ipKnown
 			n.positive = "IP-CIDR," + n.value
 		}
+	case "process_name":
+		if len(v) > 64 || !plain.MatchString(strings.ToLower(v)) || strings.ContainsAny(v[:1], "_.-") {
+			return nil, bad
+		}
+		n.positive = "PROCESS-NAME," + v
 	case "protocol":
 		n.value = strings.ToUpper(v)
 		if n.value != "TCP" && n.value != "UDP" {
@@ -279,6 +297,8 @@ func (n *node) match(f Flow, c *CompileResult, country string) truth {
 			return known(f.Device == n.value)
 		}
 		return known(slices.Contains(c.NetworkPlan.Groups[n.value], f.Device))
+	case "process_name":
+		return known(strings.EqualFold(f.Process, n.value))
 	case "protocol":
 		if f.Protocol == "" {
 			return unknown
@@ -302,7 +322,18 @@ func (n *node) match(f Flow, c *CompileResult, country string) truth {
 			return unknown
 		}
 		return known(n.prefix.Contains(a))
+	case "geoip_no_resolve":
+		if !f.IP.IsValid() {
+			return no
+		}
+		return known(c.sources.IPCategories[strings.ToLower(n.value)](f.IP.Unmap()))
 	case "geoip":
+		if match := c.sources.IPCategories[strings.ToLower(n.value)]; match != nil {
+			if !f.IP.IsValid() {
+				return unknown
+			}
+			return known(match(f.IP.Unmap()))
+		}
 		if country == "" || !f.IP.IsValid() {
 			return unknown
 		}
@@ -321,6 +352,9 @@ func (n *node) match(f Flow, c *CompileResult, country string) truth {
 	case "regex":
 		return known(n.regex.MatchString(f.Domain))
 	case "geosite":
+		if match := c.sources.SiteCategories[strings.ToLower(n.value)]; match != nil {
+			return known(match(f.Domain))
+		}
 		for _, s := range c.sources.GeoSite[n.value] {
 			if suffix(f.Domain, domain(s)) {
 				return yes

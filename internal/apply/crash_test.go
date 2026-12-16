@@ -15,7 +15,7 @@ import (
 func TestCrash(t *testing.T) {
 	if phase := os.Getenv("WB_CRASH_PHASE"); phase != "" {
 		r := &stubRuntime{}
-		m := NewSafe(store.Vault{Root: os.Getenv("WB_VAULT")}, r)
+		m := NewSafe(store.Vault{Root: os.Getenv("WB_VAULT")}, r, 0)
 		m.checkpoint = func(name string) {
 			if name == phase {
 				os.Exit(77)
@@ -60,7 +60,7 @@ func TestCrash(t *testing.T) {
 				t.Fatalf("%s %v", out, e)
 			}
 			for n := 0; n < 2; n++ {
-				fresh := NewSafe(m.vault, r)
+				fresh := NewSafe(m.vault, r, 0)
 				if err := fresh.Recover(); err != nil {
 					t.Fatal(err)
 				}
