@@ -19,6 +19,7 @@ permissions:
 
 env:
   GO_IMAGE: golang:1.23-alpine
+  PKG_VERSION: 0.1.0
   PKG_RELEASE: '1'
 
 jobs:
@@ -28,35 +29,80 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openwrt_arch: [aarch64_cortex-a53, aarch64_generic, x86_64, arm_cortex-a7_neon-vfpv4, mipsel_24kc]
+        include:
+          - openwrt_arch: aarch64_cortex-a53
+            goarch: arm64
+            goarm: ''
+            gomips: ''
+          - openwrt_arch: aarch64_generic
+            goarch: arm64
+            goarm: ''
+            gomips: ''
+          - openwrt_arch: x86_64
+            goarch: amd64
+            goarm: ''
+            gomips: ''
+          - openwrt_arch: arm_cortex-a7_neon-vfpv4
+            goarch: arm
+            goarm: '7'
+            gomips: ''
+          - openwrt_arch: mipsel_24kc
+            goarch: mipsle
+            goarm: ''
+            gomips: softfloat
 
     steps:
       - uses: actions/checkout@v4
-      - name: Build WellBoard Client
-        run: |
-          make verify-versions
-          echo "PKG_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-          ./scripts/cross-compile.sh "${{ matrix.openwrt_arch }}"
-          mkdir -p packaging/openwrt/prebuilt
-          for bin in wellboard profile wellboard-core; do
-            cp ".build/$bin-${{ matrix.openwrt_arch }}" "packaging/openwrt/prebuilt/$bin"
-          done
 
-      - name: Package OpenWrt IPK and APK
+      - name: Cross-compile wellboard (docker golang:1.23-alpine)
         run: |
-          for pkg in wellboard wellboard-core luci-app-wellboard; do
-            arch=${{ matrix.openwrt_arch }}
-            src=packaging/openwrt/prebuilt/$pkg
-            scripts/package-ipk.sh "$pkg" "$PKG_VERSION" "$arch" "$src"
-            scripts/package-apk.sh "$pkg" "$PKG_VERSION" "$PKG_RELEASE" "$arch" "$src"
-          done
+          docker run --rm -v "$PWD":/app -w /app \
+            -e CGO_ENABLED=0 \
+            -e GOOS=linux \
+            -e GOARCH=${{ matrix.goarch }} \
+            -e GOARM=${{ matrix.goarm }} \
+            -e GOMIPS=${{ matrix.gomips }} \
+            -e GOCACHE=/tmp/gocache \
+            -e GOPATH=/tmp/gopath \
+            $GO_IMAGE \
+            go build -trimpath -ldflags='-s -w' \
+              -o .build/wellboard-linux-${{ matrix.goarch }} ./cmd/wellboard
+          file .build/wellboard-linux-${{ matrix.goarch }}
+
+      - name: Stage prebuilt binary for the OpenWrt package
+        run: |
+          mkdir -p packaging/openwrt/prebuilt
+          cp .build/wellboard-linux-${{ matrix.goarch }} \
+             packaging/openwrt/prebuilt/wellboard
+
+      - name: Build .ipk package (ipk-build via docker)
+        run: |
+          # Packages are produced by scripts/package-ipk.sh, which
+          # emulates the OpenWrt package/install layout and packs it
+          # with GNU ar (ipk = ar archive: debian-binary, data.tar.gz,
+          # control.tar.gz). Same layout for every matrix entry.
+          scripts/package-ipk.sh \
+            wellboard ${{ env.PKG_VERSION }} ${{ matrix.openwrt_arch }} \
+            packaging/openwrt/prebuilt/wellboard
+          scripts/package-ipk.sh \
+            luci-app-wellboard ${{ env.PKG_VERSION }} all \
+            packaging/openwrt/luci-app-wellboard
+
+      - name: Build .apk package (tar.gz apk v2 layout)
+        run: |
+          scripts/package-apk.sh \
+            wellboard ${{ env.PKG_VERSION }} ${{ env.PKG_RELEASE }} \
+            ${{ matrix.openwrt_arch }} \
+            packaging/openwrt/prebuilt/wellboard
+          scripts/package-apk.sh \
+            luci-app-wellboard ${{ env.PKG_VERSION }} ${{ env.PKG_RELEASE }} \
+            all packaging/openwrt/luci-app-wellboard
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: wellboard-${{ matrix.openwrt_arch }}
           path: |
-            packaging/openwrt/prebuilt/*
             dist/*.ipk
             dist/*.apk
           if-no-files-found: error
