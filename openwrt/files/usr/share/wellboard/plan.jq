@@ -5,7 +5,7 @@ def wan: keys==["network","table"] and (.network|name) and (.table|number_in(1;2
 
 def ids: type=="array" and all(.[];id_ok) and length==(unique|length);
 def contract:
-  keys==["bypass_rule_ids","fail_closed","mesh_mask","mesh_mode","mwan_mask","owned_mask","profile_id","revision","wan_binding_ids"]
+  ((has("standalone")|not) or (.standalone==true and .mesh_mode=="legacy_exact" and .wan_binding_ids==[] and .bypass_rule_ids==[])) and (del(.standalone)|keys)==["bypass_rule_ids","fail_closed","mesh_mask","mesh_mode","mwan_mask","owned_mask","profile_id","revision","wan_binding_ids"]
   and (.profile_id|id_ok) and (.revision|number_in(1;9007199254740991))
   and (.mesh_mode=="legacy_exact" or .mesh_mode=="masked") and .fail_closed==true
   and .owned_mask==983040 and .mwan_mask==16128 and .mesh_mask==255

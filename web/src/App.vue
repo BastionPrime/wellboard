@@ -25,6 +25,7 @@ const remaining = computed(() =>
   ),
 )
 const fresh = computed(() => !m.txError && !m.issue && now.value - m.txStamp < 4000)
+const dataStamp = computed(() => Math.max(m.stamp, m.progressStamp, m.tx?.state === 'WAITING_CONFIRMATION' ? m.txStamp : 0))
 watch(remaining, (n, old) => { if (!n && old > 0 && !document.hidden) poll() })
 async function decide(action: 'abort' | 'confirm') {
   try { await m.changeNetwork(action) }
@@ -164,10 +165,10 @@ onUnmounted(() => {
       <div
         class="alert"
         role="alert"
-        v-if="m.issue || (m.stamp && now - m.stamp > 4000)"
+        v-if="m.issue || (dataStamp && now - dataStamp > 4000)"
       >
         {{ m.issue }} · {{ tr('Данные устарели', 'Data stale') }}
-        {{ m.stamp ? new Date(m.stamp).toLocaleTimeString() : '' }}
+        {{ dataStamp ? new Date(dataStamp).toLocaleTimeString() : '' }}
         <button @click="poll">{{ tr('Повторить', 'Retry') }}</button>
       </div>
       <div

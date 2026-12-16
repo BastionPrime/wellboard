@@ -6,27 +6,18 @@ import { tr } from '../../i18n'
 const route = useRoute(),
   m = useManager(),
   message = ref('')
-const validated = ref<number>(), pending = ref(false)
-watch(() => m.draft, () => { validated.value = undefined; message.value = '' })
-async function apply() {
-  if (!m.draft || validated.value !== m.draft.revision) return
-  validated.value = undefined
-  try { await m.changeNetwork('apply') } catch (e) { message.value = problem(e) }
-}
-async function validate() {
-  const draft = m.draft
-  if (!draft || pending.value) return
+const pending = ref(false)
+watch(() => m.draft, () => { message.value = '' })
+async function run(action: 'validate' | 'apply' | 'cancel') {
+  if (!m.draft || pending.value) return
   pending.value = true
-  validated.value = undefined
+  message.value = ''
   try {
-    const result = await m.call('config.validate', {
-      profile: draft,
-    })
-    if (m.draft !== draft) return
-    if (result.valid) validated.value = draft.revision
-    message.value = result.valid
-      ? tr('Проверено', 'Validated')
-      : tr('Ошибка', 'Error')
+    if (action === 'validate') {
+      await m.validateDraft()
+      message.value = tr('Проверено', 'Validated')
+    } else if (action === 'cancel') await m.cancelDraft()
+    else await m.changeNetwork('apply')
   } catch (e) {
     message.value = problem(e)
   } finally { pending.value = false }
@@ -52,12 +43,15 @@ async function validate() {
       >
         {{ key }} · {{ m.active?.[key].length }} → {{ m.draft[key].length }}
       </p>
-      <button v-if="m.can('config.validate')" :disabled="pending || m.busy" @click="validate">
+      <button v-if="m.can('config.validate')" :disabled="pending || m.busy" @click="run('validate')">
         {{ tr('Проверить', 'Validate') }}
       </button>
       <button v-if="m.can('config.apply') && m.can('tasks.get') && m.can('config.transaction')" class="primary"
-        :disabled="m.busy || pending || validated !== m.draft.revision || m.tx?.state !== 'PREPARED' || m.tx.revision !== validated || !!m.txError || !!m.issue" @click="apply">
-        {{ tr('Применить подготовленный профиль', 'Apply prepared profile') }}
+        :disabled="pending || !m.stable || m.validated !== m.draft" @click="run('apply')">
+        {{ tr('Применить черновик', 'Apply draft') }}
+      </button>
+      <button v-if="m.can('config.cancel') && m.can('config.transaction')" :disabled="pending || !m.stable" @click="run('cancel')">
+        {{ tr('Отменить черновик', 'Discard draft') }}
       </button>
       {{ message }}</template
     >

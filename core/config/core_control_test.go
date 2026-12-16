@@ -20,6 +20,21 @@ func TestManifest(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	t.Run("AutoLeavesMwanAndMeshBitsFree", func(t *testing.T) {
+		const mwanMask, meshMask = 0x3f00, 0xff
+		auto := []byte(strings.NewReplacer(`"wan1"`, `"AUTO"`, `"wan2"`, `"AUTO"`, `"eth1"`, `""`, `"eth2"`, `""`).Replace(string(data)))
+		manifest := m
+		manifest.SHA256 = fmt.Sprintf("%x", sha256.Sum256(auto))
+		compiled, err := manifest.Compile(auto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"fi", "de"} {
+			if mark := compiled.Proxies[name].ProxyInfo().RoutingMark; mark != 0x20000 || mark&(mwanMask|meshMask) != 0 {
+				t.Errorf("%s: unexpected AUTO mark %#x", name, mark)
+			}
+		}
+	})
 	if c.Proxies["fi"].ProxyInfo().RoutingMark != 0x60000 || c.Proxies["de"].ProxyInfo().RoutingMark != 0xa0000 {
 		t.Fatal("wrong marks")
 	}

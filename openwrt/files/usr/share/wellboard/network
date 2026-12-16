@@ -86,7 +86,9 @@ policy() {
             existing=$(awk '$1=="110:" {$1=$1;print}' "$state/rules")
             if [ -n "$existing" ]; then
                 [ "${existing% proto *}" = "110: from all fwmark $mesh lookup 200" ] || fail 'mesh mismatch'
-            elif [ "$family" = -4 ]; then fail 'missing mesh selector'; fi
+            elif [ "$family" = -4 ] && ! jq -e '.contract.standalone == true' "$plan" >/dev/null; then
+                fail 'missing mesh selector (IPv4 priority 110, table 200)'
+            fi
         fi
         rule 101 0x10000/0xf0000 prohibit
         rule 111 "$mesh" prohibit

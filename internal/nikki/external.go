@@ -72,7 +72,9 @@ func LoadExternalRules() ([]ExternalRule, []string, error) {
 	for i, item := range raw {
 		line, ok := item.(string)
 		if !ok {
-			continue // non-string entries are not mihomo rule lines
+			// Preserve invalid positions, including trailing entries after MATCH.
+			rules = append(rules, ExternalRule{Index: i + 1, Target: "unknown"})
+			continue
 		}
 		r, err := parseRuleLine(line)
 		if err != nil {

@@ -120,5 +120,25 @@
         ]
       }
     }
+  },
+  "wellboard-import": {
+    "description": "WellBoard Nikki preview only",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "subscriptions.preview_nikki"
+        ]
+      }
+    }
+  },
+  "wellboard-nikki-import": {
+    "description": "WellBoard Nikki draft import",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "subscriptions.import_nikki"
+        ]
+      }
+    }
   }
 }

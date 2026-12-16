@@ -15,16 +15,25 @@ type Adapter[P, T any] struct {
 	Resolve func(context.Context, P) (Change, error)
 }
 
+func (a Adapter[P, T]) DraftEditable() bool {
+	switch a.Manager.Status().State {
+	case "COMMITTED", "ROLLED_BACK", "DRAFT":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a Adapter[P, T]) Active(ctx context.Context) (P, error) {
 	var p P
 	if ctx.Err() != nil {
 		return p, ctx.Err()
 	}
 	m := a.Manager
-	if !m.mu.TryLock() {
+	if !m.mu.TryRLock() {
 		return p, ErrBusy
 	}
-	defer m.mu.Unlock()
+	defer m.mu.RUnlock()
 	j, err := m.vault.Read()
 	if err != nil {
 		return p, err

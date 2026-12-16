@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/wellboard/wellboard/internal/apply"
@@ -23,11 +24,20 @@ func (mock) Install(context.Context, apply.Plan) error    { return nil }
 func (mock) Health(context.Context, apply.Plan) error     { return nil }
 func (mock) SafeMode(context.Context) error               { return nil }
 func TestLifecycle(t *testing.T) {
-	v := store.Vault{Root: t.TempDir()}
+	v := store.Vault{Root: t.TempDir() + "/profiles"}
 	b, e := os.ReadFile("../../contracts/fixtures/acceptance-profile.json")
 	if e != nil {
 		t.Fatal(e)
 	}
+	u, e := v.BeginURLs("acceptance")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ref, e := u.Put("https://lifecycle.invalid/sub")
+	if e != nil || u.Commit() != nil {
+		t.Fatal("fixture URL")
+	}
+	b = bytes.ReplaceAll(b, []byte(`"source1"`), []byte(`"`+ref+`"`))
 	if e = apply.NewSafe(v, mock{}).Bootstrap(apply.Change{Plan: apply.Plan{Profile: b}}, 1); e != nil {
 		t.Fatal(e)
 	}
@@ -59,9 +69,22 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("timeout")
 		return nil
 	}
+	initial := call("config.transaction", c.Request{}).(c.Transaction)
+	if initial.State != "COMMITTED" || initial.Revision != 1 || initial.BaseRevision != 1 {
+		t.Fatal("bootstrap status")
+	}
 	p := call("config.get", c.Request{}).(model.Profile)
 	d := call("config.save", c.Request{Profile: &p, Revision: 1}).(c.Draft)
+	p.Revision = d.Revision
+	d = call("config.save", c.Request{Profile: &p, Revision: p.Revision}).(c.Draft)
 	tx := call("config.apply", c.Request{Revision: d.Revision}).(c.Transaction)
+	if tx.State != "WAITING_CONFIRMATION" || d.Revision != 3 || tx.Revision != 2 {
+		t.Fatal("draft and candidate revisions")
+	}
+	if x := m.Call(context.Background(), "0123456789abcdef0123456789abcdef", "config.cancel", []byte(`{"revision":3}`)); x.Error == nil || x.Error.Code != "busy" {
+		t.Fatal("cancel during confirmation")
+	}
+
 	if tx.Deadline == "" || call("config.transaction", c.Request{}).(c.Transaction) != tx || call("config.confirm", c.Request{ID: tx.ID}).(c.Transaction).State != "COMMITTED" {
 		t.Fatal(tx)
 	}

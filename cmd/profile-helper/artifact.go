@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,53 @@ type coreArtifact struct {
 	Devices  map[netip.Addr]string `json:"devices"`
 	Proxies  []map[string]any      `json:"proxies"`
 	Bindings map[string]binding    `json:"bindings"`
+}
+
+var wanNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$`)
+
+type networkSite struct {
+	WAN1 struct {
+		Network string `json:"network"`
+	} `json:"wan1"`
+	WAN2 struct {
+		Network string `json:"network"`
+	} `json:"wan2"`
+}
+
+// wanSlot maps a profile binding to the core WAN slot. Profiles from OpenWrt
+// name channels by UCI network (wan/wanb); the operator local site file
+// assigns them to the wan1/wan2 slots. Legacy profiles that name the slot
+// directly keep working without a site file.
+func wanSlot(w model.WanBinding) (string, bool) {
+	if w.ID == "wan1" || w.ID == "wan2" {
+		return w.ID, true
+	}
+	if w.Interface == "wan1" || w.Interface == "wan2" {
+		return w.Interface, true
+	}
+	path := os.Getenv("WB_SITE")
+	if path == "" {
+		path = "/etc/wellboard/network-site.json"
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	var site networkSite
+	if json.Unmarshal(raw, &site) != nil {
+		return "", false
+	}
+	first, second := site.WAN1.Network, site.WAN2.Network
+	if !wanNamePattern.MatchString(first) || !wanNamePattern.MatchString(second) || first == second {
+		return "", false
+	}
+	switch w.ID {
+	case first:
+		return "wan1", true
+	case second:
+		return "wan2", true
+	}
+	return "", false
 }
 
 func proxySpec(p model.Profile, s model.ProfileServer, data []byte) (map[string]any, binding, error) {
@@ -66,12 +114,9 @@ func proxySpec(p model.Profile, s model.ProfileServer, data []byte) (map[string]
 	}
 	for _, w := range p.WanBindings {
 		if w.ID == s.WanBindingID {
-			wan := w.Interface
-			if w.ID == "wan1" || w.ID == "wan2" {
-				wan = w.ID
-			}
+			wan, ok := wanSlot(w)
 			ip, err := netip.ParseAddr(host)
-			if (wan != "wan1" && wan != "wan2") || len(w.Interface) > 15 || err != nil || !ip.IsGlobalUnicast() || ip.Zone() != "" {
+			if !ok || !wanNamePattern.MatchString(w.Interface) || err != nil || !ip.IsGlobalUnicast() || ip.Zone() != "" {
 				return nil, binding{}, bad
 			}
 			opts, _ := v["xhttp-opts"].(map[string]any)

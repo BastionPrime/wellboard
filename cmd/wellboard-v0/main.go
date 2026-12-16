@@ -40,6 +40,7 @@ func manager(access c.Access, v store.Vault, rt apply.Runtime, resolve func(cont
 	}
 	adapter := apply.Adapter[model.Profile, model.ApplyTransaction]{Manager: sm, Resolve: resolve}
 	m := api.NewManager(access, adapter)
+	m.EnableNikki(v)
 	if err := m.Register("config.validate", profileValidator{}); err != nil {
 		return nil, err
 	}
@@ -91,12 +92,23 @@ func serve() error {
 	core := coreclient.New(runtimeDir + "/core.sock")
 	v := store.Vault{Root: "/etc/wellboard/profiles"}
 	rt := apply.Local{Network: netclient.Client{}, Core: core, Compile: compile, Probe: probe}
-	if e = startRuntime(v, rt); e != nil {
+	var m *api.Manager
+	if e = startRuntime(v, rt); errors.Is(e, errMesh) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		e = rt.SafeMode(ctx)
+		cancel()
+		if e != nil {
+			return e
+		}
+		fmt.Fprintln(os.Stderr, errMesh)
+		m = api.NewBlockedManager(auth.RPCD{}, errMesh.Error())
+	} else if e != nil {
 		return e
-	}
-	m, e := manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
-	if e != nil {
-		return e
+	} else {
+		m, e = manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
+		if e != nil {
+			return e
+		}
 	}
 	slots := make(chan struct{}, 8)
 	for {

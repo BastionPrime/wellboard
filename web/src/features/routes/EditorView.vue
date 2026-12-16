@@ -60,6 +60,10 @@ watch(
   { immediate: true },
 )
 const manager = useManager()
+watch(() => manager.profile, profile => {
+  if (!profile || api || props.profile || d.dirty) return
+  try { d.load(importProfile(profile as unknown as FlatProfile)) } catch (e) { error.value = fault(e) }
+})
 async function saveDraft() {
   error.value = ''
   try {
@@ -129,8 +133,9 @@ onUnmounted(() => { clearInterval(timer);window.removeEventListener('beforeunloa
         {{ tr('Сохранить черновик', 'Save draft') }}
       </button>
       <Changes v-if="!d.dirty && route?.name === 'changes'" />
+      <RouterLink v-else-if="!d.dirty" to="/changes">{{ t('changes') }}</RouterLink>
     </template>
-    <KeepAlive v-if="!loading"
+    <KeepAlive v-if="!loading && (api || props.profile || current !== 'changes')"
       ><component :is="pages[current]" @changes="current = 'changes'"
     /></KeepAlive>
   </div>

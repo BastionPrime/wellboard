@@ -227,5 +227,24 @@
     "async_task": true,
     "timeout_seconds": 15,
     "max_bytes": 4096
+  },
+  "subscriptions.preview_nikki": {
+    "role": "import",
+    "fields": [],
+    "response": "NikkiPreview",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
+  },
+  "subscriptions.import_nikki": {
+    "role": "nikki-import",
+    "fields": [
+      "revision",
+      "id"
+    ],
+    "response": "NikkiImport",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 4096
   }
 }

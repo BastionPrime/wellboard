@@ -184,6 +184,46 @@ async function save() {
     busy.value = false
   }
 }
+const preview = ref<{ id: string; revision: number }>()
+watch(() => [m.generation, m.profile?.revision], () => { preview.value = undefined })
+async function importNikki() {
+  const checked = preview.value
+  if (!checked) return
+  preview.value = undefined
+  busy.value = true
+  try {
+    const added = await m.importNikki(checked.id, checked.revision)
+    result.value = added
+      ? tr(`В черновик добавлено: ${added}. Не применено.`, `Added to draft: ${added}. Not applied.`)
+      : tr('Все источники уже есть.', 'All sources already present.')
+  } catch (e) {
+    result.value = problem(e) + ' ' + (m.pendingRevision !== undefined
+      ? tr(`Импорт сохранён в черновике r${m.pendingRevision}. Повторяем чтение.`, `Imported into draft r${m.pendingRevision}. Retrying read.`)
+      : tr('Обновите предпросмотр.', 'Refresh the preview.'))
+  } finally {
+    busy.value = false
+  }
+}
+async function previewNikki() {
+  preview.value = undefined
+  const revision = m.profile?.revision
+  busy.value = true
+  result.value = ''
+  try {
+    const { id, unique, skipped, names } = await m.call('subscriptions.preview_nikki')
+    if (unique && id && revision && revision === m.profile?.revision) preview.value = { id, revision }
+    result.value = [
+      tr(`Уникальных источников: ${unique}`, `Unique sources: ${unique}`),
+      names.join(', '),
+      tr(`Пропущено файлов: ${skipped}`, `Skipped files: ${skipped}`),
+      tr('Только просмотр. Ничего не сохранено.', 'Preview only. Nothing saved.'),
+    ].filter(Boolean).join(' · ')
+  } catch (e) {
+    result.value = problem(e)
+  } finally {
+    busy.value = false
+  }
+}
 async function check(id: string) {
   busy.value = true
   try {
@@ -219,13 +259,20 @@ function move(ids: string[], i: number) {
       @click="add"
     >
       + {{ tr('Добавить', 'Add') }}</button
-    ><RouterLink to="/changes">{{ tr('Черновик', 'Draft') }}</RouterLink>
+    ><button
+      v-if="sub && m.can('subscriptions.preview_nikki')"
+      :disabled="busy"
+      @click="previewNikki"
+    >
+      {{ tr('Предпросмотр источников Nikki', 'Preview Nikki sources') }}
+    </button>
+    <RouterLink to="/changes">{{ tr('Черновик', 'Draft') }}</RouterLink>
   </div>
   <p v-if="sub || server">
     {{
       tr(
-        'Manager v0 принимает только ссылки на сохранённые секреты. Импорт URL и смена HWID недоступны.',
-        'Manager v0 accepts stored secret references only. URL import and HWID changes are unavailable.',
+        'Manager v0 принимает только ссылки на сохранённые секреты. Ручной ввод URL и смена HWID недоступны.',
+        'Manager v0 accepts stored secret references only. Manual URL entry and HWID changes are unavailable.',
       )
     }}
   </p>
@@ -239,6 +286,12 @@ function move(ids: string[], i: number) {
     <RouterLink to="/checks">{{ tr('Проверки', 'Checks') }}</RouterLink>
   </p>
   <p aria-live="polite">{{ result }}</p>
+  <button
+    v-if="sub && preview && m.can('subscriptions.import_nikki') && m.can('subscriptions.preview_nikki') && m.can('config.save') && m.can('config.diff')"
+    class="primary"
+    :disabled="busy || m.busy"
+    @click="importNikki"
+  >{{ tr('Импортировать в черновик', 'Import into draft') }}</button>
   <p v-if="!m.profile">{{ tr('Загрузка профиля', 'Loading profile') }}…</p>
   <p v-else-if="!filtered.length">
     {{ tr('Нет записей', 'No records') }}

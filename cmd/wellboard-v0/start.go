@@ -1,15 +1,39 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"github.com/wellboard/wellboard/internal/apply"
 	"github.com/wellboard/wellboard/internal/cli"
+	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/store"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 )
+
+var errMesh = errors.New("activation blocked: missing or incompatible IPv4 mesh selector (priority 110, table 200); restore external routing and restart wellboard")
+
+func checkPrerequisite(ctx context.Context, p model.Profile) error {
+	out, err := exec.CommandContext(ctx, "ip", "-4", "-N", "rule", "show", "pref", "110").Output()
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 0 && p.Standalone() {
+		return nil
+	}
+	if len(fields) == 9 && fields[7] == "proto" {
+		fields = fields[:7]
+	}
+	if strings.Join(fields, " ") != "110: from all fwmark 0x64 lookup 200" {
+		return errMesh
+	}
+	return nil
+}
 
 func startRuntime(v store.Vault, rt apply.Local) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -35,6 +59,9 @@ func startRuntime(v store.Vault, rt apply.Local) (err error) {
 		if e != nil {
 			return e
 		}
+		if err = checkPrerequisite(ctx, p); err != nil {
+			return err
+		}
 		c, e = resolve(ctx, p)
 		if e != nil {
 			return e
@@ -54,6 +81,13 @@ func startRuntime(v store.Vault, rt apply.Local) (err error) {
 	}
 	// A manager-only respawn may find the committed revision already loaded.
 	if !fresh {
+		p, e := cli.ReadProfile(bytes.NewReader(c.Profile))
+		if e != nil {
+			return e
+		}
+		if err = checkPrerequisite(ctx, p); err != nil {
+			return err
+		}
 		core, _, e := rt.Compile(ctx, c.Plan)
 		if e != nil {
 			return e

@@ -10,6 +10,18 @@ import (
 
 const Version = "v0"
 
+type NikkiImport struct {
+	Revision uint64 `json:"revision"`
+	Added    int    `json:"added"`
+}
+
+type NikkiPreview struct {
+	ID      string   `json:"id"`
+	Unique  int      `json:"unique"`
+	Skipped int      `json:"skipped"`
+	Names   []string `json:"names"`
+}
+
 type Method struct {
 	Role     string
 	Fields   []string

@@ -1190,6 +1190,106 @@
           }
         ]
       }
+    },
+    "subscriptions.preview_nikki": {
+      "role": "import",
+      "fields": [],
+      "response": "NikkiPreview",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "required": []
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/NikkiPreview"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "subscriptions.import_nikki": {
+      "role": "nikki-import",
+      "fields": [
+        "revision",
+        "id"
+      ],
+      "response": "NikkiImport",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "revision",
+          "id"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/NikkiImport"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
     }
   },
   "$defs": {
@@ -1770,6 +1870,57 @@
             ]
           }
         }
+      ]
+    },
+    "NikkiPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unique",
+        "skipped",
+        "names",
+        "id"
+      ],
+      "properties": {
+        "unique": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "names": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^Nikki [1-9][0-9]*$"
+          }
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "NikkiImport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "added": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "revision",
+        "added"
       ]
     }
   }

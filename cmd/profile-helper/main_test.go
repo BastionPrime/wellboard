@@ -481,3 +481,31 @@ func TestCoreRollback(t *testing.T) {
 		recoverAt(t, 28)
 	})
 }
+
+func TestStandaloneProxy(t *testing.T) {
+	h, _ := fixture(t)
+	dir := filepath.Join(h.current, "proxies")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "synthetic"), `{"type":"vless","server":"192.0.2.1","port":443,"uuid":"00000000-0000-4000-8000-000000000000"}`)
+	for _, target := range []model.RouteAction{{Kind: "SERVER", TargetID: "edge"}, {Kind: "GROUP", TargetID: "pool"}} {
+		p := model.Profile{ID: "test", SchemaVersion: 1, Revision: 1, DefaultAction: target, Servers: []model.ProfileServer{{ID: "edge", Name: "Edge", Type: "vless", SecretRef: "synthetic"}}}
+		if target.Kind == "GROUP" {
+			p.ServerGroups = []model.ServerGroup{{ID: "pool", Name: "Pool", Strategy: "ordered", ServerIDs: []string{"edge"}}}
+		}
+		var plan apply.Plan
+		plan.Profile = encode(t, p)
+		if err := json.Unmarshal(call(t, h, "resolve", plan.Profile, true), &plan); err != nil {
+			t.Fatal(err)
+		}
+		var a artifacts
+		if err := json.Unmarshal(call(t, h, "compile", encode(t, plan), true), &a); err != nil || !a.Network.Standalone || !a.Network.FailClosed {
+			t.Fatal(target.Kind, "network")
+		}
+		var cfg coreArtifact
+		if err := json.Unmarshal(read(t, filepath.Join(h.artifacts, a.Core.ConfigRef+".json")), &cfg); err != nil || len(cfg.Rules) != 1 || cfg.Rules[0] != "MATCH,edge" || cfg.Bindings["edge"].WAN != "AUTO" || len(cfg.Proxies) != 1 {
+			t.Fatal(target.Kind, "proxy lost")
+		}
+	}
+}

@@ -71,7 +71,7 @@ async function restore() {
       profile,
     })
     if (generation !== m.generation) return
-    m.draft = { ...profile, revision: r.revision }
+    m.setDraft({ ...profile, revision: r.revision })
     message.value = tr('Импортировано в черновик', 'Imported to draft')
   } catch (e) {
     message.value = problem(e)

@@ -564,5 +564,31 @@
         "method": "config.abort"
       }
     }
+  },
+  "subscriptions.preview_nikki": {
+    "request": {},
+    "response": {
+      "data": {
+        "unique": 2,
+        "skipped": 1,
+        "names": [
+          "Nikki 1",
+          "Nikki 2"
+        ],
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "subscriptions.import_nikki": {
+    "request": {
+      "revision": 1,
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "response": {
+      "data": {
+        "revision": 2,
+        "added": 2
+      }
+    }
   }
 }

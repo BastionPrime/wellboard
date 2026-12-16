@@ -187,6 +187,7 @@ type manifest struct {
 	SocketRef string   `json:"socket_ref"`
 }
 type network struct {
+	Standalone bool     `json:"standalone,omitempty"`
 	ProfileID  string   `json:"profile_id"`
 	Revision   uint64   `json:"revision"`
 	MeshMode   string   `json:"mesh_mode"`
@@ -213,7 +214,7 @@ func (h helper) project(p model.Profile, c routing.CompileResult, pins map[strin
 		m.RuleIDs = append(m.RuleIDs, c.RuleMap["core:"+strconv.Itoa(i)])
 	}
 	// Masks and mode from WB-02 plan.jq and plan-v0.json.
-	n := network{p.ID, p.Revision, "legacy_exact", 0xf0000, 0x3f00, 0xff, true, []string{}, []string{}}
+	n := network{p.Standalone(), p.ID, p.Revision, "legacy_exact", 0xf0000, 0x3f00, 0xff, true, []string{}, []string{}}
 	for _, w := range p.WanBindings {
 		n.WAN = append(n.WAN, w.ID)
 	}

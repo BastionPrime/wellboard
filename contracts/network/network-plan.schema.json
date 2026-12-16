@@ -13,6 +13,10 @@
       "minimum": 1,
       "maximum": 9007199254740991
     },
+    "standalone": {
+      "description": "Compiler attestation for validated DIRECT/BLOCK and ordinary AUTO SERVER/GROUP profiles. Absent means require the external mesh selector. Terminal guards remain mandatory.",
+      "const": true
+    },
     "mesh_mode": {
       "enum": [
         "legacy_exact",

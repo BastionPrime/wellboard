@@ -55,7 +55,7 @@ type Status struct {
 
 // SafeManager is a singleton per vault. Call Recover before serving requests.
 type SafeManager struct {
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	status     atomic.Pointer[Status]
 	vault      store.Vault
 	runtime    Runtime
@@ -404,6 +404,10 @@ func (m *SafeManager) Recover() error {
 	if j.Result == "COMMITTED" {
 		st.Revision = s.Revision
 		st.BaseRevision = s.Revision - 1
+		// A verified bootstrap has no preceding transaction or revision.
+		if j.Transaction == "" {
+			st.ID, st.ProfileID, st.BaseRevision, st.StartedAt = "bootstrap", s.ID, s.Revision, s.At
+		}
 	}
 	if j.Result == "ROLLED_BACK" && j.RollbackRevision != 0 {
 		st.ProfileID, st.Revision, st.BaseRevision = s.ID, s.Revision, j.RollbackBase

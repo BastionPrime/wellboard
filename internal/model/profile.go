@@ -145,6 +145,40 @@ type Profile struct {
 	DefaultAction   RouteAction         `json:"default_action"`
 }
 
+// Standalone permits a missing mesh selector, never a conflicting one.
+// Validate resolves every group and fallback to ordinary server IDs.
+func (p Profile) Standalone() bool {
+	if p.Validate() != nil || len(p.MeshEndpoints)+len(p.Geography)+len(p.WanBindings) != 0 {
+		return false
+	}
+	for _, s := range p.Servers {
+		if s.Type != "vless" && s.Type != "hysteria2" {
+			return false
+		}
+	}
+	for _, g := range p.ServerGroups {
+		if g.Strategy != "ordered" && g.Strategy != "fallback" {
+			return false
+		}
+	}
+	allowed := func(a RouteAction) bool {
+		switch a.Kind {
+		case "DIRECT", "BLOCK", "SERVER", "GROUP":
+			return true
+		}
+		return false
+	}
+	if !allowed(p.DefaultAction) {
+		return false
+	}
+	for _, r := range p.Rules {
+		if !allowed(r.Action) {
+			return false
+		}
+	}
+	return true
+}
+
 type Connection struct {
 	Revision        uint64 `json:"revision,omitempty"`
 	Action          string `json:"action,omitempty"`

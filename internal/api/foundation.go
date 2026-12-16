@@ -24,7 +24,14 @@ type job struct {
 	task    c.Task
 	expires time.Time
 }
+
+func NewBlockedManager(access c.Access, reason string) *Manager {
+	return &Manager{access: access, blocked: reason}
+}
+
 type Manager struct {
+	nikki          *nikkiImport
+	blocked        string
 	access         c.Access
 	store          c.Store
 	modules        map[string]c.Module
@@ -133,6 +140,9 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	if !ok {
 		return fault("invalid")
 	}
+	if m.blocked != "" {
+		return c.Reply{Error: &c.Fault{Code: "unavailable", Message: m.blocked}}
+	}
 	owner := sha256.Sum256([]byte(sid))
 	if method == "tasks.get" {
 		m.mu.Lock()
@@ -185,6 +195,17 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	return answer(task, nil)
 }
 func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.Reply {
+	if name == previewMethod || name == importMethod {
+		if m.nikki == nil {
+			return fault("unavailable")
+		}
+		if name == previewMethod {
+			return m.nikki.preview(ctx, sid)
+		}
+		if !m.access.Allowed(ctx, sid, previewMethod) || !m.access.Allowed(ctx, sid, "config.save") {
+			return fault("forbidden")
+		}
+	}
 	if name == "config.validate" && r.Profile == nil {
 		return fault("invalid")
 	}
@@ -219,6 +240,7 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		return fault("unavailable")
 	}
 	if p.Revision != m.base {
+		m.cancelURLs()
 		m.draft = nil
 		m.base = p.Revision
 	}
@@ -241,18 +263,29 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		rev = m.draft.Revision
 	}
 	switch name {
-	case "config.save", "backup.import", "config.diff", "config.cancel", "config.apply":
+	case importMethod, "config.save", "backup.import", "config.diff", "config.cancel", "config.apply":
 		if r.Revision != rev {
 			return fault("conflict")
 		}
 	default:
 		return fault("unavailable")
 	}
+	if gate, ok := m.store.(interface{ DraftEditable() bool }); ok && name != "config.diff" && !gate.DraftEditable() {
+		return fault("busy")
+	}
+	current := &p
+	if m.draft != nil {
+		current = m.draft
+	}
+	if name == importMethod {
+		return m.importNikki(ctx, sid, r, *current, p.ID)
+	}
 	if name == "config.save" || name == "backup.import" {
 		if name == "config.save" && (r.Profile.ID != p.ID || r.Profile.Revision != rev) {
 			return fault("conflict")
 		}
-		if !slices.Equal(p.Subscriptions, r.Profile.Subscriptions) && !m.access.Allowed(ctx, sid, "subscriptions.refresh") {
+		changed := !slices.Equal(current.Subscriptions, r.Profile.Subscriptions) || current.ID != r.Profile.ID && len(r.Profile.Subscriptions) > 0
+		if changed && !m.access.Allowed(ctx, sid, "subscriptions.refresh") {
 			return fault("forbidden")
 		}
 		if m.sequence >= (1<<53)-1 || ctx.Err() != nil {
@@ -260,6 +293,11 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		}
 		m.sequence++
 		r.Profile.Revision = m.sequence
+		if current.ID != r.Profile.ID {
+			m.cancelURLs()
+		} else if changed && m.nikki != nil && m.nikki.pending != nil {
+			m.nikki.pending.Retain(r.Profile.Subscriptions)
+		}
 		m.draft = r.Profile
 		return answer(c.Draft{Revision: m.sequence}, nil)
 	}
@@ -270,9 +308,13 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 	case "config.diff":
 		return answer(c.Diff{Active: p, Draft: *m.draft}, nil)
 	case "config.cancel":
+		m.cancelURLs()
 		m.draft = nil
 		return answer(c.Revision{Revision: m.base}, nil)
 	default:
+		if err := m.persistURLs(*m.draft); err != nil {
+			return answer(nil, err)
+		}
 		tx, err := m.store.Commit(ctx, m.base, *m.draft)
 		if err == nil && tx.State == "COMMITTED" {
 			m.draft = nil
