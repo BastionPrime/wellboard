@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -15,6 +16,21 @@ import (
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
 func ValidID(id string) bool { return idPattern.MatchString(id) }
+
+func validTag(tag string) bool {
+	n := 0
+	for _, r := range tag {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && (n == 0 || !strings.ContainsRune("_.-", r)) {
+			return false
+		}
+		n++
+		if n > 32 {
+			return false
+		}
+	}
+	return n > 0
+}
+
 func NewID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -61,8 +77,16 @@ func (p Profile) Validate() error {
 	if !add(p.ID, p.ID, "profile") {
 		return ErrProfile
 	}
+	unavailable := map[string]bool{}
 	for _, s := range p.Subscriptions {
-		if !add(s.ID, s.Name, "sub") || !ValidID(s.URLRef) {
+		switch s.Unavailable {
+		case "":
+		case "expired", "revoked":
+			unavailable[s.ID] = true
+		default:
+			return ErrProfile
+		}
+		if !add(s.ID, s.Name, "sub") || !ValidID(s.URLRef) || s.AutoMinutes > 10080 || s.ExpiresAt < 0 || s.ExpiresAt > 253402300799 {
 			return ErrProfile
 		}
 	}
@@ -71,9 +95,32 @@ func (p Profile) Validate() error {
 			return ErrProfile
 		}
 	}
+	serverSubscription := make(map[string]string, len(p.Servers))
+	serverCount := make(map[string]int, len(p.Subscriptions))
+	tagCount := map[string]int{}
+	serverTags := map[string]List[string]{}
 	for _, s := range p.Servers {
+		if s.Missing && s.SubscriptionID == "" || unavailable[s.SubscriptionID] && (!s.Missing || s.SecretRef != "") {
+			return ErrProfile
+		}
 		if !add(s.ID, s.Name, "server") || !ValidID(s.Type) || s.SecretRef != "" && !ValidID(s.SecretRef) || s.SubscriptionID != "" && ids[s.SubscriptionID] != "sub" || s.WanBindingID != "" && ids[s.WanBindingID] != "wan" {
 			return ErrProfile
+		}
+		if len(s.Tags) > 16 {
+			return ErrProfile
+		}
+		for i, tag := range s.Tags {
+			if !validTag(tag) || slices.Contains(s.Tags[:i], tag) {
+				return ErrProfile
+			}
+			tagCount[tag]++
+		}
+		if len(s.Tags) > 0 {
+			serverTags[s.ID] = s.Tags
+		}
+		if s.SubscriptionID != "" {
+			serverSubscription[s.ID] = s.SubscriptionID
+			serverCount[s.SubscriptionID]++
 		}
 	}
 	byID := make(map[string]ServerGroup, len(p.ServerGroups))
@@ -81,20 +128,52 @@ func (p Profile) Validate() error {
 		if !add(g.ID, g.Name, "group") || len(g.ServerIDs) == 0 || !ValidID(g.Strategy) {
 			return ErrProfile
 		}
+		if g.SelectedID != "" && (g.Strategy != "select" || !slices.Contains(g.ServerIDs, g.SelectedID)) {
+			return ErrProfile
+		}
+		if g.SubscriptionID != "" || g.Tag != "" {
+			switch g.Strategy {
+			case "select", "ordered", "fallback":
+			default:
+				return ErrProfile
+			}
+		}
+		if g.Tag != "" {
+			if g.SubscriptionID != "" || !validTag(g.Tag) || len(g.ServerIDs) != tagCount[g.Tag] {
+				return ErrProfile
+			}
+			for _, id := range g.ServerIDs {
+				if !slices.Contains(serverTags[id], g.Tag) {
+					return ErrProfile
+				}
+			}
+		}
+		if g.SubscriptionID != "" {
+			if ids[g.SubscriptionID] != "sub" || len(g.ServerIDs) != serverCount[g.SubscriptionID] {
+				return ErrProfile
+			}
+			for _, id := range g.ServerIDs {
+				if serverSubscription[id] != g.SubscriptionID {
+					return ErrProfile
+				}
+			}
+		}
 		byID[g.ID] = g
 	}
-	// Resolve forward references without changing the saved order or group IDs.
+	// Validate all branches, but collect only effective leaves for failover validation.
 	groups := make(map[string][]string, len(byID))
 	for _, g := range p.ServerGroups {
 		seen := map[string]bool{}
-		var visit func(string, int) bool
-		visit = func(id string, depth int) bool {
+		var visit func(string, int, bool) bool
+		visit = func(id string, depth int, active bool) bool {
 			if seen[id] {
 				return false
 			}
 			seen[id] = true
 			if ids[id] == "server" {
-				groups[g.ID] = append(groups[g.ID], id)
+				if active {
+					groups[g.ID] = append(groups[g.ID], id)
+				}
 				return true
 			}
 			child, ok := byID[id]
@@ -102,13 +181,13 @@ func (p Profile) Validate() error {
 				return false
 			}
 			for _, member := range child.ServerIDs {
-				if !visit(member, depth+1) {
+				if !visit(member, depth+1, active && (child.SelectedID == "" || child.SelectedID == member)) {
 					return false
 				}
 			}
 			return true
 		}
-		if !visit(g.ID, 1) {
+		if !visit(g.ID, 1, true) {
 			return ErrProfile
 		}
 	}
@@ -327,7 +406,7 @@ func (c Condition) valid(ids map[string]string, bypass bool, depth int, budget *
 	case "ip":
 		ip, err := netip.ParseAddr(v)
 		return err == nil && ip.Zone() == ""
-	case "cidr", "source_cidr":
+	case "cidr", "cidr_no_resolve", "source_cidr":
 		prefix, err := netip.ParsePrefix(v)
 		return err == nil && prefix == prefix.Masked()
 	case "protocol":

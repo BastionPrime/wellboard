@@ -1,6 +1,19 @@
 def names: map(@json)|join(", ");
 def bypass:
   if .bypass==[] then empty else "ether saddr { \(.bypass|join(", ")) } counter return" end;
+def device_guard_rules:
+  "chain device_guard {",
+  "fib daddr type { broadcast, multicast, local } return",
+  "ip6 daddr { fe80::/10, ff00::/8 } return",
+  (.contract.device_guards[] |
+    if has("ipv4") then
+      "ether saddr \(.mac) ip saddr != \(.ipv4) counter drop",
+      "ip saddr \(.ipv4) ether saddr != \(.mac) counter drop"
+    else
+      "ether saddr \(.mac) meta nfproto ipv4 counter drop"
+    end,
+    "ether saddr \(.mac) meta nfproto ipv6 counter drop"),
+  "}";
 def mesh:
   if .mode=="exact" then "mark 0x64" else "mark & 0xff == 0x64" end;
 def intercept($port;$match):
@@ -19,8 +32,20 @@ def pin($mark;$dev):
 "delete table inet wellboard",
 "table inet wellboard {",
 "comment \"wellboard:network:v1\"",
+(if ($ARGS.named.observe == true and ($guard|not)) then
+ "set tcp_path4 { type ipv4_addr . inet_service . ipv4_addr . inet_service . ifname; flags dynamic,timeout; timeout 8s; size 1024; }",
+ "set tcp_path6 { type ipv6_addr . inet_service . ipv6_addr . inet_service . ifname; flags dynamic,timeout; timeout 8s; size 1024; }",
+ "set udp_path4 { type ipv4_addr . inet_service . ipv4_addr . inet_service . ifname; flags dynamic,timeout; timeout 8s; size 1024; }",
+ "set udp_path6 { type ipv6_addr . inet_service . ipv6_addr . inet_service . ifname; flags dynamic,timeout; timeout 8s; size 1024; }",
+ "chain observed_path { type filter hook postrouting priority 301; policy accept;",
+ ( ["ip","4"], ["ip6","6"] | . as [$proto,$family] | ("tcp","udp") as $transport |
+ "meta nfproto ipv\($family) meta mark & 0x20000 == 0x20000 meta l4proto \($transport) ct direction original ct state established update @\($transport)_path\($family) { ct original \($proto) saddr . ct original proto-src . ct original \($proto) daddr . ct original proto-dst . oifname }"),
+ "}" else empty end),
+(if (.contract.device_guards // [] | length)>0 then device_guard_rules else empty end),
 "chain ingress { type filter hook prerouting priority -105; policy accept;",
-"iifname != { \(.lan|names) } return", bypass,
+"iifname != { \(.lan|names) } return",
+(if (.contract.device_guards // [] | length)>0 then "jump device_guard" else empty end),
+bypass,
 "fib daddr type { broadcast, multicast } return",
 (if .dns!=0 then
    "fib daddr type local meta l4proto { tcp, udp } th dport 53 jump local_dns" else empty end),
@@ -49,7 +74,7 @@ def pin($mark;$dev):
  else empty end),
 "chain shield { type filter hook forward priority -10; policy accept;",
 "iifname != { \(.lan|names) } return", bypass,
-"meta \(mesh) oifname { \(.mesh|names) } return", "counter drop", "}",
+(if (.mesh|length)>0 then "meta \(mesh) oifname { \(.mesh|names) } return" else empty end), "counter drop", "}",
 "chain listener { type filter hook input priority -10; policy accept;",
 "meta mark & 0xf0000 == 0x10000 iifname { \(.lan|names) } socket transparent 1 return",
 (if $guard or (.dns==0 and .redirect==null) then empty else
@@ -71,7 +96,7 @@ def pin($mark;$dev):
 "meta mark & 0xf0000 == 0xa0000 jump check2", "}",
 "chain inferit {",
 (if .mode=="exact" then "meta mark != 0x64 counter drop" else "meta mark & 0xf0000 != { 0, 0x20000 } counter drop" end),
-"oifname != { \(.mesh|names) } counter drop", "}",
+(if (.mesh|length)>0 then "oifname != { \(.mesh|names) } counter drop" else "counter drop" end), "}",
 "chain check1 {", pin("0x60000";$one),
 "chain check2 {", pin("0xa0000";$two),
 "}"

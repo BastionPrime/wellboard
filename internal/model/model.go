@@ -165,7 +165,7 @@ type Route struct {
 	// generator emits rules in ascending order, ties broken by ID for
 	// determinism.
 	Order int `json:"order"`
-	// Conditions is the AND set of match conditions (FR-4.2).
+	// The legacy generator matches any one condition, in the order listed.
 	Conditions []RouteCondition `json:"conditions"`
 	// Target is the route destination (FR-4.3).
 	Target Target `json:"target"`

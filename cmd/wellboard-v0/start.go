@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/wellboard/wellboard/internal/apply"
-	"github.com/wellboard/wellboard/internal/cli"
-	"github.com/wellboard/wellboard/internal/model"
-	"github.com/wellboard/wellboard/internal/store"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/wellboard/wellboard/internal/apply"
+	"github.com/wellboard/wellboard/internal/cli"
+	"github.com/wellboard/wellboard/internal/coreclient"
+	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/store"
 )
 
 var errMesh = errors.New("activation blocked: missing or incompatible IPv4 mesh selector (priority 110, table 200); restore external routing and restart wellboard")
@@ -35,7 +38,74 @@ func checkPrerequisite(ctx context.Context, p model.Profile) error {
 	return nil
 }
 
-func startRuntime(v store.Vault, rt apply.Local) (err error) {
+func requiresDeviceGuards(networkPlan []byte) (bool, error) {
+	var expected struct {
+		Guards []json.RawMessage `json:"device_guards"`
+	}
+	if err := json.Unmarshal(networkPlan, &expected); err != nil {
+		return false, err
+	}
+	return len(expected.Guards) > 0, nil
+}
+
+func checkRunningPlan(ctx context.Context, v store.Vault, rt apply.Local, plan apply.Plan, networkPlan []byte, live coreclient.ManifestIdentity) (err error) {
+	required, parseErr := requiresDeviceGuards(networkPlan)
+	if parseErr == nil && !required {
+		return rt.Health(ctx, plan)
+	}
+	defer func() {
+		if err != nil {
+			hold, stop := context.WithTimeout(context.Background(), 8*time.Second)
+			defer stop()
+			err = errors.Join(err, rt.SafeMode(hold))
+		}
+	}()
+	network, ok := rt.Network.(interface {
+		EnsureDeviceGuards(context.Context, []byte, coreclient.ManifestIdentity) error
+	})
+	if !ok || parseErr != nil {
+		return coreclient.ErrManifestUnknown
+	}
+	j, e := v.Read()
+	if e != nil {
+		return e
+	}
+	head := j.History[0]
+	if j.Pending || head.Revision != live.Revision || head.Digest != store.Digest(plan.Profile) || !maps.Equal(head.Sources, plan.Sources) {
+		return coreclient.ErrManifestMismatch
+	}
+	if err := v.Check(j.History[:1]); err != nil {
+		return err
+	}
+	if err := network.EnsureDeviceGuards(ctx, networkPlan, live); err != nil {
+		return err
+	}
+	if actual, e := rt.Core.SettledManifest(ctx); e != nil || actual != live {
+		return coreclient.ErrManifestMismatch
+	}
+	return rt.Health(ctx, plan)
+}
+
+type rebindProof struct {
+	Plan     apply.Plan         `json:"plan"`
+	Previous string             `json:"previous"`
+	Current  string             `json:"current"`
+	Bindings *map[string]string `json:"bindings,omitempty"`
+}
+
+func proveDHCP(ctx context.Context, proof rebindProof) error {
+	op := "verify-rebind"
+	if proof.Previous == proof.Current {
+		op = "verify-dhcp-return"
+	}
+	return invoke(ctx, op, proof, nil)
+}
+
+func startRuntime(v store.Vault, rt apply.Local) error {
+	return waitForDHCP(context.Background(), 2*time.Second, func() error { return startWithProof(v, rt, proveDHCP) })
+}
+
+func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, rebindProof) error) (err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	for rt.Core.Health(ctx) != nil {
@@ -75,6 +145,9 @@ func startRuntime(v store.Vault, rt apply.Local) (err error) {
 		s := j.History[0]
 		c.Profile, err = v.Profile(s)
 		c.Sources = s.Sources
+		if c.Sources == nil {
+			c.Sources = map[string]string{}
+		}
 	}
 	if err != nil {
 		return err
@@ -88,15 +161,75 @@ func startRuntime(v store.Vault, rt apply.Local) (err error) {
 		if err = checkPrerequisite(ctx, p); err != nil {
 			return err
 		}
-		core, _, e := rt.Compile(ctx, c.Plan)
+		core, networkPlan, e := rt.Compile(ctx, c.Plan)
 		if e != nil {
 			return e
 		}
-		probe, stop := context.WithTimeout(ctx, time.Second)
-		check := rt.Core.VerifyManifest(probe, core)
-		stop()
-		if check == nil {
-			return rt.Health(ctx, c.Plan)
+		want, ok := coreclient.Identify(core)
+		if !ok || want.Revision != p.Revision || p.Revision != j.History[0].Revision || p.ID != j.History[0].ID {
+			return coreclient.ErrManifestMismatch
+		}
+		live, readErr := rt.Core.SettledManifest(ctx)
+		var httpErr *coreclient.HTTPError
+		switch {
+		case readErr != nil:
+			if !errors.As(readErr, &httpErr) || httpErr.StatusCode != 404 {
+				return readErr
+			}
+		case dhcpHeld(ctx, rt, p.ID, live):
+			if live.Revision != p.Revision {
+				return coreclient.ErrManifestMismatch
+			}
+			if live != want {
+				return errDHCPWait
+			}
+			return recoverDHCP(ctx, v, rt, p, c.Plan, networkPlan, live, prove)
+		case live == want:
+			return checkRunningPlan(ctx, v, rt, c.Plan, networkPlan, live)
+		case live.Revision == p.Revision:
+			protected := false
+			defer func() {
+				if err != nil && !protected {
+					hold, stop := context.WithTimeout(context.Background(), 5*time.Second)
+					defer stop()
+					err = errors.Join(err, rt.SafeMode(hold))
+				}
+			}()
+			if err := v.Check(j.History); err != nil {
+				return err
+			}
+			network, ok := rt.Network.(interface {
+				VerifyActive(context.Context, string, uint64, bool) error
+			})
+			if !ok {
+				return coreclient.ErrManifestUnknown
+			}
+			if err := network.VerifyActive(ctx, p.ID, p.Revision, p.Standalone()); err != nil {
+				return err
+			}
+			if err := prove(ctx, rebindProof{Plan: c.Plan, Previous: live.SHA256, Current: want.SHA256}); err != nil {
+				if guard, ok := rt.Network.(dhcpGuard); ok && len(p.Devices) > 0 {
+					if again, e := rt.Core.SettledManifest(ctx); e == nil && again == live && guard.DHCPHold(ctx, p.ID, live) == nil {
+						protected = true
+						return errDHCPWait
+					}
+				}
+				return err
+			}
+			if again, err := rt.Core.SettledManifest(ctx); err != nil || again != live {
+				return coreclient.ErrManifestMismatch
+			}
+			sm := apply.NewSafe(v, rt, p.Revision)
+			if err := sm.Recover(); err != nil {
+				return err
+			}
+			status, rebindErr := sm.Rebind(p.Revision, c.Plan, live.SHA256, want.SHA256)
+			if rebindErr != nil && status.Revision > p.Revision && (status.State == "ROLLED_BACK" || status.State == "COMMITTED") {
+				protected = true
+			}
+			return rebindErr
+		case live.Revision > p.Revision:
+			return coreclient.ErrManifestMismatch
 		}
 	}
 	if err = rt.Validate(ctx, c.Plan); err != nil {

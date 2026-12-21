@@ -40,7 +40,7 @@ const (
 var (
 	status        = atomic.NewInt32Enum(Suspend)
 	udpInit       sync.Once
-	udpQueues     []chan C.PacketAdapter
+	udpQueues     []chan queuedUDP
 	natTable      = nat.New()
 	rules         []C.Rule
 	listeners     = make(map[string]C.InboundListener)
@@ -88,9 +88,9 @@ func initUDP() {
 		numUDPWorkers = num
 	}
 
-	udpQueues = make([]chan C.PacketAdapter, numUDPWorkers)
+	udpQueues = make([]chan queuedUDP, numUDPWorkers)
 	for i := 0; i < numUDPWorkers; i++ {
-		queue := make(chan C.PacketAdapter, queueCapacity)
+		queue := make(chan queuedUDP, queueCapacity)
 		udpQueues[i] = queue
 		go processUDP(queue)
 	}
@@ -106,7 +106,7 @@ func (t tunnel) HandleUDPPacket(packet C.UDPPacket, metadata *C.Metadata) {
 	queueNo := uint(hash) % uint(len(udpQueues))
 
 	select {
-	case udpQueues[queueNo] <- packetAdapter:
+	case udpQueues[queueNo] <- queuedUDP{packetAdapter, currentUDPOwner(metadata.SrcIP)}:
 	default:
 		packet.Drop()
 	}
@@ -205,8 +205,12 @@ func Listeners() map[string]C.InboundListener {
 // Публикуем серверы и правила одной версии под общей блокировкой match.
 func UpdateRouting(p map[string]C.Proxy, pp map[string]P.ProxyProvider, r []C.Rule, sr map[string][]C.Rule, rp map[string]P.RuleProvider) {
 	configMux.Lock()
+	retired := retireChangedUDP(rules, r)
 	proxies, providers, rules, subRules, ruleProviders = p, pp, r, sr, rp
 	configMux.Unlock()
+	for _, s := range retired {
+		s.finish()
+	}
 }
 
 // UpdateRules handle update rules
@@ -421,13 +425,14 @@ func resolveMetadata(metadata *C.Metadata) (proxy C.Proxy, rule C.Rule, err erro
 }
 
 // processUDP starts a loop to handle udp packet
-func processUDP(queue chan C.PacketAdapter) {
+func processUDP(queue chan queuedUDP) {
 	for conn := range queue {
 		handleUDPConn(conn)
 	}
 }
 
-func handleUDPConn(packet C.PacketAdapter) {
+func handleUDPConn(q queuedUDP) {
+	packet := q.packet
 	if !isHandle(packet.Metadata().Type) {
 		packet.Drop()
 		return
@@ -448,18 +453,33 @@ func handleUDPConn(packet C.PacketAdapter) {
 	}
 
 	key := packet.Key()
-	sender, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
+	configMux.RLock()
+	if q.owner != currentUDPOwner(metadata.SrcIP) {
+		configMux.RUnlock()
+		packet.Drop()
+		return
+	}
+	value, loaded := natTable.GetOrCreate(key, func() C.PacketSender {
 		sender := newPacketSender()
 		if sniffingEnable && snifferDispatcher.Enable() {
-			return snifferDispatcher.UDPSniff(packet, sender)
+			sender = snifferDispatcher.UDPSniff(packet, sender)
 		}
-		return sender
+		return &udpSession{PacketSender: sender, key: key, source: metadata.SrcIP.Unmap()}
 	})
+	configMux.RUnlock()
+	sender, ok := value.(*udpSession)
+	if !ok || !sender.enqueue(packet) {
+		packet.Drop()
+		return
+	}
 	if !loaded {
 		dial := func() (C.PacketConn, C.WriteBackProxy, error) {
 			originMetadata := metadata  // save origin metadata
 			metadata = metadata.Clone() // don't modify PacketAdapter's metadata
 
+			if sender.revoked.Load() {
+				return nil, nil, net.ErrClosed
+			}
 			if err := sender.DoSniff(metadata); err != nil {
 				log.Warnln("[UDP] DoSniff error: %s", err.Error())
 				return nil, nil, err
@@ -476,37 +496,49 @@ func handleUDPConn(packet C.PacketAdapter) {
 			dialMetadata := metadata.Pure()
 			ctx, cancel := context.WithTimeout(context.Background(), C.DefaultUDPTimeout)
 			defer cancel()
-			rawPc, err := retry(ctx, func(ctx context.Context) (C.PacketConn, error) {
-				return proxy.ListenPacketContext(ctx, dialMetadata)
-			}, func(err error) {
+			var cause string
+			rawPc, err := dialRoute(ctx, proxy, rule, true, &cause, func(ctx context.Context, proxy C.Proxy) (C.PacketConn, error) {
+				candidate := dialMetadata.Clone()
+				pc, err := proxy.ListenPacketContext(ctx, candidate)
+				if err == nil {
+					dialMetadata = candidate
+				}
+				return pc, err
+			}, func(proxy C.Proxy, err error) {
 				logMetadataErr(metadata, rule, proxy, err)
 			})
 			if err != nil {
 				return nil, nil, err
 			}
+			if sender.revoked.Load() {
+				_ = rawPc.Close()
+				return nil, nil, net.ErrClosed
+			}
 			logMetadata(metadata, rule, rawPc)
 
-			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true)
+			pc := statistic.NewUDPTracker(rawPc, statistic.DefaultManager, metadata, rule, 0, 0, true, cause)
 
 			sender.AddMapping(originMetadata, dialMetadata)
 			oAddrPort := dialMetadata.AddrPort()
 			writeBackProxy := nat.NewWriteBackProxy(packet)
 
-			go handleUDPToLocal(writeBackProxy, pc, sender, key, oAddrPort)
+			if !sender.attach(pc) {
+				_ = pc.Close()
+				return nil, nil, net.ErrClosed
+			}
+			go handleUDPToLocal(writeBackProxy, pc, sender, oAddrPort)
 			return pc, writeBackProxy, nil
 		}
 
 		go func() {
 			pc, proxy, err := dial()
 			if err != nil {
-				sender.Close()
-				natTable.Delete(key)
+				sender.finish()
 				return
 			}
-			sender.Process(pc, proxy)
+			sender.Process(sessionConn{pc, sender}, proxy)
 		}()
 	}
-	sender.Send(packet) // nonblocking
 }
 
 func handleTCPConn(connCtx C.ConnContext) {
@@ -583,8 +615,9 @@ func handleTCPConn(connCtx C.ConnContext) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), C.DefaultTCPTimeout)
 	defer cancel()
-	remoteConn, err := retry(ctx, func(ctx context.Context) (remoteConn C.Conn, err error) {
-		remoteConn, err = proxy.DialContext(ctx, dialMetadata)
+	var cause string
+	remoteConn, err := dialRoute(ctx, proxy, rule, false, &cause, func(ctx context.Context, proxy C.Proxy) (remoteConn C.Conn, err error) {
+		remoteConn, err = proxy.DialContext(ctx, dialMetadata.Clone())
 		if err != nil {
 			return
 		}
@@ -607,6 +640,9 @@ func handleTCPConn(connCtx C.ConnContext) {
 			peekBytes, _ = conn.Peek(conn.Buffered())
 			_, err = remoteConn.Write(peekBytes)
 			if err != nil {
+				if r, ok := rule.(*C.CompiledRule); ok && len(r.Fallback) > 0 {
+					cancel()
+				}
 				return
 			}
 			if peekLen = len(peekBytes); peekLen > 0 {
@@ -614,7 +650,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 			}
 		}
 		return
-	}, func(err error) {
+	}, func(proxy C.Proxy, err error) {
 		logMetadataErr(metadata, rule, proxy, err)
 	})
 	if err != nil {
@@ -622,7 +658,7 @@ func handleTCPConn(connCtx C.ConnContext) {
 	}
 	logMetadata(metadata, rule, remoteConn)
 
-	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
+	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true, cause)
 	defer func(remoteConn C.Conn) {
 		_ = remoteConn.Close()
 	}(remoteConn)
@@ -696,6 +732,9 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 				}
 
 				if metadata.NetWork == C.UDP && !adapter.SupportUDP() {
+					if managed && len(compiled.Fallback) > 0 {
+						return adapter, rule, nil
+					}
 					if managed {
 						return proxies["REJECT"], rule, nil
 					}
@@ -743,6 +782,9 @@ func getRules(metadata *C.Metadata) []C.Rule {
 }
 
 func shouldStopRetry(err error) bool {
+	if errors.Is(err, errNoCandidate) {
+		return true
+	}
 	if errors.Is(err, resolver.ErrIPNotFound) {
 		return true
 	}

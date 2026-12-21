@@ -63,6 +63,16 @@ if sys.argv[1:] == ['mtu']:
                 raise AssertionError('oversized UDP datagram escaped')
     sys.exit(0)
 
+if sys.argv[1:] in (['lan-blocked'], ['lan-direct']):
+    def forwarded():
+        data = subprocess.check_output(['ip', '-j', '-s', 'link', 'show', 'wan1'])
+        return json.loads(data)[0]['stats64']['tx']['packets']
+
+    count = forwarded()
+    inject(protected)
+    assert forwarded() == count + int(sys.argv[1] == 'lan-direct'), sys.argv[1]
+    sys.exit(0)
+
 if sys.argv[1:] == ['guard']:
     count = tx()
     inject(protected)

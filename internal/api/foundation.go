@@ -30,6 +30,9 @@ func NewBlockedManager(access c.Access, reason string) *Manager {
 }
 
 type Manager struct {
+	checks         scheduleChecks
+	urls           *subscriptionURLs
+	refresh        *subscriptionRefresh
 	nikki          *nikkiImport
 	blocked        string
 	access         c.Access
@@ -63,8 +66,10 @@ func (m *Manager) Register(method string, module c.Module) error {
 func fault(code string) c.Reply { return c.Reply{Error: &c.Fault{Code: code}} }
 func answer(data any, err error) c.Reply {
 	switch {
-	case errors.Is(err, c.ErrUnsupportedSS):
-		return c.Reply{Error: &c.Fault{Code: "invalid_profile", Message: c.ErrUnsupportedSS.Error()}}
+	case errors.Is(err, c.ErrUnsupportedProtocol):
+		return c.Reply{Error: &c.Fault{Code: "invalid_profile", Message: c.ErrUnsupportedProtocol.Error()}}
+	case errors.Is(err, model.ErrProfile):
+		return fault("invalid")
 	case errors.Is(err, c.ErrConflict):
 		return fault("conflict")
 	case errors.Is(err, context.DeadlineExceeded):
@@ -105,8 +110,13 @@ func decodeCall(method string, s c.Method, raw []byte) (c.Request, bool) {
 	if fields["since"] != nil && !model.ValidID(r.Since) || fields["port"] != nil && r.Port == 0 || fields["family"] != nil && r.Family != 4 && r.Family != 6 || fields["protocol"] != nil && r.Protocol == "" {
 		return r, false
 	}
-	if method == "routes.explain" && !model.ValidDomain(r.Destination) {
-		if ip, e := netip.ParseAddr(r.Destination); e != nil || ip.Zone() != "" {
+	if method == "routes.explain" {
+		ip, err := netip.ParseAddr(r.Destination)
+		if err == nil {
+			if ip.Zone() != "" || ip.Is4In6() || (r.Family == 4 && !ip.Is4()) || (r.Family == 6 && !ip.Is6()) {
+				return r, false
+			}
+		} else if !model.ValidDomain(r.Destination) {
 			return r, false
 		}
 	}
@@ -131,6 +141,12 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if !auth.ValidSID(sid) || m.access == nil || !m.access.Allowed(ctx, sid, method) {
+		return fault("forbidden")
+	}
+	if method == "connections.close" && !m.access.Allowed(ctx, sid, "connections.list") {
+		return fault("forbidden")
+	}
+	if method == "diagnostics.run" && !m.access.Allowed(ctx, sid, "tasks.get") {
 		return fault("forbidden")
 	}
 	if len(raw) > spec.Max {
@@ -195,6 +211,12 @@ func (m *Manager) Call(ctx context.Context, sid, method string, raw []byte) c.Re
 	return answer(task, nil)
 }
 func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.Reply {
+	if name == ruleRefreshMethod {
+		return m.manualRuleSet(ctx, sid, r)
+	}
+	if name == refreshMethod && m.refresh != nil {
+		return m.refreshSubscription(ctx, sid, r.ID)
+	}
 	if name == previewMethod || name == importMethod {
 		if m.nikki == nil {
 			return fault("unavailable")
@@ -240,9 +262,7 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		return fault("unavailable")
 	}
 	if p.Revision != m.base {
-		m.cancelURLs()
-		m.draft = nil
-		m.base = p.Revision
+		m.adoptActive(p)
 	}
 	m.sequence = max(m.sequence, m.base)
 	switch name {
@@ -253,7 +273,7 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 	case "rules.list":
 		return answer(c.Rules{Rules: p.Rules}, nil)
 	case "config.rollback":
-		if r.Revision != m.base {
+		if r.Revision != m.base || m.draft != nil || m.urls != nil && m.urls.pending != nil {
 			return fault("conflict")
 		}
 		return answer(m.store.Rollback(ctx, m.base))
@@ -263,7 +283,7 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		rev = m.draft.Revision
 	}
 	switch name {
-	case importMethod, "config.save", "backup.import", "config.diff", "config.cancel", "config.apply":
+	case addMethod, replaceMethod, rulesImportMethod, importMethod, "config.save", "backup.import", "config.diff", "config.cancel", "config.apply":
 		if r.Revision != rev {
 			return fault("conflict")
 		}
@@ -277,6 +297,24 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 	if m.draft != nil {
 		current = m.draft
 	}
+	if name == addMethod || name == replaceMethod {
+		if !m.access.Allowed(ctx, sid, "config.save") || (name == replaceMethod && !m.access.Allowed(ctx, sid, refreshMethod)) {
+			return fault("forbidden")
+		}
+		if current.ID != p.ID {
+			return fault("conflict")
+		}
+		return m.stageSubscriptionURL(ctx, r, *current)
+	}
+	if name == rulesImportMethod {
+		if !m.access.Allowed(ctx, sid, "config.save") {
+			return fault("forbidden")
+		}
+		if current.ID != p.ID {
+			return fault("conflict")
+		}
+		return m.stageNikkiRules(ctx, *current)
+	}
 	if name == importMethod {
 		return m.importNikki(ctx, sid, r, *current, p.ID)
 	}
@@ -285,8 +323,11 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 			return fault("conflict")
 		}
 		changed := !slices.Equal(current.Subscriptions, r.Profile.Subscriptions) || current.ID != r.Profile.ID && len(r.Profile.Subscriptions) > 0
-		if changed && !m.access.Allowed(ctx, sid, "subscriptions.refresh") {
+		if (changed || subscriptionInventoryChanged(current.Servers, r.Profile.Servers)) && !m.access.Allowed(ctx, sid, refreshMethod) {
 			return fault("forbidden")
+		}
+		if m.refresh != nil && !m.acceptProxyRefs(p, *current, *r.Profile, name == "backup.import") {
+			return fault("invalid_profile")
 		}
 		if m.sequence >= (1<<53)-1 || ctx.Err() != nil {
 			return fault("unavailable")
@@ -295,9 +336,10 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 		r.Profile.Revision = m.sequence
 		if current.ID != r.Profile.ID {
 			m.cancelURLs()
-		} else if changed && m.nikki != nil && m.nikki.pending != nil {
-			m.nikki.pending.Retain(r.Profile.Subscriptions)
+		} else if changed && m.urls != nil && m.urls.pending != nil {
+			m.urls.pending.Retain(r.Profile.Subscriptions)
 		}
+		m.pruneProxyDraft(*r.Profile)
 		m.draft = r.Profile
 		return answer(c.Draft{Revision: m.sequence}, nil)
 	}
@@ -308,6 +350,7 @@ func (m *Manager) execute(ctx context.Context, sid, name string, r c.Request) c.
 	case "config.diff":
 		return answer(c.Diff{Active: p, Draft: *m.draft}, nil)
 	case "config.cancel":
+		m.pruneProxyDraft(p)
 		m.cancelURLs()
 		m.draft = nil
 		return answer(c.Revision{Revision: m.base}, nil)

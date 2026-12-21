@@ -189,3 +189,26 @@ func TestLinksNameUniqueness(t *testing.T) {
 		t.Fatalf("names must be deduplicated: %v vs %v", out[0]["name"], out[1]["name"])
 	}
 }
+
+func TestLinksPortlessDefaults(t *testing.T) {
+	for _, prefix := range []string{"trojan://test@", "tuic://a7a5a9e3-1ad6-4d99-a7d1-1db797f9366c:test@"} {
+		for _, host := range []string{"tr.example.com", "192.0.2.1", "[2001:db8::1]"} {
+			for _, port := range []string{"", ":8443", ":", ":0", ":65536"} {
+				out, err := StrictLinks([]byte(prefix + host + port + "?sni=tr.example.com#unit"))
+				if port != "" && port != ":8443" {
+					if err == nil {
+						t.Fatalf("accepted invalid port %q", port)
+					}
+					continue
+				}
+				want := "443"
+				if port != "" {
+					want = "8443"
+				}
+				if err != nil || len(out) != 1 || out[0]["port"] != want || out[0]["password"] != "test" {
+					t.Fatalf("unexpected result for %s%s: %v", host, port, err)
+				}
+			}
+		}
+	}
+}

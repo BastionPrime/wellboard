@@ -5,9 +5,17 @@ type Rule = Entity
 type RouteAction = NonNullable<Entity['action']>
 export type Fault = {message?: string; code: "unknown_method"|"forbidden"|"invalid"|"too_large"|"conflict"|"unavailable"|"busy"|"timeout"}
 export type Transaction = {deadline?: string; id: string; profile_id: string; base_revision: number; revision: number; state: "DRAFT"|"VALIDATING"|"PREPARED"|"APPLYING"|"HEALTH_CHECK"|"WAITING_CONFIRMATION"|"COMMITTED"|"ROLLING_BACK"|"ROLLED_BACK"|"RECOVERY_REQUIRED"; started_at: string; completed_at?: string}
-export type Connection = {revision?: number; action?: string; reason?: string; id: string; device_id: string; source_ip: string; source_port: number; destination_ip: string; destination_port: number; domain?: string; protocol: "tcp"|"udp"; family: 4|6; rule_id: string; rule_name: string; server_id: string|""; wan: string; failure_action: string; bytes: number; bytes_per_second: number; duration_ms: number; state: string}
+export type Connection = {revision?: number; action?: string; reason?: string; id: string; device_id: string; source_ip: string; source_port: number; destination_ip: string; destination_port: number; domain?: string; protocol: "tcp"|"udp"; family: 4|6; rule_id: string; rule_name: string; server_id: string|""; wan: string; socket_interface?: string; interface_source?: 'bound' | 'local_address'; socket_networks?: string[]; egress_interface?: string; egress_networks?: string[]; failure_action: string; failure_reason?: string; bytes: number; bytes_per_second: number; duration_ms: number; state: string}
 export type NikkiPreview = {id: string; unique: number; skipped: number; names: string[]}
-export type Status = {revision: number; drift: boolean}
+export type SubscriptionCheck = {id: string; result: 'running' | 'updated' | 'unchanged' | 'deferred' | 'fetch_failed' | 'invalid' | 'recovery' | 'apply_failed' | 'expired' | 'revoked' | 'forbidden' | 'not_found' | 'empty' | 'too_large' | 'device_limit' | 'hwid_rejected'; attempt: number; success?: number; next: number}
+export type SubscriptionUsage = {id: string; observed: number; upload?: string; download?: string; total?: string; expire?: number}
+export type WANChannel = {
+  network: string
+  link: 'up' | 'down' | 'unknown'
+  route_ipv4: 'matched' | 'mismatch' | 'down' | 'unknown'
+  tracking: 'online' | 'offline' | 'connecting' | 'disconnecting' | 'paused' | 'disabled' | 'unknown'
+}
+export type Status = {revision: number; drift: boolean; wan_channels?: WANChannel[]; subscription_checks?: SubscriptionCheck[]; subscription_usage?: SubscriptionUsage[]}
 export type Valid = {valid: boolean}
 export type Revision = {revision: number}
 export type Diff = {active: Profile; draft: Profile}
@@ -16,11 +24,19 @@ export type Rules = {rules: Array<Rule>}
 export type Connections = {cursor?: string; base_cursor?: string; removed?: Array<string>; total: number; connections: Array<Connection>}
 export type Closed = {closed: boolean}
 export type Check = {delay_ms: number}
-export type Diagnostics = {healthy: boolean}
+export type Diagnostics = {
+  healthy: boolean
+  revision?: number
+  available_memory_kib?: number
+  available_disk_kib?: number
+  checks?: { id: string; state: string }[]
+}
 export type EncryptedBackup = {ciphertext: string}
 export type Draft = Revision
-export type Route = {kind: string; rule_id: string; trace: Array<{rule_id: string; matched: boolean; reason: string}>; reason: string; warnings: Array<string>; primary: RouteAction; fallback: RouteAction; available: boolean; wan: string; target_id?: string}
+export type Route = {ip?: string; ttl?: number; cname?: string; country?: string; geoip?: {checked: number; matches: string[]}; ambiguous?: boolean; addresses?: Route[]; revision?: number; kind: string; rule_id: string; trace: Array<{rule_id: string; matched: boolean; reason: string}>; reason: string; warnings: Array<string>; primary: RouteAction; fallback: RouteAction; available: boolean; wan: string; target_id?: string}
 export interface Requests {
+  'subscriptions.replace': {revision: number; id: string; name: string; url: string; enabled: boolean}
+  'subscriptions.add': {revision: number; name: string; url: string; enabled: boolean}
   'subscriptions.preview_nikki': Record<string, never>
   'subscriptions.import_nikki': {revision: number; id: string}
   'rules.import_nikki': {revision: number},
@@ -35,8 +51,9 @@ export interface Requests {
   'servers.list': Record<string, never>
   'servers.check': {id: string}
   'subscriptions.refresh': {id: string}
+  'rulesets.refresh': {id: string; revision: number}
   'rules.list': Record<string, never>
-  'routes.explain': {destination: string; device_id?: string; protocol?: "tcp"|"udp"; family?: 4|6; port?: number}
+  'routes.explain': {destination: string; resolve?: boolean; device_id?: string; protocol?: "tcp"|"udp"; family?: 4|6; port?: number}
   'connections.list': {offset?: number; limit?: number; device_id?: string; server_id?: string; rule_id?: string; domain?: string; ip?: string; protocol?: "tcp"|"udp"; since?: string; family?: 4|6}
   'connections.close': {id: string}
   'diagnostics.run': Record<string, never>
@@ -49,6 +66,8 @@ export interface Requests {
   'config.abort': {id: string}
 }
 export interface Results {
+  'subscriptions.replace': Revision
+  'subscriptions.add': Revision
   'subscriptions.preview_nikki': NikkiPreview
   'subscriptions.import_nikki': {revision: number; added: number}
   'rules.import_nikki': {revision: number; rules: number},
@@ -63,6 +82,7 @@ export interface Results {
   'servers.list': Servers
   'servers.check': Check
   'subscriptions.refresh': Revision
+  'rulesets.refresh': Revision
   'rules.list': Rules
   'routes.explain': Route
   'connections.list': Connections
@@ -78,6 +98,8 @@ export interface Results {
 }
 export const limits = {
   'subscriptions.preview_nikki': 4096,
+  'subscriptions.replace': 16384,
+  'subscriptions.add': 16384,
   'subscriptions.import_nikki': 4096,
   'rules.import_nikki': 4096,
   'status': 4096,
@@ -91,6 +113,7 @@ export const limits = {
   'servers.list': 4096,
   'servers.check': 4096,
   'subscriptions.refresh': 4096,
+  'rulesets.refresh': 4096,
   'rules.list': 4096,
   'routes.explain': 4096,
   'connections.list': 4096,
@@ -104,7 +127,7 @@ export const limits = {
   'config.confirm': 4096,
   'config.abort': 4096,
 } as const
-export type AsyncMethod = "config.apply"|"config.rollback"|"servers.check"|"subscriptions.refresh"|"diagnostics.run"|"backup.export"|"backup.export_secrets"|"backup.import"|"config.abort"
+export type AsyncMethod = "config.apply"|"config.rollback"|"servers.check"|"subscriptions.refresh"|"rulesets.refresh"|"diagnostics.run"|"backup.export"|"backup.export_secrets"|"backup.import"|"config.abort"
 export type Method = keyof Requests
 export type Args<M extends Method> = {} extends Requests[M] ? [args?: Requests[M]] : [args: Requests[M]]
 export type Task<M extends AsyncMethod = AsyncMethod> = M extends AsyncMethod ? { id: string; method: M } & (

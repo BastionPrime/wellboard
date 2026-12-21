@@ -2,6 +2,7 @@
 import { objects, type Action } from './model'
 import { useDraft } from '../../stores/draft'
 import { t } from './i18n'
+import { tr } from '../../i18n'
 const props = defineProps<{
   a: Action & { final?: string }
   failure?: string
@@ -54,16 +55,16 @@ function choose(e: Event, final = false) {
     <option
       v-for="s in objects(d.profile, a.kind)"
       :key="s.id"
-      :disabled="s.disabled"
+      :disabled="s.disabled || s.missing"
       :value="s.id"
     >
-      {{ s.name }} · {{ s.id }}
+      {{ s.name }} · {{ s.id }} {{ s.missing ? tr('Нет в подписке', 'Missing from subscription') : '' }}
     </option>
   </select>
   <template v-if="a.kind === 'FALLBACK'">
     <template v-for="(_,i) in a.targets" :key="i">
       <select v-if="a.targets" v-model="a.targets[i]" :aria-label="t('failure')+' '+(i+1)">
-        <option v-for="s in objects(d.profile,'FALLBACK')" :key="s.id" :value="s.id" :disabled="s.disabled">{{s.name}} · {{s.id}}</option>
+        <option v-for="s in objects(d.profile,'FALLBACK')" :key="s.id" :value="s.id" :disabled="s.disabled || s.missing">{{s.name}} · {{s.id}} {{ s.missing ? tr('Нет в подписке', 'Missing from subscription') : '' }}</option>
       </select>
       <button v-if="a.targets && i" @click="a.targets.splice(i-1,0,...a.targets.splice(i,1))">↑</button>
       <button v-if="a.targets && a.targets.length>1" @click="a.targets.splice(i,1)">×</button>

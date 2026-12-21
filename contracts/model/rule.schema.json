@@ -169,6 +169,7 @@
                 "geosite",
                 "ip",
                 "cidr",
+                "cidr_no_resolve",
                 "source_cidr",
                 "port",
                 "source_port",

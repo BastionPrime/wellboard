@@ -75,6 +75,14 @@
     "wan": {
       "type": "string"
     },
+    "socket_networks": {"type":"array", "uniqueItems":true, "items":{"type":"string", "pattern":"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"}},
+    "egress_interface": {"type":"string", "minLength":1, "maxLength":15},
+    "egress_networks": {"type":"array", "uniqueItems":true, "items":{"type":"string", "pattern":"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"}},
+    "socket_interface": {"type":"string", "minLength":1, "maxLength":15},
+    "interface_source": {"enum":["bound", "local_address"]},
+    "failure_reason": {
+      "enum": ["expired", "timeout", "dns", "refused", "unreachable", "certificate", "udp_unsupported", "connect_failed"]
+    },
     "failure_action": {
       "type": "string"
     },

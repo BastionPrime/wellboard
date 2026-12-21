@@ -3,6 +3,7 @@ package statistic
 import "time"
 
 type ConnectionEvent struct {
+	EgressInterface string `json:"egress_interface,omitempty"`
 	Revision        uint64 `json:"revision,omitempty"`
 	Action          string `json:"action,omitempty"`
 	Reason          string `json:"reason,omitempty"`
@@ -19,7 +20,10 @@ type ConnectionEvent struct {
 	RuleName        string `json:"rule_name"`
 	ServerID        string `json:"server_id"`
 	WAN             string `json:"wan"`
+	SocketInterface string `json:"socket_interface,omitempty"`
+	InterfaceSource string `json:"interface_source,omitempty"`
 	FailureAction   string `json:"failure_action"`
+	FailureReason   string `json:"failure_reason,omitempty"`
 	Bytes           uint64 `json:"bytes"`
 	BytesPerSecond  uint64 `json:"bytes_per_second"`
 	DurationMS      uint64 `json:"duration_ms"`
@@ -44,7 +48,10 @@ func (t *TrackerInfo) Event(now time.Time) (ConnectionEvent, bool) {
 	if device == "" {
 		device = "unknown"
 	}
-	e := ConnectionEvent{ID: t.UUID.String(), Revision: t.Revision, DeviceID: device, SourceIP: src.String(), DestinationIP: dst.String(), SourcePort: m.SrcPort, DestinationPort: m.DstPort, Protocol: proto, Domain: m.RuleHost(), Family: 4, RuleID: t.ID, RuleName: t.Name, ServerID: t.ActualServer, FailureAction: t.Failover, Reason: t.Reason, State: "active", Bytes: uint64(t.UploadTotal.Load()) + uint64(t.DownloadTotal.Load())}
+	e := ConnectionEvent{ID: t.UUID.String(), Revision: t.Revision, DeviceID: device, SourceIP: src.String(), DestinationIP: dst.String(), SourcePort: m.SrcPort, DestinationPort: m.DstPort, Protocol: proto, Domain: m.RuleHost(), Family: 4, RuleID: t.ID, RuleName: t.Name, ServerID: t.ActualServer, FailureAction: t.Failover, FailureReason: t.FailureReason, Reason: t.Reason, State: "active", Bytes: uint64(t.UploadTotal.Load()) + uint64(t.DownloadTotal.Load())}
+	if proto == "tcp" && t.SocketInterface != "" && (t.InterfaceSource == "bound" || t.InterfaceSource == "local_address") {
+		e.SocketInterface, e.InterfaceSource = t.SocketInterface, t.InterfaceSource
+	}
 	if dst.Is6() {
 		e.Family = 6
 	}

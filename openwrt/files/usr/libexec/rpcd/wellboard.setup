@@ -1,0 +1,85 @@
+#!/bin/sh
+# Setup works before the manager starts. Only create can publish a profile.
+set -eu
+
+confdir=/etc/wellboard
+
+err() {
+    printf '{"error":"%s"}\n' "$1" >&2
+    exit 1
+}
+
+case "${1:-}" in
+    list)
+        printf '{"status":{},"preview":{"ubus_rpc_session":""},"create":{"ubus_rpc_session":"","lan":"","wan":"","wan2":""},"vpn_off":{"ubus_rpc_session":"","confirm":""},"vpn_on":{"ubus_rpc_session":"","confirm":""}}\n'
+        exit 0
+        ;;
+    call)
+        case "${2:-}" in
+            status) ;;
+            preview|create|vpn_off|vpn_on) exec /usr/libexec/wellboard/profile setup "$2" ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+
+enabled_rc="$(uci -q get wellboard.main.enabled 2>/dev/null)" || enabled_rc=
+case "$enabled_rc" in
+    1) enabled=true ;;
+    0) enabled=false ;;
+    *) err "wellboard.main.enabled unavailable" ;;
+esac
+
+# Only regular files with content count as configuration; directories never do.
+configured=false
+if [ -f "$confdir/network.json" ] && [ -s "$confdir/network.json" ] &&
+    [ -f "$confdir/network-site.json" ] && [ -s "$confdir/network-site.json" ] &&
+    { { [ -f "$confdir/baseline.json" ] && [ -s "$confdir/baseline.json" ]; } ||
+        { [ -f "$confdir/profiles/journal.json" ] && [ -s "$confdir/profiles/journal.json" ]; }; }
+then
+    configured=true
+fi
+
+# One jq pass validates the ubus reply and yields both runtime flags.
+# Absent service or instance reports false; a present instance must carry a
+# boolean "running"; any corrupted shape (including null) fails the whole call.
+svc="$(ubus call service list '{"name":"wellboard-core"}' 2>/dev/null)" || err "ubus service list unavailable"
+state="$(printf '%s' "$svc" | jq -c '
+    def instance($name):
+        if .[$name] == null then false
+        elif (.[$name] | type) != "object" then error($name + " is not an object")
+        else .[$name].running as $running
+            | if ($running | type) == "boolean" then $running
+              else error($name + ".running is not boolean") end
+        end;
+    if type != "object" then error("service list is not an object")
+    elif ."wellboard-core" == null then {manager: false, core: false}
+    elif (."wellboard-core" | type) != "object" then error("wellboard-core is not an object")
+    elif ."wellboard-core".instances == null then {manager: false, core: false}
+    elif (."wellboard-core".instances | type) != "object" then error("instances is not an object")
+    else ."wellboard-core".instances as $instances
+        | {manager: ($instances | instance("manager")), core: ($instances | instance("core"))}
+    end
+')" || err "invalid ubus service reply"
+case "$state" in
+    '{"manager":true,"core":true}') manager=true core=true ;;
+    '{"manager":true,"core":false}') manager=true core=false ;;
+    '{"manager":false,"core":true}') manager=false core=true ;;
+    '{"manager":false,"core":false}') manager=false core=false ;;
+    *) err "invalid ubus service reply" ;;
+esac
+
+off_verified=false
+if [ "$enabled:$manager:$core" = false:false:false ] && (
+    . /usr/share/wellboard/runtime.sh || exit 1
+    vpn_service_empty "$svc" && vpn_still_disabled && vpn_no_trial &&
+        /usr/share/wellboard/network verify-off && vpn_service_stopped &&
+        vpn_still_disabled && vpn_no_trial
+) >/dev/null 2>&1; then
+    off_verified=true
+fi
+printf '{"enabled":%s,"configured":%s,"manager_running":%s,"core_running":%s,"off_verified":%s}\n' \
+    "$enabled" "$configured" "$manager" "$core" "$off_verified"

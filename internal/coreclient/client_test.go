@@ -21,7 +21,7 @@ func TestController(t *testing.T) {
 		switch r.URL.Path {
 		case "/version":
 			io.WriteString(w, `{"version":"test"}`)
-		case "/connections":
+		case "/v0/connections":
 			io.WriteString(w, `{"connections":[{"id":"1"}]}`)
 		case "/configs":
 			http.Redirect(w, r, "/version", 302)

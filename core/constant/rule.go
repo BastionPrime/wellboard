@@ -145,7 +145,9 @@ type RouteInfo struct {
 }
 
 type CompiledRule struct {
-	ArtifactSHA256 string `json:"-" yaml:"-"`
+	ArtifactSHA256 string           `json:"-" yaml:"-"`
+	Fallback       []Proxy          `json:"-" yaml:"-"`
+	ExpiresAt      map[string]int64 `json:"-" yaml:"-"`
 	RuleWrapper
 	RouteInfo
 }

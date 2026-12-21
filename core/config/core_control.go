@@ -91,11 +91,17 @@ func DecodeManifest(b []byte) (CoreConfig, error) {
 type binding struct {
 	WAN       string `json:"wan"`
 	Interface string `json:"interface"`
+	ExpiresAt int64  `json:"expires_at,omitempty"`
 }
+type managedRoute struct {
+	C.RouteInfo
+	Fallback []string `json:"fallback,omitempty"`
+}
+
 type artifact struct {
 	Geo      *geodata.Snapshot     `json:"geo,omitempty"`
 	Rules    []string              `json:"rules"`
-	Routes   []C.RouteInfo         `json:"wellboard-routes"`
+	Routes   []managedRoute        `json:"wellboard-routes"`
 	Devices  map[netip.Addr]string `json:"devices"`
 	Proxies  []map[string]any      `json:"proxies"`
 	Bindings map[string]binding    `json:"bindings"`
@@ -123,6 +129,9 @@ func (b binding) apply(p map[string]any) error {
 		}
 		// PIN has no cross-WAN bootstrap DNS exception.
 		host, _ := p["server"].(string)
+		if other, ok := p["ip"]; p["type"] == "tuic" && ok && other != host {
+			return invalid
+		}
 		ip, e := netip.ParseAddr(host)
 		if e != nil || !ip.IsGlobalUnicast() || ip.Zone() != "" {
 			return invalid
@@ -140,6 +149,30 @@ func (b binding) apply(p map[string]any) error {
 	p["interface-name"] = b.Interface
 	p["routing-mark"] = mark
 	return nil
+}
+
+func managedEndpoint(p map[string]any) bool {
+	nonempty := func(k string) bool { s, _ := p[k].(string); return s != "" }
+	port, _ := p["port"].(float64)
+	if !nonempty("server") || port < 1 || port > 65535 || port != float64(int(port)) {
+		return false
+	}
+	for _, k := range []string{"private-key", "certificate", "interface-name", "routing-mark", "dialer-proxy"} {
+		if _, set := p[k]; set {
+			return false
+		}
+	}
+	switch p["type"] {
+	case "vless", "vmess":
+		return nonempty("uuid")
+	case "hysteria2", "trojan":
+		return nonempty("password")
+	case "ss":
+		return nonempty("cipher") && nonempty("password")
+	case "tuic":
+		return nonempty("token") || nonempty("uuid") && nonempty("password")
+	}
+	return false
 }
 
 // Managed rules retain their own matchers. Rebuild the shared parser cache
@@ -160,7 +193,7 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 	}
 	for _, p := range a.Proxies {
 		name, _ := p["name"].(string)
-		if !idPattern.MatchString(name) || name == "GLOBAL" || (p["type"] != "vless" && p["type"] != "hysteria2") || p["dialer-proxy"] != nil || p["routing-mark"] != nil || p["interface-name"] != nil || a.Bindings[name].apply(p) != nil {
+		if !idPattern.MatchString(name) || name == "GLOBAL" || !managedEndpoint(p) || a.Bindings[name].apply(p) != nil {
 			return nil, invalid
 		}
 	}
@@ -170,7 +203,17 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 	if err != nil {
 		return nil, invalid
 	}
+	var deadlines map[string]int64
 	for name, b := range a.Bindings {
+		if b.ExpiresAt < 0 || b.ExpiresAt > 253402300799 {
+			return nil, invalid
+		}
+		if b.ExpiresAt > 0 {
+			if deadlines == nil {
+				deadlines = make(map[string]int64)
+			}
+			deadlines[name] = b.ExpiresAt
+		}
 		proxy := cfg.Proxies[name]
 		if proxy == nil {
 			return nil, invalid
@@ -203,7 +246,28 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 		}
 		route.Revision = m.Revision
 		route.Devices = a.Devices
-		cfg.Rules[i] = &C.CompiledRule{ArtifactSHA256: m.SHA256, RuleWrapper: r.(C.RuleWrapper), RouteInfo: route}
+		cr := &C.CompiledRule{ExpiresAt: deadlines, ArtifactSHA256: m.SHA256, RuleWrapper: r.(C.RuleWrapper), RouteInfo: route.RouteInfo}
+		if len(route.Fallback) > 0 {
+			if route.Primary != target || a.Bindings[target].WAN == "" {
+				return nil, invalid
+			}
+			seen := map[string]bool{target: true}
+			for j, name := range route.Fallback {
+				if seen[name] || cfg.Proxies[name] == nil {
+					return nil, invalid
+				}
+				if name == "DIRECT" {
+					if j != len(route.Fallback)-1 {
+						return nil, invalid
+					}
+				} else if a.Bindings[name].WAN == "" {
+					return nil, invalid
+				}
+				seen[name] = true
+				cr.Fallback = append(cr.Fallback, cfg.Proxies[name])
+			}
+		}
+		cfg.Rules[i] = cr
 	}
 	return cfg, nil
 }

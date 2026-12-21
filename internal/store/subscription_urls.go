@@ -245,3 +245,27 @@ func (v Vault) WithURL(profile, ref string, use func(string) error) error {
 	}
 	return nil
 }
+
+func (v Vault) retireURLs(profile string, retired map[string]bool) error {
+	if len(retired) == 0 {
+		return nil
+	}
+	urlMu.Lock()
+	defer urlMu.Unlock()
+	state, err := v.loadURLs(profile)
+	if err != nil {
+		return err
+	}
+	before := len(state.index.Entries)
+	for ref := range retired {
+		delete(state.index.Entries, ref)
+	}
+	if len(state.index.Entries) == before {
+		return nil
+	}
+	b, err := json.Marshal(state.index)
+	if err != nil || len(b) > urlIndexLimit || durable(v.urlDir(), urlFile(profile), b) != nil {
+		return ErrSubscriptionURL
+	}
+	return nil
+}

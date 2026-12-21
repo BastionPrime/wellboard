@@ -5,6 +5,7 @@ import Preferences from '../../components/Preferences.vue'
 import Sheet from '../../components/Sheet.vue'
 import { useManager, problem, type Profile } from '../../stores/manager'
 import { tr } from '../../i18n'
+import { canRunDiagnostics } from '../monitor/diagnostics'
 const m = useManager(),
   route = useRoute(),
   report = ref<Profile>(),
@@ -155,10 +156,9 @@ async function restore() {
       <p v-if="m.status?.drift" role="alert">
         {{ tr('Расхождение профиля', 'Profile drift') }}
       </p>
-      <RouterLink to="/checks">{{
-        tr('Диагностика', 'Diagnostics')
-      }}</RouterLink>
-      ·
+      <template v-if="m.ready && canRunDiagnostics(method => m.can(method))">
+        <RouterLink to="/checks">{{ tr('Диагностика', 'Diagnostics') }}</RouterLink> ·
+      </template>
       <RouterLink to="/profiles">{{
         tr('Профили', 'Profiles')
       }}</RouterLink></template

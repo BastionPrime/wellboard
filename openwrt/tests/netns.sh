@@ -7,6 +7,7 @@ trap 'rm -rf "$WB_RUN"' EXIT
 export PATH="$WB_RUN:$PATH"
 cat >"$WB_RUN/ubus" <<'UBUS'
 #!/bin/sh
+if [ "$1 $2 $3 $4 $5" = '-t 2 call service list' ] && [ "$6" = '{"name":"nikki"}' ]; then echo '{}'; exit 0; fi
 case "$2" in
 network.interface.wan) [ ! -f "$WB_RUN/down" ] || exit 1; echo '{"up":true,"l3_device":"wan1"}';;
 network.interface.wanb) echo '{"up":true,"l3_device":"wan2"}';;

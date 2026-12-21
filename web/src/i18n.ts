@@ -12,9 +12,14 @@ const messages: Record<Lang, Record<string, string>> = { ru, en }
 
 const state = reactive({ lang: 'ru' as Lang })
 
+let localeRoot: HTMLElement | null = null
+export function setLocaleRoot(root: HTMLElement | null) {
+  localeRoot = root
+}
+
 export function setLocale(lang: Lang) {
   state.lang = lang
-  document.documentElement.lang = lang
+  if (localeRoot) localeRoot.lang = lang
 }
 
 export function getLocale(): Lang {

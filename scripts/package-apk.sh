@@ -12,8 +12,25 @@ wellboard-core) DEPS="!nikki !nikki-mihomo" ;;
 esac
 set --
 case $NAME in
-wellboard|wellboard-core)
+wellboard)
     # Register with rc.common on fresh installs only; preserve upgrade choices.
+    # rpcd scans /usr/libexec/rpcd only at startup, so a fresh or replaced
+    # plugin is invisible to ubus until rpcd reloads (SIGHUP keeps the rpcd
+    # PID). With no running rpcd, e.g. offline image builds, the reload is a
+    # tolerated no-op.
+    {
+        printf '#!/bin/sh\nset -e\n'
+        printf '/etc/init.d/%s enable\n' "$NAME"
+        printf '/etc/init.d/rpcd reload >/dev/null 2>&1 || :\n'
+    } >"$WORK/enable"
+    printf '#!/bin/sh\nexec /etc/init.d/%s disable\n' "$NAME" >"$WORK/disable"
+    # Upgrades run post-upgrade, not post-install: re-register the replaced
+    # plugin without touching the enable state.
+    printf '#!/bin/sh\n/etc/init.d/rpcd reload >/dev/null 2>&1 || :\n' >"$WORK/rpcd-reload"
+    set -- --script post-install:/w/enable --script pre-deinstall:/w/disable \
+        --script post-upgrade:/w/rpcd-reload
+    ;;
+wellboard-core)
     for action in enable disable; do
         printf '#!/bin/sh\nexec /etc/init.d/%s %s\n' "$NAME" "$action" >"$WORK/$action"
     done
@@ -26,3 +43,9 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
     -I "version:$VERSION-r$RELEASE" -I "description:$DESC" \
     -I license:GPL-3.0-only -I "arch:$ARCH" -I "depends:$DEPS" "$@"
 echo "built: $DIST/$OUT"
+kit_version=$VERSION-r$RELEASE
+if [ -f "$DIST/wellboard-core-$kit_version-$ARCH.apk" ] &&
+   [ -f "$DIST/wellboard-$kit_version-$ARCH.apk" ] &&
+   [ -f "$DIST/luci-app-wellboard-$kit_version-$ARCH.apk" ]; then
+    "$ROOT/scripts/bundle-apk.sh" "$kit_version" "$ARCH" "$DIST"
+fi

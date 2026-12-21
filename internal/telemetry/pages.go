@@ -19,14 +19,19 @@ type page struct {
 	rows   map[string][32]byte
 }
 type Pages struct {
+	Networks func(context.Context) map[string][]string
 	Snapshot func(context.Context) ([]json.RawMessage, error)
 	mu       sync.Mutex
 	cache    [16]page
 	next     int
 }
 
+func socketEvidence(row model.Connection) bool {
+	return row.Protocol == "tcp" && row.SocketInterface != "" && (row.InterfaceSource == "bound" || row.InterfaceSource == "local_address")
+}
+
 func match(r c.Request, v model.Connection) bool {
-	return (r.DeviceID == "" || r.DeviceID == v.DeviceID) && (r.RuleID == "" || r.RuleID == v.RuleID) && (r.ServerID == "" || r.ServerID == v.ServerID) && (r.Protocol == "" || r.Protocol == v.Protocol) && (r.Domain == "" || strings.EqualFold(v.Domain, r.Domain)) && (r.IP == "" || r.IP == v.SourceIP || r.IP == v.DestinationIP)
+	return (r.Family == 0 || r.Family == v.Family) && (r.DeviceID == "" || r.DeviceID == v.DeviceID) && (r.RuleID == "" || r.RuleID == v.RuleID) && (r.ServerID == "" || r.ServerID == v.ServerID) && (r.Protocol == "" || r.Protocol == v.Protocol) && (r.Domain == "" || strings.EqualFold(v.Domain, r.Domain)) && (r.IP == "" || r.IP == v.SourceIP || r.IP == v.DestinationIP)
 }
 func (p *Pages) Run(ctx context.Context, name string, r c.Request) (any, error) {
 	if r.Limit == 0 {
@@ -62,6 +67,18 @@ func (p *Pages) Run(ctx context.Context, name string, r c.Request) (any, error) 
 		ids = append(ids, v.ID)
 	}
 	sort.Strings(ids)
+	window := ids[min(len(ids), r.Offset):min(len(ids), r.Offset+r.Limit)]
+	var networks map[string][]string
+	for _, id := range window {
+		row := rows[id]
+		if p.Networks != nil && (socketEvidence(row) || row.EgressInterface != "") {
+			networks = p.Networks(ctx)
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	out := c.Connections{Cursor: model.NewID(), Total: len(ids), Connections: []model.Connection{}}
 	since := r.Since
 	r.Since = ""
@@ -76,8 +93,16 @@ func (p *Pages) Run(ctx context.Context, name string, r c.Request) (any, error) 
 			break
 		}
 	}
-	for _, id := range ids[min(len(ids), r.Offset):min(len(ids), r.Offset+r.Limit)] {
+	for _, id := range window {
 		row := rows[id]
+		row.SocketNetworks = nil
+		row.EgressNetworks = nil
+		if row.EgressInterface != "" {
+			row.EgressNetworks = networks[row.EgressInterface]
+		}
+		if socketEvidence(row) {
+			row.SocketNetworks = networks[row.SocketInterface]
+		}
 		b, _ := json.Marshal(row)
 		now.rows[id] = sha256.Sum256(b)
 		if hash, ok := old[id]; !ok || hash != now.rows[id] {

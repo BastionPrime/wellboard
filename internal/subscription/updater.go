@@ -116,10 +116,11 @@ func (u *Updater) UpdateForced(ctx context.Context) (*UpdateResult, error) {
 }
 
 var (
-	ErrIntegrity = errors.New("subscription integrity failure")
-	ErrRemoved   = errors.New("subscription removed")
-	ErrRevoked   = errors.New("subscription revoked")
-	ErrExpired   = errors.New("subscription expired")
+	ErrConflictingServers = errors.New("conflicting server definitions in subscription")
+	ErrIntegrity          = errors.New("subscription integrity failure")
+	ErrRemoved            = errors.New("subscription removed")
+	ErrRevoked            = errors.New("subscription revoked")
+	ErrExpired            = errors.New("subscription expired")
 )
 
 type SourceVersion struct {
@@ -128,6 +129,7 @@ type SourceVersion struct {
 }
 
 type Candidate struct {
+	Usage       map[string]Usage         `json:"-"`
 	Versions    map[string]SourceVersion `json:"versions"`
 	State       *model.State             `json:"-"`
 	Result      *UpdateResult
@@ -153,7 +155,7 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 	dev := u.resolveDevice()
 	now := u.now()
 	res := &UpdateResult{Errors: map[string]string{}, Servers: map[string]int{}}
-	c := &Candidate{Versions: map[string]SourceVersion{}, State: &st, Result: res, Changes: map[string]MergeResult{}, Unavailable: map[string][]string{}}
+	c := &Candidate{Usage: map[string]Usage{}, Versions: map[string]SourceVersion{}, State: &st, Result: res, Changes: map[string]MergeResult{}, Unavailable: map[string][]string{}}
 	found := false
 	for i := range st.Sources {
 		src := &st.Sources[i]
@@ -171,6 +173,9 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if e == nil {
+			e = h.deviceRefusal()
+		}
 		if e == nil && len(body) > maxBodyBytes {
 			e = ErrBodyTooLarge
 		}
@@ -181,7 +186,7 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 				e = ErrIntegrity
 			}
 		}
-		info := ParseUserInfo(h.Userinfo)
+		info, usage := parseUsage(h.Userinfo)
 		if e == nil && info != nil && info.Expire > 0 && now.Unix() >= info.Expire {
 			e = ErrExpired
 			src.UserInfo = info
@@ -198,6 +203,13 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 				}
 			}
 		}
+		var merge MergeResult
+		if e == nil {
+			merge = Merge(&st, src.ID, proxies)
+			if merge.Conflict {
+				e = ErrConflictingServers
+			}
+		}
 		if e != nil {
 			recordFailure(src, now)
 			src.LastError = errString(e)
@@ -212,7 +224,7 @@ func (u *Updater) Prepare(ctx context.Context, base *model.State, only string, f
 			u.logf("source %s: update failed: %s", src.ID, *src.LastError)
 		} else {
 			c.Versions[src.ID] = version
-			merge := Merge(&st, src.ID, proxies)
+			c.Usage[src.ID] = usage
 			c.Changes[src.ID] = merge
 			src.LastError = nil
 			src.FailCount = 0
@@ -319,7 +331,7 @@ func errString(err error) *string {
 // and the Log callback, so a secret token can never reach logs or the API
 // surface).
 func redactError(err error) string {
-	for _, safe := range []error{ErrIntegrity, ErrExpired, ErrRemoved, ErrRevoked, ErrHWIDLimit, ErrForbidden, ErrNotFound, ErrEmptySubscription, ErrBodyTooLarge, ErrUnknownFormat} {
+	for _, safe := range []error{ErrConflictingServers, ErrIntegrity, ErrExpired, ErrRemoved, ErrRevoked, ErrHWIDLimit, ErrHWIDNotSupported, ErrForbidden, ErrNotFound, ErrEmptySubscription, ErrBodyTooLarge, ErrUnknownFormat} {
 		if errors.Is(err, safe) {
 			return safe.Error()
 		}

@@ -107,7 +107,7 @@ func TestLifecycle(t *testing.T) {
 	}
 }
 
-func TestSSManager(t *testing.T) {
+func TestUnsupportedManager(t *testing.T) {
 	root := os.Getenv("WB_TEST_HOME")
 	if root == "" {
 		t.Skip("run via TestHelperSocket")
@@ -145,10 +145,11 @@ func TestSSManager(t *testing.T) {
 		return c.Reply{}
 	}
 	p := call("config.get", c.Request{}).Data.(model.Profile)
-	p.Servers = []model.ProfileServer{{ID: "edge", Name: "S", Type: "ss", SecretRef: "private"}}
+	p.Servers = []model.ProfileServer{{ID: "edge", Name: "S", Type: "unknown"}}
 	p.DefaultAction = model.RouteAction{Kind: "SERVER", TargetID: "edge"}
 	check := func(rep c.Reply) {
-		if rep.Data != nil || rep.Error == nil || rep.Error.Code != "invalid_profile" || rep.Error.Message != "ss не поддерживается Core v0" {
+		t.Helper()
+		if rep.Data != nil || rep.Error == nil || rep.Error.Code != "invalid_profile" || rep.Error.Message != c.ErrUnsupportedProtocol.Error() {
 			t.Fatal(rep.Error, rep.Data)
 		}
 	}

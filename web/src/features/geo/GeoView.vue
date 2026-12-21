@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { inject, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useDraft } from '../../stores/draft'
-import { uid, copy, node, rule, type Source } from '../routes/model'
+import { uid, copy, node, rule, isImportedRuleSet, type Source } from '../routes/model'
+import { problem, useManager } from '../../stores/manager'
 import Target from '../routes/Target.vue'
 import { managerKey, fault } from '../changes/manager'
 import { t } from '../routes/i18n'
+const props = defineProps<{ live?: boolean }>()
+const manager = useManager()
 const d = useDraft(),
   api = inject(managerKey, null),
   tab = ref('mapping'),
@@ -14,6 +17,27 @@ const d = useDraft(),
   message = ref(''),
   matches = ref<{ value: string; source: string; version: string }[]>(),
   busy = ref(false)
+const refreshing = ref('')
+const refreshResult = ref('')
+const refreshError = ref<unknown>()
+const canRefresh = computed(() => props.live && manager.canRefreshRuleSet)
+const activeEditor = computed(() => manager.active && d.base.id === manager.active.id &&
+  d.base.revision === manager.active.revision)
+const refreshBlocked = computed(() => !activeEditor.value || d.dirty || manager.ruleSetRefreshBlocked)
+async function refreshRuleSet(s: Source) {
+  if (!canRefresh.value || refreshing.value || refreshBlocked.value || !isImportedRuleSet(s)) return
+  refreshing.value = s.id
+  refreshResult.value = ''
+  refreshError.value = undefined
+  try {
+    const updated = await manager.refreshRuleSet(s.id, d.base.revision)
+    refreshResult.value = updated ? (d.dirty ? 'rulesetUpdatedDirty' : 'rulesetUpdated') : 'rulesetUnchanged'
+  } catch (e) {
+    refreshError.value = e
+  } finally {
+    refreshing.value = ''
+  }
+}
 function policy(){
   const all=d.profile.geography ??= []
   all.push({id:uid(),countries:{},default:{kind:'BLOCK'}})
@@ -112,55 +136,69 @@ function use(v: string) {
     >
     <template v-else-if="tab === 'sources'"
       ><button @click="source">+ {{ t('sources') }}</button>
+      <p v-if="canRefresh && (d.dirty || manager.draft || manager.pendingRevision !== undefined) && d.profile.rule_sources.some(isImportedRuleSet)">
+        {{ t('rulesetCleanRequired') }}
+      </p>
       <article v-for="s in d.profile.rule_sources" :key="s.id">
-        <div class="bar">
+        <div v-if="isImportedRuleSet(s)" class="bar">
+          <b>{{ s.name }}</b> <small>{{ s.kind }}</small>
+          <button v-if="canRefresh" :disabled="!!refreshing || refreshBlocked" @click="refreshRuleSet(s)">
+            {{ t(refreshing === s.id ? 'rulesetRefreshing' : 'rulesetRefresh') }}
+          </button>
+        </div>
+        <template v-else>
+          <div class="bar">
+            <label
+              ><input type="checkbox" v-model="s.enabled" />{{
+                t('enabled')
+              }}</label
+            ><input v-model="s.name" :placeholder="t('name')" /><select
+              v-model="s.kind"
+              aria-label="GeoIP/GeoSite"
+            >
+              <option>GeoIP</option>
+              <option>GeoSite</option></select
+            ><input v-if="api?.registerSource" type="password" autocomplete="off" placeholder="HTTPS URL" :disabled="busy" @change="register(s,$event)" />
+            <input v-else :value="s.url_ref" placeholder="URL ref" @change="s.url_ref=($event.target as HTMLInputElement).value.match(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/)?.[0] ?? ''" />
+            <small v-if="!api?.registerSource || !api?.schedule">{{t('unsupported')}}</small><small
+              >{{ s.version }} · {{ s.last }}</small
+            ><button
+              :disabled="
+                busy ||
+                !api?.refresh ||
+                !d.base.rule_sources.some((x) => x.id === s.id)
+              "
+              @click="request(s)"
+            >
+              {{ t('refresh') }}
+            </button>
+          </div>
           <label
-            ><input type="checkbox" v-model="s.enabled" />{{
-              t('enabled')
-            }}</label
-          ><input v-model="s.name" :placeholder="t('name')" /><select
-            v-model="s.kind"
-            aria-label="GeoIP/GeoSite"
+            ><input type="checkbox" v-model="s.auto" />{{ t('schedule') }}</label
           >
-            <option>GeoIP</option>
-            <option>GeoSite</option></select
-          ><input v-if="api?.registerSource" type="password" autocomplete="off" placeholder="HTTPS URL" :disabled="busy" @change="register(s,$event)" />
-          <input v-else :value="s.url_ref" placeholder="URL ref" @change="s.url_ref=($event.target as HTMLInputElement).value.match(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/)?.[0] ?? ''" />
-          <small v-if="!api?.registerSource || !api?.schedule">{{t('unsupported')}}</small><small
-            >{{ s.version }} · {{ s.last }}</small
-          ><button
-            :disabled="
-              busy ||
-              !api?.refresh ||
-              !d.base.rule_sources.some((x) => x.id === s.id)
-            "
-            @click="request(s)"
-          >
-            {{ t('refresh') }}
-          </button>
-        </div>
-        <label
-          ><input type="checkbox" v-model="s.auto" />{{ t('schedule') }}</label
-        >
-        <div v-if="s.auto" class="bar" @change="message = ''">
-          <label v-for="day in 7" :key="day"
-            ><input v-model="s.days" type="checkbox" :value="day" />{{
-              day
-            }}</label
-          ><input type="time" v-model="s.time" aria-label="HH:MM" /><input
-            v-model="s.zone"
-            placeholder="IANA"
-          /><button
-            :disabled="!api?.schedule || busy || !s.days.length"
-            @click="request(s, true)"
-          >
-            {{ t('next') }}
-          </button>
-        </div>
-        <small v-if="d.issues.includes(s.id)" class="warn">{{
-          t('invalid')
-        }}</small>
-      </article></template
+          <div v-if="s.auto" class="bar" @change="message = ''">
+            <label v-for="day in 7" :key="day"
+              ><input v-model="s.days" type="checkbox" :value="day" />{{
+                day
+              }}</label
+            ><input type="time" v-model="s.time" aria-label="HH:MM" /><input
+              v-model="s.zone"
+              placeholder="IANA"
+            /><button
+              :disabled="!api?.schedule || busy || !s.days.length"
+              @click="request(s, true)"
+            >
+              {{ t('next') }}
+            </button>
+          </div>
+          <small v-if="d.issues.includes(s.id)" class="warn">{{
+            t('invalid')
+          }}</small>
+        </template>
+      </article>
+      <p v-if="refreshError" role="alert">{{ t('rulesetRefreshFailed') }} {{ problem(refreshError) }}</p>
+      <p v-else-if="refreshResult" role="status">{{ t(refreshResult) }}</p>
+    </template
     >
     <template v-else
       ><div class="bar">

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { inject, ref, watch } from 'vue'
 import { getLocale, setLocale, tr } from '../i18n'
-const theme = ref(document.documentElement.dataset.theme),
+const root = inject<HTMLElement>('wellboardRoot')!
+const theme = ref(root.dataset.theme),
   lang = ref(getLocale())
 watch(theme, (v) => {
-  document.documentElement.dataset.theme = v
+  root.dataset.theme = v || 'system'
   localStorage.setItem('wb.theme', v || 'system')
 })
 watch(lang, (v) => {

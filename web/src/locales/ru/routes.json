@@ -53,6 +53,7 @@
   "stage": "Смена этапа изменит приоритет исполнения. Продолжить?",
   "source_cidr": "Сеть источника",
   "cidr": "CIDR",
+  "cidr_no_resolve": "Сеть назначения без DNS-запроса (CIDR)",
   "export": "Экспорт",
   "unsupported": "Не поддерживается Manager v0",
   "unavailable": "Manager недоступен",
@@ -60,5 +61,12 @@
   "forbidden": "Недостаточно прав",
   "too_large": "Профиль слишком большой",
   "busy": "Другая операция выполняется",
+  "rulesetRefresh": "Обновить RULE-SET",
+  "rulesetRefreshing": "Обновление…",
+  "rulesetUpdated": "RULE-SET обновлён и применён.",
+  "rulesetUpdatedDirty": "RULE-SET обновлён и применён. Ваши несохранённые правки сохранены в редакторе.",
+  "rulesetUnchanged": "RULE-SET уже актуален.",
+  "rulesetCleanRequired": "Для обновления нужен активный профиль без черновика и несохранённых правок.",
+  "rulesetRefreshFailed": "Не удалось обновить RULE-SET.",
   "timeout": "Истекло время ожидания"
 }

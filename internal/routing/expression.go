@@ -79,6 +79,11 @@ func prefix(s string) (netip.Prefix, error) {
 func ValidateEntry(op, value string) error {
 	switch op {
 	case "domain", "suffix", "ip":
+	case "cidr_no_resolve":
+		p, err := netip.ParsePrefix(value)
+		if err != nil || p.Masked() != p {
+			return fmt.Errorf("invalid CIDR entry")
+		}
 	default:
 		return fmt.Errorf("invalid entry type")
 	}
@@ -189,7 +194,7 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 			c.countryGuard = logic("OR", tests...)
 		}
 		guard = c.countryGuard
-	case "ip", "source":
+	case "ip", "source", "cidr_no_resolve":
 		p, err := prefix(v)
 		if err != nil || p.Addr().Is4In6() {
 			return nil, bad
@@ -200,6 +205,8 @@ func (c *CompileResult) parse(e Expr, depth int, budget *int) (*node, error) {
 		if e.Op == "ip" {
 			guard = ipKnown
 			n.positive = "IP-CIDR," + n.value
+		} else if e.Op == "cidr_no_resolve" {
+			n.positive = "AND,((IP-CIDR," + n.value + ",no-resolve))"
 		}
 	case "process_name":
 		if len(v) > 64 || !plain.MatchString(strings.ToLower(v)) || strings.ContainsAny(v[:1], "_.-") {
@@ -313,12 +320,15 @@ func (n *node) match(f Flow, c *CompileResult, country string) truth {
 			return unknown
 		}
 		return known(n.lo <= p && p <= n.hi)
-	case "source", "ip":
+	case "source", "ip", "cidr_no_resolve":
 		a := f.IP
 		if n.op == "source" {
 			a = f.Source
 		}
 		if !a.IsValid() {
+			if n.op == "cidr_no_resolve" {
+				return no
+			}
 			return unknown
 		}
 		return known(n.prefix.Contains(a))

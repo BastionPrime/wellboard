@@ -5,7 +5,7 @@ import { useEditor } from '../../stores/editor'
 import { useDraft } from '../../stores/draft'
 import {
   importProfile, exportProfile, stageOf,
-  valid,
+  valid, encode,
   connect,
   empty,
   rule,
@@ -20,6 +20,14 @@ import { rebase, compare, remaining } from '../changes/manager'
 import { presets, parse, install, template, usage } from '../catalog/data'
 
 describe('WB-08', () => {
+  it('preserves destination prefixes without DNS resolution', () => {
+    for (const value of ['192.0.2.0/24', '2001:db8::/32']) {
+      expect(valid('cidr_no_resolve', value)).toBe(true)
+      expect(encode(node('cidr_no_resolve', value))).toEqual({ op: 'cidr_no_resolve', value })
+    }
+    for (const value of ['192.0.2.1', '192.0.2.0/33', '2001:db8::/129'])
+      expect(valid('cidr_no_resolve', value)).toBe(false)
+  })
   it('accepts named data categories but rejects unsupported selectors', () => {
     for (const tag of ['RU', 'private', 're-filter', 'ru-blocked']) expect(valid('geoip', tag)).toBe(true)
     expect(valid('geosite', 'google-gemini')).toBe(true)

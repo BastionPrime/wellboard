@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+umask 077
+fail() { printf 'WellBoard: %s\n' "$1" >&2; exit 1; }
+case ${1:-} in --check|--install) mode=$1;; *) fail 'Укажите --check или --install';; esac
+[ "$#" = 1 ] || fail 'Лишние аргументы'
+cd -P "$(dirname "$0")"
+version='@VERSION@'
+arch='@ARCH@'
+apk_arch=$(apk --print-arch) || fail 'Не удалось определить архитектуру apk'
+case "$arch:$apk_arch" in
+    aarch64_cortex-a53:aarch64|aarch64_cortex-a53:aarch64_cortex-a53)
+        [ -f /etc/apk/arch ] && [ ! -L /etc/apk/arch ] &&
+            awk -v expected="$arch" 'NR != 1 || $0 != expected { exit 1 } END { if (NR != 1) exit 1 }' /etc/apk/arch ||
+            fail 'Архитектура не совпадает';;
+    *) [ "$apk_arch" = "$arch" ] || fail 'Архитектура не совпадает';;
+esac
+set -- "./wellboard-core-$version-$arch.apk" "./wellboard-$version-$arch.apk" "./luci-app-wellboard-$version-$arch.apk"
+for file do
+    if [ ! -f "$file" ] || [ -L "$file" ]; then fail "Нет обычного файла $file"; fi
+done
+check_files() {
+    sha256sum -c - <<'SUMS' || fail 'Состав или контрольная сумма комплекта не совпадает'
+@SUMS@
+SUMS
+}
+check_firewall() {
+    nft -c -f - <<'WB_NFT_CHECK' || fail 'Ядро не приняло правила WellBoard. Проверьте fw4, kmod-nft-socket и kmod-nft-tproxy.'
+@INPUT_RULES@
+add rule inet fw4 prerouting meta l4proto tcp tproxy to :12345
+add rule inet fw4 prerouting meta l4proto udp tproxy to :12345
+WB_NFT_CHECK
+}
+check_stopped() {
+    rc=0
+    pidof wellboard wellboard-core >/dev/null || rc=$?
+    [ "$rc" = 1 ] || fail 'Сначала выключите WellBoard через LuCI'
+    if [ -e /etc/config/wellboard ]; then
+        [ "$(uci -q get wellboard.main.enabled)" = 0 ] || fail 'WellBoard не выключен'
+        if [ ! -x /usr/share/wellboard/network ] || ! /usr/share/wellboard/network verify-off; then
+            fail 'Не подтверждено снятие сетевых правил'
+        fi
+    fi
+}
+space() {
+    devices=$(df -Pk / /usr /usr/bin /usr/libexec /usr/share /etc /etc/apk /lib/apk/db /www) || fail 'Не удалось определить свободное место'
+    free=$(printf '%s\n' "$devices" | awk '
+        NR==1 {next}
+        NR==2 {fs=$1; avail=$4}
+        NF!=6 || $1!=fs || $6!="/" || $4!~/^[0-9]+$/ {bad=1}
+        $4+0<avail+0 {avail=$4}
+        END {if(bad || NR!=10) exit 1; print avail}') || fail 'Нужна единая корневая файловая система с известным свободным местом'
+    printf 'WellBoard %s: свободно %s КиБ, требуется %s КиБ с резервом 8192 КиБ\n' "$version" "$free" "$need"
+    [ "$free" -ge "$need" ] || fail 'Недостаточно места. Установка не начата.'
+}
+exec 9>/var/run/wellboard-install.lock
+flock -n 9 || fail 'Установщик уже запущен'
+check_stopped
+check_files
+metadata=$(apk adbdump "$@") || fail 'Ошибка чтения заголовков APK'
+need=$(printf '%s\n' "$metadata" | awk -v version="$version" -v arch="$arch" '
+    /^info:$/ {pkg++; info=1; next}
+    /^paths:/ {info=0; next}
+    info && /^  name:/ {if ($2!="wellboard-core" && $2!="wellboard" && $2!="luci-app-wellboard") bad=1; if (++seen[$2]>1) bad=1; names[pkg]++}
+    info && /^  version:/ {if ($2!=version) bad=1; versions[pkg]++}
+    info && /^  arch:/ {if ($2!=arch) bad=1; arches[pkg]++}
+    info && /^  installed-size:/ {if ($2!~/^[0-9]+$/ || $2<1 || $2>1073741824) bad=1; sizes[pkg]++; bytes+=$2}
+    /^  - acl:|^  - name:|^      - name:/ {entries++}
+    END {
+        if (bad || pkg!=3 || entries<3) exit 1
+        for(i=1;i<=3;i++) if(names[i]!=1 || versions[i]!=1 || arches[i]!=1 || sizes[i]!=1) exit 1
+        printf "%.0f\n",int((bytes+1023)/1024)+4*entries+8192
+    }') || fail 'Некорректный комплект или размер APK'
+unset metadata
+check_firewall
+space
+apk --no-progress --repositories-file /dev/null --no-network add --simulate --allow-untrusted "$@" || fail 'Проверка зависимостей не пройдена'
+if [ "$mode" = --check ]; then
+    printf '%s\n' 'Проверка пройдена. Пакеты не изменены.'
+    exit 0
+fi
+check_files
+check_stopped
+check_firewall
+space
+exec apk --no-progress --repositories-file /dev/null --no-network add --allow-untrusted "$@"

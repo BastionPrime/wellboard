@@ -4,9 +4,53 @@ umask 077
 lib=$(dirname "$0")
 state=${WB_RUN:-/var/run/wellboard-net}
 mkdir -p "$state"
+wan_event=
+pending_wan=$state/wan-pending
+queue_wan() (
+    exec 8>"$state/wan-queue.lock"
+    flock -w 2 8 || exit 1
+    [ -f "$state/current" ] && grep -Eqx 'active|pending' "$state/phase" || exit 0
+    case $1 in *[!A-Za-z0-9_.-]*|'') exit 1;; esac
+    [ "${#1}" -le 64 ] || exit 1
+    tmp=$(mktemp "$state/wan-event.XXXXXX") || exit 1
+    printf '%s %s\n' "${tmp##*/}" "$1" >"$tmp" && mv "$tmp" "$pending_wan"
+)
+ack_wan() (
+    exec 8>"$state/wan-queue.lock"
+    flock -w 2 8 || exit 1
+    if [ -f "$pending_wan" ] && [ "$(cat "$pending_wan")" = "$wan_event" ]; then
+        rm -f "$pending_wan"
+    fi
+)
+clear_wan() (
+    exec 8>"$state/wan-queue.lock"
+    flock -w 2 8 || exit 1
+    rm -f "$pending_wan" "$state/wan-recover"
+)
 exec 9>"$state/lock"
-flock -w 15 9
+if [ "${1:-}" = retry-wan ]; then
+    flock -n 9 || exit 1
+    [ -f "$pending_wan" ] && [ ! -L "$pending_wan" ] || exit 0
+    wan_event=$(head -c 128 "$pending_wan")
+    if [ ! -f "$state/current" ]; then ack_wan; exit 0; fi
+    if ! grep -qx active "$state/phase"; then
+        [ -f "$state/wan-recover" ] && grep -Eqx 'guard|pending' "$state/phase" &&
+            cmp -s "$state/wan-recover" "$state/current" || exit 0
+    fi
+    set -- reconcile "${wan_event#* }"
+elif [ "${1:-}" = reconcile ] && [ -n "${2:-}" ]; then
+    flock -w 15 -E 75 9 || {
+        rc=$?
+        [ "$rc" = 75 ] || exit "$rc"
+        queue_wan "$2"
+        exit 0
+    }
+else
+    flock -w 15 9
+fi
 fail() { echo "wellboard: $*" >&2; exit 1; }
+# vpn_on forwards these statuses only from its read-only preflight.
+nikki_fail() { echo "wellboard: $2" >&2; exit "$1"; }
 plan=$state/validated
 value() { jq -er "$1" "$plan"; }
 load() {
@@ -24,7 +68,8 @@ load() {
     mesh=0x64
     if [ "$(value .mode)" = masked ]; then mesh=0x64/0xff; fi
     first=$(value .wan1.table)
-    second=$(value .wan2.table)
+    second=''
+    if jq -e '.wan2!=null' "$plan" >/dev/null; then second=$(value .wan2.table); fi
 }
 
 wan() {
@@ -37,15 +82,24 @@ wan() {
 }
 render() {
     tables=$(nft list tables)
+    # Keep shutdown and cleanup available even if another interceptor started later.
+    if [ "${2:-}" != cleanup ] && printf '%s\n' "$tables" | grep -Eq '^table (inet|ip|ip6) nikki$'; then
+        nikki_fail 43 'Nikki interception table present; stop Nikki before enabling WellBoard'
+    fi
     if echo "$tables" | grep -qx 'table inet wellboard'; then
         nft list table inet wellboard | grep -q '^\s*comment "wellboard:network:v1"' || fail 'foreign nft table'
     fi
     one=null two=null
     if [ "$1" = false ]; then
-        one=$(wan wan1); two=$(wan wan2)
+        one=$(wan wan1)
+        if jq -e '.wan2!=null' "$plan" >/dev/null; then two=$(wan wan2); fi
         if [ "$one" != null ] && [ "$one" = "$two" ]; then fail 'WAN overlap'; fi
     fi
-    jq -r --argjson guard "$1" --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
+    if [ "$1" = false ]; then
+        jq -r --argjson observe true --argjson guard false --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
+        if nft -c -f "$state/batch" 2>/dev/null; then return 0; fi
+    fi
+    jq -r --argjson observe false --argjson guard "$1" --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
     nft -c -f "$state/batch"
 }
 
@@ -54,9 +108,13 @@ rule() {
     pref=$1 mark=$2 target=$3
     actual=$(awk -v key="$pref:" '$1==key {$1=$1;print}' "$state/rules")
     if [ "$target" = prohibit ]; then text=8; else text="lookup $target"; fi
-    if [ -n "$actual" ]; then
-        [ "$actual" = "$pref: from all fwmark $mark $text proto 196" ] || fail "conflict $actual"
-        [ "$action" = del ] || return 0
+    expected_rule="$pref: from all fwmark $mark $text proto 196"
+    if [ "$action" = del ]; then
+        # Other policies may have acquired the same priority since activation.
+        printf '%s\n' "$actual" | grep -Fxq "$expected_rule" || return 0
+    elif [ -n "$actual" ]; then
+        [ "$actual" = "$expected_rule" ] || fail "conflict $actual"
+        return 0
     elif [ "$action" = verify ]; then fail "missing rule $pref"
     elif [ "$action" != add ]; then return 0; fi
     if [ "$target" = prohibit ]; then set -- prohibit; else set -- lookup "$target"; fi
@@ -69,14 +127,17 @@ policy() {
         ip "$family" -N route show table all >"$state/routes" || fail routes
         current=$(awk '/ table 196 / {$1=$1;print}' "$state/routes")
         expected='2 default dev lo table 196 proto 196'
-        case "$current" in
-            '') [ "$action" != verify ] || fail 'missing local route'
-                if [ "$action" = add ]; then ip "$family" route add local default dev lo table 196 proto 196; fi;;
-            "$expected scope 254"|"$expected metric 1024 pref medium")
-                if [ "$action" = del ]; then ip "$family" route del local default dev lo table 196 proto 196; fi;;
-            *) fail "foreign route: $current";;
-        esac
-        if [ "$action" != del ]; then
+        if [ "$action" = del ]; then
+            if printf '%s\n' "$current" | grep -Fxq -e "$expected scope 254" -e "$expected metric 1024 pref medium"; then
+                ip "$family" route del local default dev lo table 196 proto 196
+            fi
+        else
+            case "$current" in
+                '') [ "$action" != verify ] || fail 'missing local route'
+                    if [ "$action" = add ]; then ip "$family" route add local default dev lo table 196 proto 196; fi;;
+                "$expected scope 254"|"$expected metric 1024 pref medium") :;;
+                *) fail "foreign route: $current";;
+            esac
             awk '$1+0<=123 && $1 !~ /^(0|100|101|110|111|120|121|122|123):$/ {exit 1}
                 $1=="0:" && $4=="lookup" && $5==255 {localrule++}
                 END {if(localrule!=1)exit 1}' "$state/rules" || fail 'unexpected early RPDB selector'
@@ -96,7 +157,11 @@ policy() {
         rule 123 0xa0000/0xf0000 prohibit
         rule 100 0x10000/0xf0000 196
         rule 120 0x60000/0xf0000 "$first"
-        rule 121 0xa0000/0xf0000 "$second"
+        if [ -n "$second" ]; then
+            rule 121 0xa0000/0xf0000 "$second"
+        elif [ "$action" != del ] && grep -q '^121:' "$state/rules"; then
+            fail 'conflict: unexpected WAN2 selector'
+        fi
     done
 }
 check() {
@@ -126,20 +191,67 @@ environment() {
             [ $((bits & 0xf0000)) = 0 ] || fail 'foreign RPDB mark overlaps WellBoard'
         done <"$state/marks"
     done
-    nft list ruleset >"$state/firewall" || fail firewall
+    nft -t list ruleset >"$state/firewall" || fail firewall
     if grep -Eq 'flow (add|offload)|flowtable |mark set 0x0*2000([ ;]|$)' "$state/firewall"; then fail 'offloading or legacy mark requires review'; fi
 }
+publish_phase() {
+    printf '%s\n' "$1" >"$state/phase.new" && mv "$state/phase.new" "$state/phase"
+}
 snapshot() {
-    nft -s -nn list table inet wellboard >"$state/snapshot.new"
+    nft -t -s -nn list table inet wellboard >"$state/snapshot.new" || return 1
     mv "$state/snapshot.new" "$state/snapshot"
 }
 install_guard() {
-    render true
+    render true "${1:-}"
     nft -f "$state/batch"
     cp "$plan" "$state/new"
     mv "$state/new" "$state/current"
-    echo guard >"$state/phase"
+    publish_phase guard
     snapshot
+}
+hotplug_slot() {
+    [ -n "$1" ] && grep -qx active "$state/phase" || return 1
+    jq -er --arg iface "$1" '
+        select(.contract.standalone == true and .mesh == [] and .wan2 != null) |
+        if .wan1.network == $iface then 1 elif .wan2.network == $iface then 2
+        elif (.wan1.network + "_6") == $iface then 1
+        elif (.wan2.network + "_6") == $iface then 2 else empty end' "$plan"
+}
+hotplug_snapshot() {
+    nft -t -s -nn list table inet wellboard >"$state/live" || return 1
+    cmp -s "$state/live" "$state/snapshot" && return 0
+    # nft prints the old oif as an index when netifd deletes a PPP device.
+    awk -v slot="$1" '
+        FILENAME==ARGV[1] {
+            if ($1=="chain") chain=$2
+            if (chain=="check" slot && $1=="oif" && $2~/^[1-9][0-9]*$/ && $3=="oifname") allowed[$0]=1
+            next
+        }
+        $1=="chain" { live=$2 }
+        live=="check" slot && $1=="oif" && $2~/^[1-9][0-9]*$/ {
+            line=$0; sub(/^[ \t]+/,"",line)
+            if (line in allowed) sub(/oif [0-9]+ /,"oif " $4 " ")
+        }
+        { print }
+    ' "$state/applied" "$state/live" >"$state/resolved" && cmp -s "$state/resolved" "$state/snapshot"
+}
+refresh_wan() {
+    # Block only the affected socket mark until activate replaces the table atomically.
+    # check1 and check2 are also called unconditionally from output.
+    case $1 in
+        1) mark=0x60000;;
+        2) mark=0xa0000;;
+        *) fail 'invalid WAN slot';;
+    esac
+    trap 'rc=$?; trap - EXIT; install_guard cleanup; publish_phase pending; exit "$rc"' EXIT
+    nft insert rule inet wellboard "check$1" meta mark and 0xf0000 == "$mark" counter drop
+    require_idle_nikki reconcile
+    if ! (policy verify); then
+        install_guard
+        publish_phase pending
+    fi
+    activate
+    trap - EXIT
 }
 activate() {
     check
@@ -148,7 +260,7 @@ activate() {
     nft -f "$state/batch"
     cp "$state/batch" "$state/applied"
     snapshot
-    echo active >"$state/phase"
+    publish_phase active
 }
 # FIB probes only; no packets sent. Require the selected table, link and source.
 pin_route() {
@@ -162,7 +274,7 @@ pin_route() {
 }
 status_v0() {
     conflicts=''
-    if ! nft -s -nn list table inet wellboard >"$state/live" 2>/dev/null ||
+    if ! nft -t -s -nn list table inet wellboard >"$state/live" 2>/dev/null ||
        ! cmp -s "$state/live" "$state/snapshot"; then conflicts=nft; fi
     (policy verify) 2>/dev/null || conflicts="$conflicts rpdb"
     (environment) 2>/dev/null || conflicts="$conflicts firewall"
@@ -175,7 +287,7 @@ status_v0() {
         fi
         if [ -z "$conflicts" ]; then
             if pin_route 0x60000 "$(wan wan1)" "$first"; then up=$(value .wan1.network); fi
-            if pin_route 0xa0000 "$(wan wan2)" "$second"; then up="$up $(value .wan2.network)"; fi
+            if jq -e '.wan2!=null' "$plan" >/dev/null && pin_route 0xa0000 "$(wan wan2)" "$second"; then up="$up $(value .wan2.network)"; fi
             probe=0x64
             if [ "$mesh" != 0x64 ]; then probe=0x20064; fi
             if ip -j -N route get 203.0.113.1 mark "$probe" 2>/dev/null |
@@ -187,39 +299,486 @@ status_v0() {
       .contract | {profile_id,revision,drift:($errors!=""),guards_ready:($errors==""),
         mesh_ready:$ready,wan_up:($up|words),conflicts:($errors|words)}' "$plan"
 }
+# Core-only Nikki can be running without an interception table. A stopped
+# procd instance can also be waiting to respawn. Never gate teardown on it.
+require_idle_nikki() {
+    local reply enabled pending rc flag key table af dummy
+    for flag in started bridge_nf_call_iptables bridge_nf_call_ip6tables; do
+        [ ! -e "/var/run/nikki/$flag.flag" ] || nikki_fail 43 'Nikki shutdown incomplete'
+    done
+    if ! reply=$(ubus -t 2 call service list '{"name":"nikki"}'); then
+        [ "$1" = boot-guard ] && [ ! -e /etc/init.d/nikki ] || nikki_fail 46 'cannot inspect Nikki service'
+        reply='{}'
+    fi
+    printf '%s\n' "$reply" | jq -es 'length == 1 and (.[0] | . == {} or
+        (type == "object" and keys == ["nikki"] and (.nikki | type == "object" and
+        (has("instances") == false or .instances == {}))))' >/dev/null ||
+        nikki_fail 43 'Nikki service not confirmed idle'
+    rc=0
+    pidof mihomo nikki-mihomo >/dev/null || rc=$?
+    case $rc in
+        1) :;;
+        0) nikki_fail 43 'Mihomo process present; stop it before enabling WellBoard';;
+        *) nikki_fail 46 'cannot inspect Mihomo processes';;
+    esac
+    if [ -e /etc/init.d/nikki ]; then
+        # vpn_on uses a private UCI directory for WellBoard, not for Nikki.
+        pending=$(uci -q -c /etc/config changes nikki) || nikki_fail 46 'cannot inspect Nikki changes'
+        [ -z "$pending" ] || nikki_fail 46 'pending Nikki changes'
+        enabled=$(uci -q -c /etc/config get nikki.config.enabled) || nikki_fail 46 'cannot inspect Nikki configuration'
+        case "$enabled" in 0|off|false|no) :;; *) nikki_fail 43 'disable Nikki before enabling WellBoard';; esac
+        dummy=$(uci -q -c /etc/config get nikki.routing.dummy_device) || nikki_fail 46 'cannot inspect Nikki dummy device'
+        ip -j link show >"$state/links" || nikki_fail 46 'cannot inspect live devices for Nikki'
+        jq -L "$lib" -e --arg dev "$dummy" --slurpfile links "$state/links" '
+            include "names";
+            ($dev|name) and ($links|length==1 and (.[0]|type=="array" and length>0)) and
+            ((.lan + .mesh + [.wan1.network,.wan2.network]) | index($dev)==null) and
+            all($links[0][]; (.ifname|type=="string") and .ifname!=$dev and
+                ((.altnames // [])|index($dev)==null))' "$plan" >/dev/null ||
+            nikki_fail 45 'unsafe Nikki dummy device'
+        for key in tproxy_route_table tun_route_table; do
+            table=$(uci -q -c /etc/config get "nikki.routing.$key") || nikki_fail 46 'cannot inspect Nikki routing tables'
+            case "$table" in
+                ''|0*|*[!0-9]*|????*|196|200|"$first"|"$second") nikki_fail 44 'unsafe Nikki routing table';;
+            esac
+            [ "$table" -le 252 ] || nikki_fail 44 'reserved Nikki routing table'
+            for af in -4 -6; do
+                ip "$af" -N rule show >"$state/consumers" || nikki_fail 46 'cannot inspect Nikki selectors'
+                awk -v t="$table" '{for(i=1;i<NF;i++) if($i=="lookup" && $(i+1)==t) exit 1}' "$state/consumers" || nikki_fail 44 'Nikki routing table still referenced'
+                ip "$af" -N route show table all >"$state/routes" || nikki_fail 46 'cannot inspect Nikki routes'
+                awk -v t="$table" '{for(i=1;i<NF;i++) if($i=="table" && $(i+1)==t) exit 1}' "$state/routes" || nikki_fail 44 'Nikki routing table still populated'
+            done
+        done
+    fi
+}
+dhcp_marker=$state/dhcp-guard
+
+dhcp_request() {
+    local meta mode links owner rest raw size
+    [ "$#" = 1 ] && [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    meta=$(ls -ldn -- "$1") || return 1
+    read -r mode links owner rest <<EOF
+$meta
+EOF
+    [ "$mode:$links:$owner" = "-rw-------:1:$(id -u)" ] || return 1
+    raw=$(head -c 1025 -- "$1" && printf '.') || return 1
+    raw=${raw%.}
+    size=$(wc -c <"$1") || return 1
+    [ "$size" -le 1024 ] && [ "$(printf '%s' "$raw" | wc -c)" -eq "$size" ] || return 1
+    # jq normally collapses duplicate object keys. Count the stream events too.
+    printf '%s\n' "$raw" | jq --stream -es 'length==4 and ([.[] | select(length==2) | .[0]] | sort)==[["profile_id"],["revision"],["sha256"]]' >/dev/null || return 1
+    dhcp_id=$(printf '%s\n' "$raw" | jq -L "$lib" -ces '
+        include "names";
+        select(length==1) | .[0] | select(type=="object" and keys==["profile_id","revision","sha256"] and
+        (.profile_id|id_ok) and (.revision|type=="number" and floor==. and .>=1 and .<=9007199254740991) and
+        (.sha256|type=="string" and length==64 and all(explode[]; digit or (.>=97 and .<=102))))') || return 1
+}
+
+dhcp_plan_matches() {
+    jq -e --argjson id "$dhcp_id" '.contract | .profile_id==$id.profile_id and .revision==$id.revision' "$state/current" >/dev/null
+}
+
+dhcp_marker_value() {
+    local current guard
+    current=$(sha256sum <"$state/current") || return 1
+    guard=$(sha256sum <"$state/snapshot") || return 1
+    printf '%s\n%s\n%s\n' "$dhcp_id" "${current%% *}" "${guard%% *}"
+}
+
+dhcp_guard_matches() {
+    local marker saved live
+    grep -qx guard "$state/phase" && [ -f "$dhcp_marker" ] && [ ! -L "$dhcp_marker" ] && dhcp_plan_matches || return 1
+    marker=$(dhcp_marker_value) && saved=$(cat "$dhcp_marker") && [ "$marker" = "$saved" ] || return 1
+    live=$(nft -t -s -nn list table inet wellboard) || return 1
+    printf '%s\n' "$live" | cmp -s - "$state/snapshot"
+}
+
+dhcp_enabled() {
+    local changes section
+    . "$lib/runtime.sh" || return 1
+    # The boot gate accepts a confirmed migration, never a pending trial.
+    vpn_migration_allows_start boot-guard || return 1
+    vpn_no_trial || return 1
+    changes=$(uci -q -c /etc/config changes wellboard) || return 1
+    [ -z "$changes" ] &&
+        [ "$(uci -q -c /etc/config get wellboard.main.enabled)" = 1 ] &&
+        [ "$(uci -q -c /etc/config get wellboard.core.enabled)" = 1 ] &&
+        section=$(uci -q -c /etc/config show wellboard.core) &&
+        printf '%s\n' "$section" | grep -Fxq 'wellboard.core=core' || return 1
+    if printf '%s\n' "$section" | grep -q '^wellboard\.core\.profile='; then
+        [ -z "$(uci -q -c /etc/config get wellboard.core.profile || echo invalid)" ] || return 1
+    fi
+    return 0
+}
+
+dhcp_core_matches() {
+    local reply
+    reply=$(curl -q -fsS --noproxy '*' --max-filesize 4096 -m 2 -w '\n%{http_code}' --unix-socket /var/run/wellboard/core.sock http://localhost/v0/config) || return 1
+    case "$reply" in *'
+200') reply=${reply%????};; *) return 1;; esac
+    printf '%s\n' "$reply" | jq --stream -es 'length==4 and ([.[] | select(length==2) | .[0]] | sort)==[["in_flight"],["revision"],["sha256"]]' >/dev/null || return 1
+    printf '%s\n' "$reply" | jq -es --argjson id "$dhcp_id" 'length==1 and (.[0] | type=="object" and keys==["in_flight","revision","sha256"] and .revision==$id.revision and .sha256==$id.sha256 and .in_flight==[])' >/dev/null
+}
+
+dhcp_recover() (
+    dhcp_guard_matches || fail 'DHCP guard does not match'
+    dhcp_enabled && dhcp_core_matches || fail 'DHCP recovery not allowed'
+    load "$state/current"
+    require_idle_nikki dhcp-recover
+    check
+    policy add
+    policy verify
+    # Keep a guard batch available until the active snapshot is published.
+    mv "$state/batch" "$state/dhcp-active"
+    render true
+    mv "$state/batch" "$state/dhcp-fallback"
+    require_idle_nikki dhcp-recover
+    dhcp_enabled && dhcp_core_matches && dhcp_guard_matches || fail 'DHCP recovery verification failed'
+    rm -f "$dhcp_marker"
+    if nft -f "$state/dhcp-active"; then
+        if cp "$state/dhcp-active" "$state/applied" && snapshot && publish_phase active; then
+            rm -f "$state/dhcp-active" "$state/dhcp-fallback" || :
+            exit 0
+        fi
+        nft -f "$state/dhcp-fallback" || fail 'cannot restore DHCP guard'
+        publish_phase guard
+        snapshot
+    fi
+    fail 'DHCP recovery activation failed'
+)
+
+device_guard_request() {
+    local meta mode links owner rest size
+    [ -f "$1" ] && [ ! -L "$1" ] || fail 'invalid device guard request'
+    meta=$(ls -ldn -- "$1") || fail 'invalid device guard request'
+    read -r mode links owner rest <<EOF
+$meta
+EOF
+    [ "$mode:$links:$owner" = "-rw-------:1:$(id -u)" ] || fail 'invalid device guard request'
+    head -c 524289 -- "$1" >"$work/request"
+    size=$(wc -c <"$work/request")
+    [ "$size" -le 524288 ] || fail 'invalid device guard request'
+    jq -L "$lib" -eSs --arg kind "$2" '
+        include "names";
+        def sha: type=="string" and length==64 and all(explode[]; digit or (.>=97 and .<=102));
+        select(length==1) | .[0] | select(type=="object" and
+        (if $kind=="rebind" then keys==["network","previous","sha256"] and (.previous|sha) and .previous!=.sha256
+         else keys==["network","sha256"] end) and
+        (.network|type=="object" and has("profile_id") and ($kind=="rebind" or has("device_guards")) and (has("contract")|not)) and
+        (.sha256|sha))' "$work/request" >"$work/parsed" || fail 'invalid device guard request'
+    jq --stream -es --slurpfile parsed "$work/parsed" '
+        (map(select(length==2))|sort)==([$parsed[0]|tostream|select(length==2)]|sort)' "$work/request" >/dev/null || fail 'duplicate device guard request keys'
+    jq -e '.network' "$work/parsed" >"$work/network"
+    load "$work/network"
+    cp "$plan" "$work/desired"
+}
+
+ensure_device_guards() (
+    local work
+    if [ "$2" = ensure-held-device-guards ]; then
+        grep -qx guard "$state/phase" || fail 'device guards require a DHCP guard'
+    else
+        grep -qx active "$state/phase" || fail 'device guards require an active plan'
+    fi
+    work=$(mktemp -d "$state/ensure-guards.XXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    device_guard_request "$1" ensure
+    dhcp_id=$(jq -c --slurpfile request "$work/parsed" '.contract | {profile_id,revision,sha256:$request[0].sha256}' "$plan")
+    load "$state/current"
+    if [ "$2" = ensure-held-device-guards ]; then
+        require_idle_nikki "$2"
+        dhcp_enabled && dhcp_core_matches && dhcp_guard_matches || fail 'DHCP guard update not allowed'
+    fi
+    jq -e --slurpfile desired "$work/desired" '.==$desired[0]' "$plan" >/dev/null && exit 0
+    jq -e --slurpfile desired "$work/desired" '
+        ((.contract.device_guards // [])==[]) and ($desired[0].contract.device_guards|length>0) and
+        (del(.contract.device_guards)==($desired[0]|del(.contract.device_guards)))' "$plan" >/dev/null || fail 'device guard plan differs from active plan'
+    if [ "$2" = ensure-held-device-guards ]; then
+        cp "$work/desired" "$plan"
+        render true
+        require_idle_nikki "$2"
+        dhcp_enabled && dhcp_core_matches && dhcp_guard_matches || fail 'DHCP guard update not allowed'
+        rm -f "$dhcp_marker"
+        nft -f "$state/batch"
+        mv "$work/desired" "$state/current"
+        snapshot
+        require_idle_nikki "$2"
+        dhcp_enabled && dhcp_core_matches || fail 'DHCP guard update verification failed'
+        dhcp_marker_value >"$work/marker"
+        mv "$work/marker" "$dhcp_marker"
+        exit 0
+    fi
+    dhcp_enabled && dhcp_core_matches || fail 'device guard update not allowed'
+    require_idle_nikki ensure-device-guards
+    status_v0 >"$work/status"
+    jq -e '.guards_ready==true and .drift==false' "$work/status" >/dev/null || fail 'active network drift'
+    cp "$state/snapshot" "$work/previous"
+
+    cp "$work/desired" "$plan"
+    render true
+    mv "$state/batch" "$work/guard"
+    require_idle_nikki ensure-device-guards
+    dhcp_enabled && dhcp_core_matches || fail 'device guard update not allowed'
+    nft -t -s -nn list table inet wellboard >"$work/live"
+    cmp -s "$work/live" "$work/previous" || fail 'active network drift'
+    rm -f "$dhcp_marker"
+    nft -f "$work/guard"
+    publish_phase guard
+    mv "$work/desired" "$state/current"
+    snapshot
+    cp "$state/snapshot" "$work/held"
+    check
+    policy verify
+    require_idle_nikki ensure-device-guards
+    dhcp_enabled && dhcp_core_matches || fail 'device guard activation not allowed'
+    nft -t -s -nn list table inet wellboard >"$work/live"
+    cmp -s "$work/live" "$work/held" || fail 'device guard drift'
+    if nft -f "$state/batch"; then
+        if cp "$state/batch" "$state/applied" && snapshot && publish_phase active; then
+            exit 0
+        fi
+        nft -f "$work/guard" || fail 'cannot restore device guard'
+        publish_phase guard
+        snapshot
+    fi
+    fail 'device guard activation failed'
+)
+
+rebind_pending=$state/rebind-pending
+rebind_marker=$state/rebind-marker
+rebind_batch=$state/rebind-batch
+
+rebind_match_snapshot() {
+    nft -t -s -nn list table inet wellboard >"$work/live" && cmp -s "$work/live" "$state/snapshot"
+}
+
+rebind_marker_value() {
+    local file digest
+    for file in "$work/parsed" "$work/desired" "$state/current" "$state/snapshot" "$rebind_batch"; do
+        digest=$(sha256sum <"$file") || return 1
+        printf '%s\n' "${digest%% *}"
+    done
+}
+
+rebind_marker_matches() {
+    local expected
+    [ -f "$rebind_marker" ] && [ ! -L "$rebind_marker" ] || return 1
+    expected=$(rebind_marker_value) && [ "$expected" = "$(cat "$rebind_marker")" ] && rebind_match_snapshot
+}
+
+rebind_guard_delta() {
+    jq -ce --slurpfile desired "$work/desired" '
+        . as $old | $desired[0] as $new |
+        def basis: del(.contract.revision,.contract.device_guards);
+        def standalone: .contract.standalone==true and .mesh==[] and .bypass==[] and .contract.bypass_rule_ids==[];
+        select(($old|standalone) and ($new|standalone) and
+            ($new.contract.revision==$old.contract.revision+1) and ($old|basis)==($new|basis)) |
+        ($old.contract.device_guards // []) as $before | ($new.contract.device_guards // []) as $after |
+        select(($before|map(.mac))==($after|map(.mac))) |
+        [range(0;$before|length) as $i | select($before[$i]!=$after[$i]) |
+         {mac:$before[$i].mac, old:$before[$i].ipv4, new:$after[$i].ipv4}] |
+        select(length==1) | .[0]' "$plan"
+}
+
+rebind_prepare() {
+    status_v0 >"$work/status"
+    jq -e '.guards_ready==true and .drift==false' "$work/status" >/dev/null || fail 'active network drift'
+    # Only a well-formed but ineligible plan may use the full prepare path.
+    delta=$(rebind_guard_delta) || { [ "$?" = 4 ] && exit 47; fail 'cannot compare rebind plans'; }
+    jq -ern --argjson d "$delta" '
+        "ether saddr \($d.mac) meta nfproto { ipv4, ipv6 } counter drop",
+        ([$d.old,$d.new][] | select(.!=null) | "ip saddr \(.) counter drop")' >"$work/drops"
+    awk -v file="$work/drops" '
+        /^chain device_guard \{$/ { guard=1 }
+        guard && /^ip6 daddr \{ fe80::\/10, ff00::\/8 \} return$/ {
+            print; while ((getline line <file)>0) print line; close(file); guard=0; inserted++; next
+        }
+        { print }
+        END { if (inserted!=1) exit 1 }' "$state/batch" >"$work/protected"
+    nft -c -f "$work/protected"
+    require_idle_nikki rebind-prepare
+    dhcp_enabled && dhcp_core_matches && rebind_match_snapshot || fail 'rebind preparation verification failed'
+    rm -f "$dhcp_marker" "$rebind_marker"
+    mv "$work/protected" "$rebind_batch"
+    : >"$rebind_pending"
+    echo rebind >"$work/phase"
+    mv "$work/phase" "$state/phase"
+    nft -f "$rebind_batch"
+    snapshot
+    rebind_marker_value >"$work/marker"
+    mv "$work/marker" "$rebind_marker"
+}
+
+rebind_activate() {
+    rebind_marker_matches || fail 'rebind marker or snapshot mismatch'
+    cp "$work/desired" "$plan"
+    check
+    policy verify
+    cp "$state/current" "$work/old-current"
+    cp "$state/applied" "$work/old-applied"
+    echo active >"$work/phase"
+    require_idle_nikki rebind-activate
+    dhcp_enabled && dhcp_core_matches && rebind_marker_matches || fail 'rebind activation verification failed'
+    rm -f "$rebind_marker"
+    if nft -f "$state/batch"; then
+        if cp "$state/batch" "$state/applied" && snapshot &&
+            mv "$work/desired" "$state/current" && mv "$work/phase" "$state/phase"; then
+            rm -f "$rebind_batch" "$rebind_pending" || :
+            return 0
+        fi
+        nft -f "$rebind_batch" || fail 'cannot restore address protection'
+        mv "$work/old-current" "$state/current"
+        mv "$work/old-applied" "$state/applied"
+        snapshot
+    fi
+    fail 'rebind activation failed'
+}
+
+rebind() (
+    local work delta
+    case "$2" in
+        rebind-prepare) grep -qx active "$state/phase" || fail 'rebind requires active network';;
+        rebind-activate) grep -qx rebind "$state/phase" || fail 'no prepared rebind';;
+    esac
+    work=$(mktemp -d "$state/rebind.XXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    device_guard_request "$1" rebind
+    dhcp_id=$(jq -ce --arg op "$2" --slurpfile request "$work/parsed" '
+        .contract | {profile_id,revision,sha256:$request[0].sha256} |
+        if $op=="rebind-prepare" then .revision -= 1 | .sha256=$request[0].previous else . end' "$plan")
+    load "$state/current"
+    require_idle_nikki "$2"
+    dhcp_enabled && dhcp_core_matches || fail 'rebind not allowed'
+    if [ "$2" = rebind-prepare ]; then
+        dhcp_plan_matches || fail 'active Core and network revisions differ'
+    fi
+    case "$2" in
+        rebind-prepare) rebind_prepare;;
+        rebind-activate) rebind_activate;;
+    esac
+)
+
 case ${1:-} in
-    check) load "$2"; check;;
-    guard|prepare|restore)
+    hold|boot-guard|guard|prepare|restore|resume|activate|dhcp-hold|rebind-prepare|remove)
+        rm -f "$state/wan-recover";;
+esac
+case ${1:-} in
+    resume|activate|restore)
+        [ ! -e "$rebind_pending" ] || fail 'interrupted rebind requires fresh preparation';;
+esac
+case ${1:-} in
+    resume|activate)
+        if grep -qx rebind "$state/phase" 2>/dev/null; then fail 'address rebind pending'; fi
+        rm -f "$dhcp_marker" "$rebind_marker" "$rebind_batch";;
+    boot-guard|guard|prepare|restore|hold|remove)
+        rm -f "$dhcp_marker" "$rebind_marker" "$rebind_batch";;
+esac
+case ${1:-} in
+    boot-guard|guard|prepare|restore|resume|activate|reconcile)
+        . "$lib/runtime.sh"
+        vpn_migration_allows_start "$1" || fail 'migration not cleared for network activation';;
+esac
+case ${1:-} in
+    check) load "$2"; require_idle_nikki "$1"; check;;
+    rebind-prepare|rebind-activate)
+        [ "$#" = 2 ] || fail 'expected a rebind request file'
+        rebind "$2" "$1";;
+    ensure-device-guards|ensure-held-device-guards)
+        [ "$#" = 2 ] || fail 'expected a device guard request file'
+        ensure_device_guards "$2" "$1";;
+    boot-guard|guard|prepare|restore)
         load "$2"
+        require_idle_nikki "$1"
         if [ -f "$state/current" ]; then
             jq -e --slurpfile old "$state/current" 'def topology: [.lan,.mode,.wan1,.wan2,.mesh]; topology==($old[0]|topology)' "$plan" >/dev/null || fail 'topology change requires migration'
         fi
+        # Boot must protect traffic even before netifd and mesh have converged.
+        if [ "$1" != boot-guard ]; then check; fi
         install_guard
         case $1 in
-            prepare) check; policy add;;
+            prepare) check; policy add; rm -f "$rebind_pending";;
             restore) activate;;
+        esac;;
+    dhcp-hold|dhcp-held|dhcp-recover)
+        [ "$#" = 2 ] && dhcp_request "$2" || fail 'invalid DHCP guard identity'
+        case "$1" in
+            dhcp-held) dhcp_guard_matches;;
+            dhcp-hold)
+                grep -qx active "$state/phase" && dhcp_plan_matches || fail 'not an active matching plan'
+                rm -f "$dhcp_marker"
+                load "$state/current"
+                install_guard cleanup
+                dhcp_marker_value >"$dhcp_marker.new"
+                mv "$dhcp_marker.new" "$dhcp_marker";;
+            dhcp-recover) dhcp_recover;;
         esac;;
     hold)
         [ -f "$state/current" ] || exit 0
-        load "$state/current"; install_guard;;
+        load "$state/current"; install_guard cleanup
+        clear_wan;;
     resume|activate)
         load "$state/current"
-        if [ "$1" = resume ]; then echo pending >"$state/phase"; fi
+        require_idle_nikki "$1"
+        if [ "$1" = resume ]; then publish_phase pending; fi
         activate;;
     reconcile)
+        if grep -qx rebind "$state/phase" 2>/dev/null; then
+            if rebind_live=$(nft -t -s -nn list table inet wellboard) &&
+               printf '%s\n' "$rebind_live" | cmp -s - "$state/snapshot"; then exit 0; fi
+            rm -f "$rebind_marker"
+            load "$state/current"
+            install_guard cleanup
+            fail 'address protection drift'
+        fi
+        if [ -e "$rebind_pending" ]; then
+            load "$state/current"
+            install_guard cleanup
+            exit 0
+        fi
+        if [ -f "$dhcp_marker" ] && [ ! -L "$dhcp_marker" ]; then
+            dhcp_id=$(sed -n '1p' "$dhcp_marker")
+            if dhcp_guard_matches; then exit 0; fi
+        fi
+        rm -f "$dhcp_marker"
         [ -f "$state/current" ] || exit 0
         load "$state/current"
-        if grep -Eqx 'active|pending' "$state/phase"; then
-            # Revoke stale PIN permissions before checking the new netifd state.
+        if [ -n "$wan_event" ]; then
+            dhcp_enabled || exit 1
+            cp "$state/current" "$state/wan-recover.new"
+            mv "$state/wan-recover.new" "$state/wan-recover"
+            if grep -qx guard "$state/phase"; then publish_phase pending; fi
+        fi
+        if slot=$(hotplug_slot "${2:-}") && hotplug_snapshot "$slot"; then
+            refresh_wan "$slot"
+        elif grep -Eqx 'active|pending' "$state/phase"; then
+            # Unknown or unverified topology requires a full guard.
             install_guard
-            echo pending >"$state/phase"
+            publish_phase pending
+            require_idle_nikki "$1"
             activate
-        else install_guard; fi;;
+        else install_guard; fi
+        if [ -n "$wan_event" ]; then
+            grep -qx active "$state/phase" || exit 1
+            rm -f "$state/wan-recover"
+            ack_wan
+        fi;;
+    verify-off)
+        [ ! -e "$state/current" ] && [ ! -e "$state/phase" ] || fail 'network state remains'
+        tables=$(nft list tables) || fail 'cannot inspect nftables'
+        if printf '%s\n' "$tables" | grep -Fxq 'table inet wellboard'; then fail 'interception table remains'; fi
+        for family in -4 -6; do
+            ip "$family" -N rule show >"$state/rules" || fail rules
+            ip "$family" -N route show table all >"$state/routes" || fail routes
+            if grep -Eq '(^|[[:space:]])proto 196([[:space:]]|$)' "$state/rules" "$state/routes"; then
+                fail "unresolved protocol 196 entries ($family)"
+            fi
+        done;;
     remove)
         [ -f "$state/current" ] || exit 0
-        load "$state/current"; install_guard; policy del
+        load "$state/current"; install_guard cleanup; policy del
         nft delete table inet wellboard
-        rm -f "$state/current" "$state/phase" "$state/snapshot" "$state/applied";;
+        rm -f "$state/current" "$state/phase" "$state/snapshot" "$state/applied" "$rebind_pending"
+        clear_wan;;
     status)
         if [ -f "$state/current" ] && jq -e '.contract' "$state/current" >/dev/null; then
             load "$state/current"
@@ -227,7 +786,7 @@ case ${1:-} in
             exit 0
         fi
         phase=$(sed -n '1p' "$state/phase" 2>/dev/null || echo absent)
-        jq -n --arg phase "$phase" --argjson nft "$(nft -j list table inet wellboard 2>/dev/null || echo null)" '{phase:$phase,nft:$nft}' ;;
+        jq -n --arg phase "$phase" --argjson nft "$(nft -t -j list table inet wellboard 2>/dev/null || echo null)" '{phase:$phase,nft:$nft}' ;;
     inventory) exec "$lib/inventory";;
-    *) fail 'check|guard|prepare|restore PLAN; activate|resume|hold|reconcile|status|inventory|remove';;
+    *) fail 'check|boot-guard|guard|prepare|restore PLAN; activate|resume|hold|reconcile|retry-wan|status|inventory|remove|verify-off';;
 esac

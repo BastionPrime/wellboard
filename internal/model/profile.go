@@ -15,28 +15,36 @@ func (l List[T]) MarshalJSON() ([]byte, error) {
 const ProfileSchema = 1
 
 type Subscription struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	URLRef  string `json:"url_ref"`
-	Enabled bool   `json:"enabled"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	URLRef      string `json:"url_ref"`
+	Enabled     bool   `json:"enabled"`
+	AutoMinutes uint16 `json:"auto_minutes,omitempty"`
+	ExpiresAt   int64  `json:"expires_at,omitempty"`
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // ProfileServer excludes legacy Server.Raw credentials. Refs are opaque IDs.
 type ProfileServer struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Type           string `json:"type"`
-	SubscriptionID string `json:"subscription_id,omitempty"`
-	SecretRef      string `json:"secret_ref,omitempty"`
-	WanBindingID   string `json:"wan_binding_id,omitempty"`
-	Disabled       bool   `json:"disabled"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Type           string       `json:"type"`
+	SubscriptionID string       `json:"subscription_id,omitempty"`
+	SecretRef      string       `json:"secret_ref,omitempty"`
+	WanBindingID   string       `json:"wan_binding_id,omitempty"`
+	Disabled       bool         `json:"disabled"`
+	Missing        bool         `json:"missing,omitempty"`
+	Tags           List[string] `json:"tags,omitempty"`
 }
 
 type ServerGroup struct {
-	ID        string       `json:"id"`
-	Name      string       `json:"name"`
-	Strategy  string       `json:"strategy"`
-	ServerIDs List[string] `json:"server_ids"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Strategy       string       `json:"strategy"`
+	ServerIDs      List[string] `json:"server_ids"`
+	SelectedID     string       `json:"selected_id,omitempty"`
+	SubscriptionID string       `json:"subscription_id,omitempty"`
+	Tag            string       `json:"tag,omitempty"`
 }
 
 type WanBinding struct {
@@ -145,19 +153,38 @@ type Profile struct {
 	DefaultAction   RouteAction         `json:"default_action"`
 }
 
+func ManagedProtocol(kind string) bool {
+	switch kind {
+	case "vless", "hysteria2", "trojan", "ss", "vmess", "tuic":
+		return true
+	}
+	return false
+}
+
 // Standalone permits a missing mesh selector, never a conflicting one.
 // Validate resolves every group and fallback to ordinary server IDs.
 func (p Profile) Standalone() bool {
-	if p.Validate() != nil || len(p.MeshEndpoints)+len(p.Geography)+len(p.WanBindings) != 0 {
+	if p.Validate() != nil || len(p.MeshEndpoints)+len(p.Geography) != 0 || len(p.WanBindings) > 2 {
 		return false
 	}
+	for i, w := range p.WanBindings {
+		if !w.Strict || w.Interface == "lo" || len(w.Interface) > 15 || (i == 1 && w.Interface == p.WanBindings[0].Interface) {
+			return false
+		}
+	}
 	for _, s := range p.Servers {
-		if s.Type != "vless" && s.Type != "hysteria2" {
+		if !ManagedProtocol(s.Type) {
 			return false
 		}
 	}
 	for _, g := range p.ServerGroups {
-		if g.Strategy != "ordered" && g.Strategy != "fallback" {
+		switch g.Strategy {
+		case "ordered", "fallback":
+		case "select":
+			if g.SelectedID == "" {
+				return false
+			}
+		default:
 			return false
 		}
 	}
@@ -180,27 +207,33 @@ func (p Profile) Standalone() bool {
 }
 
 type Connection struct {
-	Revision        uint64 `json:"revision,omitempty"`
-	Action          string `json:"action,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	ID              string `json:"id"`
-	DeviceID        string `json:"device_id"`
-	SourceIP        string `json:"source_ip"`
-	SourcePort      uint16 `json:"source_port"`
-	DestinationIP   string `json:"destination_ip"`
-	DestinationPort uint16 `json:"destination_port"`
-	Domain          string `json:"domain,omitempty"`
-	Protocol        string `json:"protocol"`
-	Family          int    `json:"family"`
-	RuleID          string `json:"rule_id"`
-	RuleName        string `json:"rule_name"`
-	ServerID        string `json:"server_id"`
-	WAN             string `json:"wan"`
-	FailureAction   string `json:"failure_action"`
-	Bytes           uint64 `json:"bytes"`
-	BytesPerSecond  uint64 `json:"bytes_per_second"`
-	DurationMS      uint64 `json:"duration_ms"`
-	State           string `json:"state"`
+	EgressInterface string   `json:"egress_interface,omitempty"`
+	EgressNetworks  []string `json:"egress_networks,omitempty"`
+	Revision        uint64   `json:"revision,omitempty"`
+	Action          string   `json:"action,omitempty"`
+	Reason          string   `json:"reason,omitempty"`
+	ID              string   `json:"id"`
+	DeviceID        string   `json:"device_id"`
+	SourceIP        string   `json:"source_ip"`
+	SourcePort      uint16   `json:"source_port"`
+	DestinationIP   string   `json:"destination_ip"`
+	DestinationPort uint16   `json:"destination_port"`
+	Domain          string   `json:"domain,omitempty"`
+	Protocol        string   `json:"protocol"`
+	Family          int      `json:"family"`
+	RuleID          string   `json:"rule_id"`
+	RuleName        string   `json:"rule_name"`
+	ServerID        string   `json:"server_id"`
+	WAN             string   `json:"wan"`
+	SocketInterface string   `json:"socket_interface,omitempty"`
+	InterfaceSource string   `json:"interface_source,omitempty"`
+	SocketNetworks  []string `json:"socket_networks,omitempty"`
+	FailureAction   string   `json:"failure_action"`
+	FailureReason   string   `json:"failure_reason,omitempty"`
+	Bytes           uint64   `json:"bytes"`
+	BytesPerSecond  uint64   `json:"bytes_per_second"`
+	DurationMS      uint64   `json:"duration_ms"`
+	State           string   `json:"state"`
 }
 
 type ApplyTransaction struct {

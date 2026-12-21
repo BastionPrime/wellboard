@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,9 +40,12 @@ type Journal struct {
 	Result                 string
 	CandidateID            string
 	StartedAt, CompletedAt time.Time
-	RollbackRevision       uint64 `json:",omitempty"`
-	RollbackBase           uint64 `json:",omitempty"`
-	Checksum               string `json:",omitempty"`
+	RollbackRevision       uint64             `json:",omitempty"`
+	RollbackBase           uint64             `json:",omitempty"`
+	Checksum               string             `json:",omitempty"`
+	RebindSHA256           string             `json:",omitempty"`
+	RebindBindings         *map[string]string `json:",omitempty"`
+	RuleRetirements        []Snapshot         `json:",omitempty"`
 }
 
 // Vault is owned by a single apply manager. Root must be a dedicated directory.
@@ -77,6 +81,10 @@ func durable(root, name string, data []byte) error {
 }
 
 func (v Vault) Read() (Journal, error) {
+	return v.read(false)
+}
+
+func (v Vault) read(requireChecksum bool) (Journal, error) {
 	var j Journal
 	b, err := os.ReadFile(filepath.Join(v.Root, "journal.json"))
 	if err != nil {
@@ -84,6 +92,17 @@ func (v Vault) Read() (Journal, error) {
 	}
 	if json.Unmarshal(b, &j) != nil || len(j.History) == 0 || len(j.History) > 6 || (j.Pending && j.Transaction == "") {
 		return Journal{}, errors.New("invalid recovery journal")
+	}
+	if requireChecksum && j.Checksum == "" {
+		return Journal{}, errors.New("missing journal checksum")
+	}
+	if j.RebindBindings != nil && j.RebindSHA256 == "" {
+		return Journal{}, errors.New("unexpected recovery bindings")
+	}
+	if j.RebindSHA256 != "" {
+		if _, err := hex.DecodeString(j.RebindSHA256); err != nil || len(j.RebindSHA256) != 64 || !j.Pending || j.Checksum == "" {
+			return Journal{}, errors.New("invalid recovery artifact")
+		}
 	}
 	if j.Checksum != "" {
 		sum := j.Checksum
@@ -100,6 +119,27 @@ func (v Vault) Read() (Journal, error) {
 }
 
 func (v Vault) Write(j Journal) error {
+	// Record the eviction in the same durable write that removes it from
+	// history. Recovery may run before RetireSources was ever called.
+	if !j.Pending && j.Result == "COMMITTED" && j.Transaction != "" && len(j.History) == 6 {
+		prior, err := v.read(true)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err == nil && prior.Pending && prior.Result == "APPLYING" && prior.Transaction == j.Transaction &&
+			prior.CandidateID == j.CandidateID && j.History[0].ID == j.CandidateID && len(prior.History) == 6 &&
+			slices.EqualFunc(j.History[1:], prior.History[:5], sameRotationSnapshot) {
+			j.RuleRetirements = slices.Clone(prior.RuleRetirements)
+			evicted := prior.History[5]
+			if v.needsRuleRetirement(evicted) {
+				j.RuleRetirements = append(j.RuleRetirements, evicted)
+			}
+		}
+	}
+	return v.writeJournal(j)
+}
+
+func (v Vault) writeJournal(j Journal) error {
 	j.Checksum = ""
 	raw, err := json.Marshal(j)
 	if err != nil {
@@ -223,11 +263,36 @@ func (v Vault) Stage(s Snapshot, profile json.RawMessage, blobs map[string][]byt
 }
 
 func (v Vault) Collect(history []Snapshot) error {
+	return v.collect(history, v.collectObjects)
+}
+
+func (v Vault) collect(history []Snapshot, gc func([]Snapshot, []Snapshot) error) error {
+	remaining, deferred, fatal := v.collectRuleRetirements(history)
+	if fatal == nil {
+		fatal = gc(history, remaining)
+	}
+	if fatal != nil {
+		return errors.Join(fatal, deferred)
+	}
+	if deferred != nil {
+		return errors.Join(ErrRuleCleanupDeferred, deferred)
+	}
+	return nil
+}
+
+func (v Vault) collectObjects(history, remaining []Snapshot) error {
+	// A previous journal rename may have succeeded even if its directory
+	// sync failed. Preserve the eviction proofs until that rename is durable.
+	if err := syncRuleDir(v.Root, ErrProxySource); err != nil {
+		return err
+	}
 	keep := map[string]bool{}
-	for _, s := range history {
-		keep[s.Digest] = true
-		for _, key := range s.Sources {
-			keep[key] = true
+	for _, snapshots := range [][]Snapshot{history, remaining} {
+		for _, s := range snapshots {
+			keep[s.Digest] = true
+			for _, key := range s.Sources {
+				keep[key] = true
+			}
 		}
 	}
 	items, err := os.ReadDir(v.Root)

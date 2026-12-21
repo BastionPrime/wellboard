@@ -128,3 +128,25 @@ func TestProcessNameRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestCIDRWithoutDNS(t *testing.T) {
+	for _, tc := range []struct{ prefix, inside, outside string }{{"192.0.2.0/24", "192.0.2.1", "203.0.113.1"}, {"2001:db8::/32", "2001:db8::1", "2001:db9::1"}} {
+		p := Profile{Default: block, Rules: []Rule{{ID: "local", Stage: User, Action: direct, When: Is("cidr_no_resolve", tc.prefix)}}}
+		c := valid(t, p, nil, Sources{})
+		raw := c.CoreConfig.Rules[0]
+		tp, body, target, params := common.ParseRulePayload(raw, true)
+		r, err := rules.ParseRule(tp, body, target, params, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, addr := range []string{tc.inside, tc.outside, ""} {
+			ip, _ := netip.ParseAddr(addr)
+			calls := 0
+			ok, _ := r.Match(&C.Metadata{Host: "example.org", DstIP: ip}, C.RuleMatchHelper{ResolveIP: func() { calls++ }})
+			got := c.Simulate(Flow{Domain: "example.org", IP: ip, Protocol: "TCP", DstPort: 443})
+			if calls != 0 || ok != (addr == tc.inside) || (got.Action == direct) != ok {
+				t.Fatal(tc.prefix, addr, raw, calls, got)
+			}
+		}
+	}
+}

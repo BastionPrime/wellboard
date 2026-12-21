@@ -35,7 +35,8 @@
       "ubus": {
         "wellboard": [
           "config.apply",
-          "config.confirm"
+          "config.confirm",
+          "rulesets.refresh"
         ]
       }
     }
@@ -66,7 +67,9 @@
     "write": {
       "ubus": {
         "wellboard": [
-          "subscriptions.refresh"
+          "subscriptions.refresh",
+          "subscriptions.add",
+          "subscriptions.replace"
         ]
       }
     }

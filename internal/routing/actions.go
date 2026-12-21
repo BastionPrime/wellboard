@@ -10,6 +10,7 @@ type outcome struct {
 	action       Action
 	adapter, wan string
 	primary      bool
+	fallback     []string
 }
 type compiledRule struct {
 	Rule
@@ -168,8 +169,10 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				c.NetworkPlan.PolicyRoutes[ep.Adapter] = ep.WAN
 			}
 			if ep.Available && !chosen {
-				result = outcome{a, ep.Adapter, ep.WAN, !missing && i == 0}
+				result = outcome{action: a, adapter: ep.Adapter, wan: ep.WAN, primary: !missing && i == 0}
 				chosen = true
+			} else if ep.Available && (a.Kind == Server || a.Kind == Direct) {
+				result.fallback = append(result.fallback, ep.Adapter)
 			}
 		}
 		if !chosen && unsupported != "" {
@@ -188,6 +191,9 @@ func (c *CompileResult) expandGroup(id string, visited map[string]bool, out *[]A
 	if !ok || server || id == "" || len(pool.Members) == 0 || visited[id] {
 		return fmt.Errorf("invalid or repeated group %s", id)
 	}
+	if pool.Unsupported != "" {
+		return fmt.Errorf("unsupported strategy %q in group %s", pool.Unsupported, id)
+	}
 	visited[id] = true
 	c.Affected = append(c.Affected, "GROUP:"+id)
 	members := pool.Members
@@ -196,7 +202,10 @@ func (c *CompileResult) expandGroup(id string, visited map[string]bool, out *[]A
 			return fmt.Errorf("ordered group selection conflicts with order")
 		}
 	} else {
-		if pool.Selected == "" || !slices.Contains(members, pool.Selected) {
+		if pool.Selected == "" {
+			return fmt.Errorf("unsupported group %s: no saved selection", id)
+		}
+		if !slices.Contains(members, pool.Selected) {
 			return fmt.Errorf("invalid selection in group %s", id)
 		}
 		members = []string{pool.Selected}

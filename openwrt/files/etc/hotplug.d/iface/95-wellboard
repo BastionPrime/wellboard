@@ -2,6 +2,6 @@
 case "$ACTION" in
     ifup|ifdown|ifupdate|iflink)
         if [ -f /var/run/wellboard-net/current ]; then
-            /usr/share/wellboard/network reconcile || logger -t wellboard 'netifd reconciliation failed'
+            /usr/share/wellboard/network reconcile "${INTERFACE:-}" || logger -t wellboard 'netifd reconciliation failed'
         fi;;
 esac

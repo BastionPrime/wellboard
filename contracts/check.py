@@ -40,6 +40,23 @@ def rejects(name, value, schema=None):
     raise AssertionError(value)
 
 
+for invalid in [{'id':'sites'}, {'revision':1}, {'id':'sites','revision':0}, {'id':'sites','revision':1,'url':'https://example.invalid'}]:
+    rejects(api, invalid, doc['methods']['rulesets.refresh']['request'])
+
+close = doc['methods']['connections.close']
+check(api, {'data': {'closed': False}}, close['reply'])
+for invalid in [{'id': 'conn_1'}, {'id': 'all'}, {}, {'id': 'abcdef01-2345-4678-89ab-cdef01234567', 'all': True}]:
+    rejects(api, invalid, close['request'])
+
+status = doc['$defs']['Status']
+base = {'revision': 1, 'drift': False}
+check(api, base, status)
+channel = examples['status']['response']['data']['wan_channels'][0]
+for invalid in [dict(channel, tracking='ok'), dict(channel, track_ip=[]),
+                {k: v for k, v in channel.items() if k != 'link'}]:
+    rejects(api, dict(base, wan_channels=[invalid]), status)
+rejects(api, dict(base, wan_channels=[channel] * 3), status)
+
 cases = load('model/profile-cases.json')
 for case in cases.values():
     (check if case['valid'] else rejects)('model/profile.schema.json', case['profile'])
@@ -49,9 +66,17 @@ for key in doc['$defs']['Route']['required']:
 results = dict(Transaction=load('fixtures/apply-states.json')[0], Check={'delay_ms': 1},
                Revision={'revision': 1}, Draft={'revision': 2}, Diagnostics={'healthy': True},
                Profile=load('fixtures/acceptance-profile.json'), EncryptedBackup={'ciphertext': 'opaque'})
+diag = doc['$defs']['Diagnostics']
+report = dict(healthy=False, revision=3, available_disk_kib=0, available_memory_kib=10,
+              checks=[dict(id='wan', state='unknown'), dict(id='disk', state='failed')])
+check(api, report, diag)
+for invalid in [dict(available_memory_kib=-1), dict(revision=0), dict(checks=[]),
+                dict(checks=[dict(id='wan', state='ok', detail='not allowed')]),
+                dict(checks=[dict(id='wan', state='pending')])]:
+    rejects(api, {**report, **invalid}, diag)
 task = doc['$defs']['Task']
 methods = [k for k, v in catalog.items() if v['async_task']]
-assert len(methods) == 9 and set(methods) == set(task['properties']['method']['enum'])
+assert len(methods) == 10 and set(methods) == set(task['properties']['method']['enum'])
 for method in methods:
     running = dict(id='job', method=method, state='running')
     result = results[catalog[method]['response']]

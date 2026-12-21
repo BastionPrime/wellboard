@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"time"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 type Client struct{}
@@ -51,6 +53,30 @@ func (Client) Prepare(ctx context.Context, p []byte) error {
 
 func (Client) Activate(ctx context.Context) error { return run(ctx, "activate", nil, nil) }
 func (Client) Hold(ctx context.Context) error     { return run(ctx, "hold", nil, nil) }
+func (Client) VerifyActive(ctx context.Context, profile string, revision uint64, standalone bool) error {
+	var b bytes.Buffer
+	if err := run(ctx, "status", nil, &b); err != nil {
+		return err
+	}
+	return verifyActive(b.Bytes(), profile, revision, standalone)
+}
+
+func verifyActive(raw []byte, profile string, revision uint64, standalone bool) error {
+	var s struct {
+		Profile   string   `json:"profile_id"`
+		Revision  uint64   `json:"revision"`
+		Guards    bool     `json:"guards_ready"`
+		Mesh      bool     `json:"mesh_ready"`
+		Drift     *bool    `json:"drift"`
+		Conflicts []string `json:"conflicts"`
+		Up        []string `json:"wan_up"`
+	}
+	if !model.StrictJSON(raw, &s) || s.Profile != profile || s.Revision != revision || !s.Guards || !standalone && !s.Mesh || s.Drift == nil || *s.Drift || s.Conflicts == nil || len(s.Conflicts) > 0 || s.Up == nil {
+		return errors.New("network revision not active")
+	}
+	return nil
+}
+
 func (Client) Health(ctx context.Context) error {
 	var b bytes.Buffer
 	if e := run(ctx, "status", nil, &b); e != nil {

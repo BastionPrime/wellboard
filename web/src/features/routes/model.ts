@@ -1,10 +1,11 @@
-import { groupIndex } from '../../groupMembers'
-export type Item = { id: string; name: string; disabled?: boolean }
+import { groupIndex, type GroupChoice } from '../../groupMembers'
+export type Item = { id: string; name: string; disabled?: boolean; missing?: boolean }
 export const fields = [
   'device',
   'device_group',
   'source_cidr',
   'cidr',
+  'cidr_no_resolve',
   'service',
   'list',
   'domain',
@@ -48,6 +49,7 @@ export type Service = Item & {
   extra?: Node
 }
 export type List = Item & { kind: Field; values: string[] }
+export const isImportedRuleSet = (source: { url_ref?: string }) => source.url_ref?.startsWith('rs_') === true
 export type Source = Item & {
   kind: string
   url_ref: string
@@ -70,7 +72,7 @@ export type Profile = {
   id: string
   revision: number
   servers: Item[]
-  server_groups: (Item & { server_ids: string[] })[]
+  server_groups: (Item & GroupChoice & { server_ids: string[] })[]
   devices: Item[]
   device_groups: Item[]
   services: Service[]
@@ -202,8 +204,8 @@ export function valid(k: string, v: string) {
     const [a, b = a] = v.split('-').map(Number)
     return /^\d{1,5}(-\d{1,5})?$/.test(v) && a >= 1 && a <= b && b <= 65535
   }
-  if (k === 'cidr' || k === 'source_cidr' || k === 'source' || k === 'ip') {
-    if ((k === 'cidr' || k === 'source_cidr') && !v.includes('/')) return false
+  if (k === 'cidr' || k === 'cidr_no_resolve' || k === 'source_cidr' || k === 'source' || k === 'ip') {
+    if ((k === 'cidr' || k === 'cidr_no_resolve' || k === 'source_cidr') && !v.includes('/')) return false
     if (k === 'ip' && v.includes('/')) return false
     const [addr, bits, ...extra] = v.split('/'),
       v6 = addr.includes(':')

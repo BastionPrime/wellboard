@@ -132,6 +132,19 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "unavailable": {
+          "enum": ["expired", "revoked"]
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 253402300799
+        },
+        "auto_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10080
         }
       },
       "required": [
@@ -140,6 +153,13 @@
         "url_ref",
         "enabled"
       ]
+    },
+    "ServerTag": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32,
+      "pattern": "^[^._-]",
+      "description": "Case-sensitive Unicode letters or decimal digits, plus underscore, dot and hyphen after the first character. The Unicode character classes are checked by profile validation."
     },
     "Server": {
       "type": "object",
@@ -173,8 +193,19 @@
         },
         "disabled": {
           "type": "boolean"
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/ServerTag"}
+        },
+        "missing": {
+          "type": "boolean"
         }
       },
+      "if": {"required": ["missing"], "properties": {"missing": {"const": true}}},
+      "then": {"required": ["subscription_id"]},
       "required": [
         "id",
         "name",
@@ -200,6 +231,20 @@
           "type": "string",
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
         },
+        "subscription_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+          "description": "Binds server_ids to exactly all servers of this subscription, including disabled and missing servers. Membership is checked by profile validation."
+        },
+        "tag": {
+          "$ref": "#/$defs/ServerTag",
+          "description": "Binds server_ids to exactly all servers with this tag, including disabled and missing servers. Membership is checked by profile validation."
+        },
+        "selected_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+          "description": "Explicit direct member of server_ids (server or nested group). A select group without a saved choice is not supported in standalone."
+        },
         "server_ids": {
           "type": "array",
           "items": {
@@ -208,6 +253,14 @@
           },
           "minItems": 1,
           "uniqueItems": true
+        }
+      },
+      "dependentSchemas": {
+        "selected_id": {"properties": {"strategy": {"const": "select"}}},
+        "subscription_id": {"properties": {"strategy": {"enum": ["select", "ordered", "fallback"]}}},
+        "tag": {
+          "not": {"required": ["subscription_id"]},
+          "properties": {"strategy": {"enum": ["select", "ordered", "fallback"]}}
         }
       },
       "required": [

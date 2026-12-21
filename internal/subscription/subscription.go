@@ -188,21 +188,23 @@ func (c *Client) Fetch(ctx context.Context, rawURL, hwid string, dev DeviceInfo)
 				lastErr = err // network error: retry
 			case status == http.StatusOK:
 				return body, hdr, nil
+			case hdr.deviceRefusal() != nil:
+				return nil, hdr, hdr.deviceRefusal()
 			case status == http.StatusNotFound && i == 0 && len(candidates) > 1:
 				// The /mihomo candidate 404'd: try the plain URL right
 				// away (R2 path may be disabled or the URL already has a
 				// different shape) — not a retry.
-				lastErr = classifyStatus(status, hdr)
+				lastErr = classifyStatus(status)
 			case status >= 500:
 				// Server-side failures are transient by definition: retry
 				// the candidate (the plain-URL fallback still applies on
 				// 404 only — a 5xx on /mihomo means the panel itself is
 				// struggling, not the path strategy).
-				lastErr = classifyStatus(status, hdr)
+				lastErr = classifyStatus(status)
 			default:
 				// Definitive answers (404 plain, 403, 401, hwid-limit
 				// 404) are returned, not retried.
-				return nil, hdr, classifyStatus(status, hdr)
+				return nil, hdr, classifyStatus(status)
 			}
 		}
 	}
@@ -237,28 +239,28 @@ func mihomoPathCandidates(rawURL string) []string {
 	return []string{strings.TrimRight(base, "/") + "/mihomo" + query, rawURL}
 }
 
-// classifyStatus turns a non-200 status + its HWID headers into a stable
-// error (FR-2.4 messages).
-func classifyStatus(status int, hdr ResponseHeaders) error {
+func (h ResponseHeaders) deviceRefusal() error {
+	switch {
+	case h.HWIDMaxDevices || h.HWIDLimit:
+		return ErrHWIDLimit
+	case h.HWIDNotSupp:
+		return ErrHWIDNotSupported
+	default:
+		return nil
+	}
+}
+
+func classifyStatus(status int) error {
 	switch status {
 	case http.StatusGone:
 		return ErrRemoved
 	case http.StatusNotFound:
-		if hdr.HWIDMaxDevices || hdr.HWIDLimit || hdr.HWIDNotSupp {
-			return fmt.Errorf("%w; also check the link is current", ErrHWIDLimit)
-		}
 		return ErrNotFound
 	case http.StatusForbidden:
-		if hdr.HWIDMaxDevices || hdr.HWIDLimit {
-			return ErrHWIDLimit
-		}
 		return ErrForbidden
 	case http.StatusUnauthorized:
 		return fmt.Errorf("subscription server returned 401: check the link")
 	default:
-		if hdr.HWIDMaxDevices || hdr.HWIDLimit {
-			return ErrHWIDLimit
-		}
 		return fmt.Errorf("subscription server returned HTTP %d", status)
 	}
 }
@@ -297,6 +299,11 @@ func (c *Client) requestOnce(ctx context.Context, url, hwid string, dev DeviceIn
 		return nil, ResponseHeaders{}, 0, errors.New("subscription: network failure")
 	}
 	defer resp.Body.Close()
+	headers := parseHeaders(resp.Header)
+	// Do not retry a refused request even if the response body is truncated.
+	if headers.deviceRefusal() != nil {
+		return nil, headers, resp.StatusCode, nil
+	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	if err != nil {
@@ -312,7 +319,7 @@ func (c *Client) requestOnce(ctx context.Context, url, hwid string, dev DeviceIn
 			return nil, ResponseHeaders{}, resp.StatusCode, ErrBodyTooLarge
 		}
 	}
-	return body, parseHeaders(resp.Header), resp.StatusCode, nil
+	return body, headers, resp.StatusCode, nil
 }
 
 // parseHeaders extracts the 5.7.3 header set.
@@ -339,31 +346,50 @@ func parseHeaders(h http.Header) ResponseHeaders {
 // ParseUserInfo decodes "upload=…; download=…; total=…; expire=…" into the
 // model UserInfo (FR-7.1). Nil when the string is empty.
 func ParseUserInfo(s string) *model.UserInfo {
+	info, _ := parseUsage(s)
+	return info
+}
+
+type Usage struct {
+	Upload, Download, Total *int64
+	Expire                  int64
+	HasExpiry               bool
+}
+
+func parseUsage(s string) (*model.UserInfo, Usage) {
 	if strings.TrimSpace(s) == "" {
-		return nil
+		return nil, Usage{}
 	}
-	ui := &model.UserInfo{}
+	var info model.UserInfo
+	var usage Usage
 	for _, kv := range strings.Split(s, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
 		if !ok {
 			continue
 		}
 		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		if err != nil {
+		if err != nil || n < 0 {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "upload":
-			ui.Upload = n
+			info.Upload = n
+			usage.Upload = &n
 		case "download":
-			ui.Download = n
+			info.Download = n
+			usage.Download = &n
 		case "total":
-			ui.Total = n
+			info.Total = n
+			usage.Total = &n
 		case "expire":
-			ui.Expire = n
+			if n <= 253402300799 {
+				info.Expire = n
+				usage.Expire = n
+				usage.HasExpiry = true
+			}
 		}
 	}
-	return ui
+	return &info, usage
 }
 
 // ParseIntervalSec parses profile-update-interval into seconds. Remnawave

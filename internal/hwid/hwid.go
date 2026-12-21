@@ -30,6 +30,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // ValidPattern is the panel-side HWID format (docs/DECISIONS.md R4,
@@ -203,7 +205,7 @@ func (m *Manager) Load() (*Identity, error) {
 	if id, err := m.readFile(); err == nil || !errors.Is(err, os.ErrNotExist) {
 		return id, err
 	}
-	return m.Generate()
+	return m.initialize(false)
 }
 
 // Generate makes a NEW identity: fresh 32-byte salt, HWID derived from the
@@ -211,6 +213,35 @@ func (m *Manager) Load() (*Identity, error) {
 // stored salt — reproducibility of Load comes from the file, not from a
 // fixed salt.
 func (m *Manager) Generate() (*Identity, error) {
+	return m.initialize(true)
+}
+
+func (m *Manager) initialize(replace bool) (*Identity, error) {
+	if err := os.MkdirAll(m.Dir, m.dirPerm()); err != nil {
+		return nil, fmt.Errorf("hwid: create dir: %w", err)
+	}
+	// Lock the directory: the identity file does not exist on first load and is replaced by rename.
+	dir, err := os.OpenFile(m.Dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("hwid: lock dir: %w", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !replace {
+		if id, err := m.readFile(); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return id, err
+		}
+	}
 	mac, err := m.mac()
 	if err != nil {
 		return nil, err
@@ -226,6 +257,9 @@ func (m *Manager) Generate() (*Identity, error) {
 	}
 	if err := m.save(id); err != nil {
 		return nil, err
+	}
+	if err := dir.Sync(); err != nil {
+		return nil, fmt.Errorf("hwid: sync dir: %w", err)
 	}
 	return id, nil
 }
@@ -291,9 +325,6 @@ func (m *Manager) readFile() (*Identity, error) {
 // save persists "hwid\nsalt" atomically (tmp+rename) with 0600 perms in
 // prod mode.
 func (m *Manager) save(id *Identity) error {
-	if err := os.MkdirAll(m.Dir, m.dirPerm()); err != nil {
-		return fmt.Errorf("hwid: create dir: %w", err)
-	}
 	if m.Prod {
 		// MkdirAll keeps the existing dir's mode; enforce 0700 (NFR-2.3).
 		if err := os.Chmod(m.Dir, 0o700); err != nil {

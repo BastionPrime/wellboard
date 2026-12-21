@@ -97,6 +97,13 @@ func links(body []byte, strict bool) (out []map[string]any, err error) {
 				p["password"] = decoded
 			}
 		}
+		if p["port"] == "" && (p["type"] == "trojan" || p["type"] == "tuic") {
+			u, e := url.Parse(lines[i])
+			if e != nil || strings.HasSuffix(u.Host, ":") || u.Hostname() != p["server"] {
+				return nil, ErrUnknownFormat
+			}
+			p["port"] = "443"
+		}
 		if p["name"] == "" {
 			p["name"] = fmt.Sprintf("%s-%d", p["server"], i+1)
 		}

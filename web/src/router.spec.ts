@@ -31,7 +31,7 @@ globalThis.document = {
 const session = { ready: false, connect: vi.fn() }
 vi.mock('./stores/manager', () => ({ useManager: () => session }))
 async function freshRouter(): Promise<Router> {
-  return (await import('./router')).router
+  return (await import('./router')).createBoardRouter()
 }
 describe('LuCI navigation', () => {
   beforeEach(() => {
@@ -62,7 +62,8 @@ describe('LuCI navigation', () => {
     }
   })
   it('routes all 22 screens and handles missing routes', async () => {
-    const { pages, router } = await import('./router')
+    const { pages, createBoardRouter } = await import('./router')
+    const router = createBoardRouter()
     expect(pages).toHaveLength(22)
     for (const [name] of pages)
       expect(router.resolve('/' + name).name).toBe(name)

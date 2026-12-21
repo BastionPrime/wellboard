@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+umask 077
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { printf 'WellBoard: %s\n' "$1" >&2; exit 1; }
+[ "$#" = 1 ] || fail 'Укажите --verify, --check, --prepare или --install'
+case "$1" in --verify|--check|--prepare|--install) mode=$1;; *) fail 'Неизвестный режим';; esac
+cd -P "$(dirname "$0")"
+uid=$(id -u)
+# Stock OpenWrt BusyBox lacks stat. Read only the fixed fields, never the filename.
+check_entry() {
+    metadata=$(ls -ldn "$1") || return 1
+    read -r entrymode links owner rest <<EOF
+$metadata
+EOF
+    [ "$entrymode" = "$2" ] && [ "$owner" = "$uid" ] && [ -n "$rest" ] &&
+        { [ "$2" = drwx------ ] || [ "$links" = 1 ]; }
+}
+for dir in . ./legacy ./candidate; do
+    if [ ! -d "$dir" ] || [ -L "$dir" ] || ! check_entry "$dir" drwx------; then
+        fail 'Небезопасный каталог комплекта'
+    fi
+done
+for f in ./profile ./legacy/*.apk ./candidate/*.apk; do
+    if [ ! -f "$f" ] || [ -L "$f" ]; then fail 'Файл отсутствует или заменён ссылкой'; fi
+    case "$f" in ./profile) perm=-rwx------;; *) perm=-rw-------;; esac
+    check_entry "$f" "$perm" || fail 'Небезопасный файл комплекта'
+done
+set -- ./profile ./legacy/*.apk ./candidate/*.apk
+[ "$#" = 10 ] || fail 'Неверное количество пакетов'
+sha256sum -c - <<'WB_SUMS' || fail 'Контрольные суммы не совпадают'
+@CHECKSUMS@
+WB_SUMS
+[ "$mode" != --verify ] || exit 0
+[ "$(id -u)" = 0 ] || fail 'Нужны права администратора роутера'
+arch='@ARCH@'
+apk_arch=$(apk --print-arch) || fail 'Не удалось определить архитектуру apk'
+case "$arch:$apk_arch" in
+    aarch64_cortex-a53:aarch64|aarch64_cortex-a53:aarch64_cortex-a53)
+        [ -f /etc/apk/arch ] && [ ! -L /etc/apk/arch ] &&
+            awk -v expected="$arch" 'NR != 1 || $0 != expected { exit 1 } END { if (NR != 1) exit 1 }' /etc/apk/arch ||
+            fail 'Архитектура не совпадает';;
+    *) [ "$apk_arch" = "$arch" ] || fail 'Архитектура не совпадает';;
+esac
+if [ "$mode" = --install ]; then
+    exec ./profile migrate104-recovery-upgrade "$PWD/legacy" "$PWD/candidate"
+fi
+if [ "$mode" = --prepare ]; then
+    exec ./profile migrate104-recovery-stage "$PWD/legacy" "$PWD/candidate"
+fi
+exec ./profile migrate104-recovery-preflight "$PWD/legacy" "$PWD/candidate"

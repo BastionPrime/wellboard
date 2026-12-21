@@ -27,6 +27,10 @@ func (t *Table) GetOrCreate(key string, maker func() C.PacketSender) (C.PacketSe
 	return item.PacketSender, loaded
 }
 
+func (t *Table) RangeSenders(f func(string, C.PacketSender) bool) {
+	t.mapping.Range(func(key string, e *entry) bool { return f(key, e.PacketSender) })
+}
+
 func (t *Table) Delete(key string) {
 	t.mapping.Delete(key)
 }

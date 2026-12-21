@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 type manifestIdentity struct {
@@ -49,7 +48,11 @@ func manifestSnapshot() (uint64, string, []manifestIdentity, bool) {
 	return rev, digest, pending, ok
 }
 
+var routingChange sync.RWMutex
+
 func registerCoreControl(r chi.Router) {
+	r.Post("/v0/server-check", checkManagedServer)
+	r.Post("/v0/probe", probeManaged)
 	r.Get("/v0/config", func(w http.ResponseWriter, r *http.Request) {
 		rev, digest, pending, ok := manifestSnapshot()
 		if !ok {
@@ -60,15 +63,9 @@ func registerCoreControl(r chi.Router) {
 	})
 	r.Put("/v0/config", applyManifest)
 	r.Post("/v0/config/check", applyManifest)
+	r.Post("/v0/connection-close", closeManagedConnection)
 	r.Get("/v0/connections", func(w http.ResponseWriter, r *http.Request) {
-		events := []statistic.ConnectionEvent{}
-		now := time.Now()
-		statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
-			if event, ok := c.Info().Event(now); ok {
-				events = append(events, event)
-			}
-			return true
-		})
+		events := statistic.DefaultManager.ConnectionEvents(r.Context())
 		render.JSON(w, r, map[string]any{"total": len(events), "connections": events})
 	})
 }
@@ -98,6 +95,8 @@ func applyManifest(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(422)
 		return
 	}
+	routingChange.Lock()
+	defer routingChange.Unlock()
 	if r.Method == http.MethodPost {
 		if !executor.CheckManifest(m, data) {
 			w.WriteHeader(422)

@@ -30,15 +30,23 @@ type wireProfile struct {
 		ID      string
 		Devices []string `json:"device_ids"`
 	} `json:"device_groups"`
-	WANs    []struct{ ID, Interface string } `json:"wan_bindings"`
+	WANs          []struct{ ID, Interface string } `json:"wan_bindings"`
+	Subscriptions []struct {
+		ID          string
+		Enabled     bool
+		Unavailable string
+	}
 	Servers []struct {
-		ID       string
-		Disabled bool
-		Binding  string `json:"wan_binding_id"`
+		Subscription string `json:"subscription_id"`
+		ID           string
+		Disabled     bool
+		Missing      bool
+		Binding      string `json:"wan_binding_id"`
 	}
 	Groups []struct {
-		ID      string
-		Members []string `json:"server_ids"`
+		ID, Strategy string
+		Members      []string `json:"server_ids"`
+		Selected     string   `json:"selected_id"`
 	} `json:"server_groups"`
 	Services []struct {
 		ID             string
@@ -197,8 +205,7 @@ func selectors(op string, values []string) []Expr {
 }
 
 // CompileV0 projects WB-03 JSON after model validation (not an input validator).
-// live supplies leases, server health, resolved group strategies, lists and databases.
-// Services and group membership come only from the profile, never from the catalog.
+// Group strategy, membership and explicit choices belong to the profile, not the live catalog.
 func CompileV0(data []byte, live Inventory, s Sources) CompileResult {
 	fail := func(format string, args ...any) CompileResult {
 		return CompileResult{Errors: []string{fmt.Sprintf(format, args...)}}
@@ -231,10 +238,14 @@ func CompileV0(data []byte, live Inventory, s Sources) CompileResult {
 	for _, x := range w.WANs {
 		wan[x.ID] = x.Interface
 	}
+	enabled := map[string]bool{"": true}
+	for _, sub := range w.Subscriptions {
+		enabled[sub.ID] = sub.Enabled && sub.Unavailable == ""
+	}
 	servers := map[string]Endpoint{}
 	for _, x := range w.Servers {
 		ep := s.Servers[x.ID]
-		ep.Available = ep.Available && !x.Disabled
+		ep.Available = ep.Available && enabled[x.Subscription] && !x.Disabled && !x.Missing
 		if x.Binding != "" {
 			ep.WAN = wan[x.Binding]
 			if ep.WAN == "" {
@@ -246,8 +257,18 @@ func CompileV0(data []byte, live Inventory, s Sources) CompileResult {
 	s.Servers = servers
 	groups := map[string]Pool{}
 	for _, g := range w.Groups {
-		pool := s.Groups[g.ID]
-		pool.Members = g.Members
+		pool := Pool{Members: g.Members}
+		switch g.Strategy {
+		case "ordered", "fallback":
+			if g.Selected != "" {
+				return fail("unexpected selection in ordered group %s", g.ID)
+			}
+			pool.Ordered = true
+		case "select":
+			pool.Selected = g.Selected
+		default:
+			pool.Unsupported = g.Strategy
+		}
 		groups[g.ID] = pool
 	}
 	s.Groups = groups

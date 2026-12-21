@@ -157,16 +157,22 @@ func (c *CompileResult) add(r Rule, n *node) {
 		c.NetworkPlan.PreRouting = append(c.NetworkPlan.PreRouting, NetworkRule{id, r.ID, r.When, r.Action, r.Stage == Exempt})
 		return
 	}
-	emit := func(expr, target string) {
+	emit := func(expr string, route outcome) {
+		if len(route.fallback) > 0 {
+			if c.CoreConfig.Fallback == nil {
+				c.CoreConfig.Fallback = make(map[int][]string)
+			}
+			c.CoreConfig.Fallback[len(c.CoreConfig.Rules)] = slices.Clone(route.fallback)
+		}
 		id := fmt.Sprintf("core:%d", len(c.CoreConfig.Rules))
 		c.RuleMap[id] = r.ID
-		c.CoreConfig.Rules = append(c.CoreConfig.Rules, expr+","+target)
+		c.CoreConfig.Rules = append(c.CoreConfig.Rules, expr+","+route.adapter)
 	}
 	predicate := "MATCH"
 	if n != nil {
 		predicate = n.positive
 		if n.uncertain && r.Action.Kind != Direct {
-			emit(logic("NOT", logic("OR", n.positive, n.negative)), "REJECT")
+			emit(logic("NOT", logic("OR", n.positive, n.negative)), outcome{adapter: "REJECT"})
 		}
 	}
 	for _, cc := range keys(routes) {
@@ -177,10 +183,29 @@ func (c *CompileResult) add(r Rule, n *node) {
 		if n != nil {
 			test = logic("AND", predicate, test)
 		}
-		emit(test, routes[cc].adapter)
+		emit(test, routes[cc])
 	}
-	emit(predicate, routes[""].adapter)
+	emit(predicate, routes[""])
 }
+func (c *CompileResult) MatchingIPCategories(ip netip.Addr) ([]string, int) {
+	if !ip.IsValid() || ip.Zone() != "" {
+		return nil, 0
+	}
+	var matched []string
+	checked := 0
+	for tag, match := range c.sources.IPCategories {
+		if match == nil {
+			continue
+		}
+		checked++
+		if match(ip.Unmap()) {
+			matched = append(matched, strings.ToUpper(tag))
+		}
+	}
+	slices.Sort(matched)
+	return matched, checked
+}
+
 func (c *CompileResult) country(a netip.Addr) string {
 	for bits := a.BitLen(); bits >= 0; bits-- {
 		if cc, ok := c.sources.GeoIP[netip.PrefixFrom(a, bits).Masked()]; ok {
@@ -250,6 +275,14 @@ func (c *CompileResult) Simulate(f Flow) Decision {
 			o = r.routes[""]
 		}
 		d.Action = o.action
+		if len(o.fallback) > 0 {
+			name := o.fallback[0]
+			if name == Direct {
+				d.Next = Action{Kind: Direct}
+			} else {
+				d.Next = c.adapters[name]
+			}
+		}
 		d.Available = o.primary
 		d.WAN = o.wan
 		return d

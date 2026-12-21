@@ -165,13 +165,8 @@ func handleUDPToRemote(packet C.UDPPacket, pc C.PacketConn, addr *net.UDPAddr) e
 	return nil
 }
 
-func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSender, key string, oAddrPort netip.AddrPort) {
-	defer func() {
-		sender.Close()
-		_ = pc.Close()
-		closeAllLocalCoon(key)
-		natTable.Delete(key)
-	}()
+func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender *udpSession, oAddrPort netip.AddrPort) {
+	defer sender.finish()
 
 	for {
 		_ = pc.SetReadDeadline(time.Now().Add(udpTimeout))
@@ -197,7 +192,7 @@ func handleUDPToLocal(writeBack C.WriteBack, pc C.PacketConn, sender C.PacketSen
 
 		fromAddrPort = netip.AddrPortFrom(fromAddr, fromAddrPort.Port())
 
-		_, err = writeBack.WriteBack(data, net.UDPAddrFromAddrPort(fromAddrPort))
+		err = sender.reply(writeBack, data, net.UDPAddrFromAddrPort(fromAddrPort))
 		if put != nil {
 			put()
 		}

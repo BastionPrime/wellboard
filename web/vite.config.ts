@@ -11,6 +11,12 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     outDir: 'dist',
+    manifest: 'wellboard.json',
+    cssCodeSplit: false,
+    rollupOptions: {
+      input: ['index.html', 'src/mount.ts'],
+      preserveEntrySignatures: 'strict',
+    },
     sourcemap: false,
   },
   server: {

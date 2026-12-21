@@ -1,0 +1,35 @@
+package artifact
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"sync"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+//go:embed easytier_core.wasm.zst
+var compressed []byte
+
+var once sync.Once
+var core []byte
+
+func Core() []byte {
+	once.Do(func() {
+		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(8<<20))
+		if err != nil {
+			return
+		}
+		defer decoder.Close()
+		data, err := decoder.DecodeAll(compressed, nil)
+		if err != nil {
+			return
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) == SHA256 {
+			core = data
+		}
+	})
+	return core
+}

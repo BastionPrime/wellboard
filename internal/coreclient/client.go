@@ -30,6 +30,10 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	if err != nil {
 		return err
 	}
+	if path == connectionClosePath {
+		// Closing a connection must not replay even on a stale pooled connection.
+		req.GetBody = nil
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -37,6 +41,9 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	}
 	defer res.Body.Close()
 	ok := res.StatusCode/100 == 2
+	if path == "v0/server-check" || path == connectionClosePath {
+		ok = res.StatusCode == http.StatusOK
+	}
 	if path == "v0/config" || path == "v0/config/check" {
 		expected := http.StatusNoContent
 		if method == http.MethodGet {
@@ -64,6 +71,13 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 	return json.Unmarshal(b, out)
 }
 
+func (c *Client) DNSQuery(ctx context.Context, name, kind string, out any) error {
+	if !model.ValidDomain(name) || kind != "A" && kind != "AAAA" {
+		return model.ErrProfile
+	}
+	return c.request(ctx, http.MethodGet, "dns/query?name="+name+"&type="+kind, nil, out)
+}
+
 func (c *Client) Health(ctx context.Context) error {
 	var v struct{ Version string }
 	if e := c.request(ctx, "GET", "version", nil, &v); e != nil {
@@ -77,7 +91,7 @@ func (c *Client) Health(ctx context.Context) error {
 
 func (c *Client) Connections(ctx context.Context) ([]json.RawMessage, error) {
 	var r struct{ Connections []json.RawMessage }
-	err := c.request(ctx, "GET", "connections", nil, &r)
+	err := c.request(ctx, "GET", "v0/connections", nil, &r)
 	return r.Connections, err
 }
 
@@ -215,4 +229,34 @@ func (c *Client) VerifyManifest(ctx context.Context, manifest []byte) error {
 		}
 		previous = got.ManifestIdentity
 	}
+}
+
+func (c *Client) ProbeExits(ctx context.Context, revision uint64) error {
+	if revision == 0 {
+		return ErrManifestUnknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, 17*time.Second)
+	defer cancel()
+	transport := *c.http
+	transport.Timeout = 17 * time.Second
+	probe := Client{http: &transport}
+	var raw json.RawMessage
+	var got struct {
+		ManifestIdentity
+		Tested int `json:"tested"`
+	}
+	if err := probe.request(ctx, http.MethodPost, "v0/probe", nil, &raw); err != nil {
+		return err
+	}
+	if !model.StrictJSON(raw, &got) || !got.ManifestIdentity.valid() || got.Revision != revision || got.Tested < 1 {
+		return ErrManifestMismatch
+	}
+	if err := c.request(ctx, http.MethodGet, "v0/config", nil, &raw); err != nil {
+		return err
+	}
+	var live snapshot
+	if !model.StrictJSON(raw, &live) || !live.valid() || len(live.InFlight) != 0 || live.ManifestIdentity != got.ManifestIdentity {
+		return ErrManifestMismatch
+	}
+	return nil
 }

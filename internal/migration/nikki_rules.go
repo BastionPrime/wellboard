@@ -19,6 +19,10 @@ func (e *NikkiRuleError) Error() string { return fmt.Sprintf("Nikki rule %d: %s"
 // StageNikkiRules builds a separate candidate, never merges into existing policy.
 // A missing terminal rule or an ambiguous conversion invalidates the entire set.
 func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[string]model.RouteAction) (model.Profile, error) {
+	return stageNikkiRules104(base, rows, targets, nil)
+}
+
+func stageNikkiRules104(base model.Profile, rows []nikki.ExternalRule, targets map[string]model.RouteAction, lists map[listUse104]string) (model.Profile, error) {
 	if base.Validate() != nil || len(base.Rules) != 0 || base.DefaultFailover != nil || len(rows) == 0 {
 		return model.Profile{}, fmt.Errorf("need a valid empty routing policy and source rules")
 	}
@@ -30,7 +34,8 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 		fail := func(reason string) (model.Profile, error) {
 			return model.Profile{}, &NikkiRuleError{Index: pos, Reason: reason}
 		}
-		if r.Index != pos || (r.NoResolve && r.Type != "GEOIP") || r.Target == "" || strings.Contains(r.Target, ",") {
+		listID := lists[listUse104{r.Value, r.NoResolve}]
+		if r.Index != pos || (r.NoResolve && r.Type != "GEOIP" && r.Type != "IP-CIDR" && r.Type != "IP-CIDR6" && !(r.Type == "RULE-SET" && listID != "")) || r.Target == "" || strings.Contains(r.Target, ",") {
 			return fail("invalid position or unsupported modifier")
 		}
 		var action model.RouteAction
@@ -64,6 +69,9 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 			return fail("process")
 		}
 		op := ops[r.Type]
+		if r.Type == "RULE-SET" && listID != "" {
+			op = "list"
+		}
 		expected := 2
 		if r.NoResolve {
 			expected++
@@ -77,7 +85,13 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 				return fail("invalid address family or prefix")
 			}
 		}
+		if op == "cidr" && r.NoResolve {
+			op = "cidr_no_resolve"
+		}
 		value := r.Value
+		if op == "list" {
+			value = listID
+		}
 		if op == "geoip" || op == "geosite" {
 			if !model.ValidID(value) {
 				return fail("unsupported category selector")

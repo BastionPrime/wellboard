@@ -4,7 +4,17 @@
     "response": {
       "data": {
         "revision": 1,
-        "drift": false
+        "drift": false,
+        "wan_channels": [
+          {"network":"wan","link":"up","route_ipv4":"matched","tracking":"offline"},
+          {"network":"wanb","link":"up","route_ipv4":"matched","tracking":"online"}
+        ],
+        "subscription_usage": [
+          {"id":"sub-a","observed":1700000000,"upload":"0","download":"1024","total":"2048","expire":1893456000}
+        ],
+        "subscription_checks": [
+          {"id":"sub-a","result":"updated","attempt":1700000000,"success":1700000000,"next":1700003600}
+        ]
       }
     }
   },
@@ -327,6 +337,19 @@
       }
     }
   },
+  "rulesets.refresh": {
+    "request": {
+      "id": "sites",
+      "revision": 1
+    },
+    "response": {
+      "data": {
+        "id": "task_1",
+        "state": "running",
+        "method": "rulesets.refresh"
+      }
+    }
+  },
   "subscriptions.refresh": {
     "request": {
       "id": "sub_1"
@@ -414,7 +437,7 @@
   },
   "connections.close": {
     "request": {
-      "id": "conn_1"
+      "id": "abcdef01-2345-4678-89ab-cdef01234567"
     },
     "response": {
       "data": {
@@ -576,6 +599,33 @@
           "Nikki 2"
         ],
         "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "subscriptions.replace": {
+    "request": {
+      "revision": 1,
+      "name": "Example",
+      "url": "https://example.invalid/sub",
+      "enabled": true,
+      "id": "sub-a"
+    },
+    "response": {
+      "data": {
+        "revision": 2
+      }
+    }
+  },
+  "subscriptions.add": {
+    "request": {
+      "revision": 1,
+      "name": "Example",
+      "url": "https://example.invalid/sub",
+      "enabled": true
+    },
+    "response": {
+      "data": {
+        "revision": 2
       }
     }
   },

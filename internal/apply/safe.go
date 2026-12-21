@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"os"
 	"sync"
@@ -122,6 +123,8 @@ func prepare(c Change, rev uint64) (store.Snapshot, Plan, error) {
 
 type baselineKey struct{}
 type installedKey struct{}
+type rebindKey struct{}
+type rebindPreviousKey struct{}
 
 // Bootstrap records an already running, verified baseline, never a draft.
 func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
@@ -169,6 +172,37 @@ func (m *SafeManager) Restore(base uint64, steps int, actor string) (Status, err
 
 // automatic is for trusted scheduler updates only. No request context owns the timer.
 func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, error) {
+	return m.begin(base, c, automatic, "", "")
+}
+
+// Rebind advances only the head revision, preserving the user's rollback history.
+func (m *SafeManager) Rebind(base uint64, p Plan, previous, digest string) (Status, error) {
+	if _, err := hex.DecodeString(previous); err != nil || len(previous) != 64 || previous == digest {
+		return m.Status(), ErrRevision
+	}
+	if _, err := hex.DecodeString(digest); err != nil || len(digest) != 64 {
+		return m.Status(), ErrRevision
+	}
+	return m.begin(base, Change{Plan: p, Reason: "dhcp_rebind", Initiator: "manager"}, true, previous, digest)
+}
+
+func (m *SafeManager) captureBindings(ctx context.Context, p Plan, digest string) (*map[string]string, error) {
+	provider, ok := m.runtime.(interface {
+		CaptureBindings(context.Context, Plan, string) (map[string]string, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	values, err := provider.CaptureBindings(ctx, p, digest)
+	if err != nil || values == nil {
+		return nil, err
+	}
+	bindings := maps.Clone(values)
+	return &bindings, ctx.Err()
+}
+
+func (m *SafeManager) begin(base uint64, c Change, automatic bool, previous, rebindSHA string) (Status, error) {
+	rebind := rebindSHA != ""
 	if !m.mu.TryLock() {
 		return m.Status(), ErrBusy
 	}
@@ -184,6 +218,9 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		return m.Status(), ErrBusy
 	}
 	if j.History[0].Revision != base || base >= (1<<53)-2 {
+		return m.Status(), ErrRevision
+	}
+	if rebind && (j.History[0].Digest != store.Digest(c.Profile) || !maps.Equal(j.History[0].Sources, c.Sources)) {
 		return m.Status(), ErrRevision
 	}
 	var nonce [16]byte
@@ -204,7 +241,10 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 	}
 	err = m.vault.Stage(s, p.Profile, c.Blobs, j.History)
 	if err == nil {
-		err = m.runtime.Validate(check, p)
+		err = m.runtime.Validate(context.WithValue(check, rebindKey{}, rebindSHA), p)
+	}
+	if err == nil && rebind {
+		j.RebindBindings, err = m.captureBindings(check, p, rebindSHA)
 	}
 	if err == nil {
 		err = check.Err()
@@ -216,6 +256,7 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 
 	j.RollbackRevision, j.RollbackBase = 0, 0
 	j.Pending = true
+	j.RebindSHA256 = rebindSHA
 	j.Transaction = id
 	j.CandidateID = s.ID
 	j.StartedAt = m.Status().StartedAt
@@ -235,6 +276,8 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 	ctx, stop := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stop()
 	m.state("APPLYING")
+	ctx = context.WithValue(ctx, rebindPreviousKey{}, previous)
+	ctx = context.WithValue(ctx, rebindKey{}, rebindSHA)
 	ctx = context.WithValue(ctx, installedKey{}, new(coreclient.ManifestIdentity))
 	err = m.runtime.Install(ctx, p)
 	if err == nil && ctx.Err() == nil {
@@ -254,7 +297,7 @@ func (m *SafeManager) Begin(base uint64, c Change, automatic bool) (Status, erro
 		return m.Status(), err
 	}
 	if automatic {
-		err = m.commit(j)
+		err = m.commit(j, rebind)
 	} else {
 		m.state("WAITING_CONFIRMATION")
 		m.timer = time.AfterFunc(time.Until(*m.Status().Deadline), func() {
@@ -303,12 +346,16 @@ func (m *SafeManager) finish(s Status, confirm bool) error {
 	if !confirm {
 		return m.rollback(j)
 	}
-	return m.commit(j)
+	return m.commit(j, false)
 }
 
-func (m *SafeManager) commit(j store.Journal) error {
+func (m *SafeManager) commit(j store.Journal, rebind bool) error {
 	next := j
-	next.History = append([]store.Snapshot{m.pending}, j.History...)
+	history := j.History
+	if rebind {
+		history = history[1:]
+	}
+	next.History = append([]store.Snapshot{m.pending}, history...)
 	if len(next.History) > 6 {
 		next.History = next.History[:6]
 	}
@@ -316,6 +363,8 @@ func (m *SafeManager) commit(j store.Journal) error {
 		return errors.Join(err, m.rollback(j))
 	}
 	next.Pending = false
+	next.RebindSHA256 = ""
+	next.RebindBindings = nil
 	next.Result = "COMMITTED"
 	next.CompletedAt = time.Now().UTC()
 	if err := m.vault.Write(next); err != nil {
@@ -326,8 +375,13 @@ func (m *SafeManager) commit(j store.Journal) error {
 		}
 		return errors.Join(err, m.rollback(j))
 	}
+	if !rebind && len(j.History) == len(next.History) {
+		// Reclamation must never undo a durable commit. Ambiguous history
+		// leaves old files in place rather than risking a broken restore.
+		_ = m.vault.RetireSources(j.History[len(j.History)-1], next.Transaction)
+	}
 	m.state(next.Result)
-	return m.vault.Collect(next.History)
+	return m.collectAfterDecision(next.History)
 }
 
 func (m *SafeManager) emergency(cause error) error {
@@ -358,6 +412,30 @@ func (m *SafeManager) rollback(j store.Journal) error {
 	if err != nil {
 		return m.emergency(err)
 	}
+	if j.RebindSHA256 != "" {
+		if verifier, ok := m.runtime.(interface {
+			VerifyRebindRecovery(context.Context, Plan, string, *map[string]string) (string, error)
+		}); ok {
+			digest, e := verifier.VerifyRebindRecovery(ctx, p, j.RebindSHA256, j.RebindBindings)
+			if e != nil {
+				return m.emergency(e)
+			}
+			raw, e := hex.DecodeString(digest)
+			if e != nil || len(raw) != 32 || hex.EncodeToString(raw) != digest {
+				return m.emergency(ErrRevision)
+			}
+			bindings, e := m.captureBindings(ctx, p, digest)
+			if e != nil {
+				return m.emergency(e)
+			}
+			if j.RebindBindings != nil && bindings == nil {
+				return m.emergency(ErrRevision)
+			}
+			j.RebindBindings = bindings
+			j.RebindSHA256 = digest
+		}
+		ctx = context.WithValue(ctx, rebindKey{}, j.RebindSHA256)
+	}
 	if err = m.vault.Stage(restored, p.Profile, nil, j.History); err != nil {
 		return m.emergency(err)
 	}
@@ -378,6 +456,8 @@ func (m *SafeManager) rollback(j store.Journal) error {
 		return m.emergency(err)
 	}
 	j.Pending = false
+	j.RebindSHA256 = ""
+	j.RebindBindings = nil
 	j.History[0] = restored
 	j.Result = "ROLLED_BACK"
 	j.CompletedAt = time.Now().UTC()
@@ -388,7 +468,16 @@ func (m *SafeManager) rollback(j store.Journal) error {
 	st.ProfileID, st.Revision = restored.ID, restored.Revision
 	m.status.Store(&st)
 	m.state(j.Result)
-	return m.vault.Collect(j.History)
+	return m.collectAfterDecision(j.History)
+}
+
+func (m *SafeManager) collectAfterDecision(history []store.Snapshot) error {
+	err := m.vault.Collect(history)
+	if errors.Is(err, store.ErrRuleCleanupDeferred) {
+		log.Print("wellboard: obsolete rule list cleanup deferred; retry on next collection")
+		return nil
+	}
+	return err
 }
 
 func (m *SafeManager) Recover() error {
@@ -424,5 +513,5 @@ func (m *SafeManager) Recover() error {
 	if err = m.vault.Check(j.History[:1]); err != nil {
 		return m.emergency(err)
 	}
-	return m.vault.Collect(j.History)
+	return m.collectAfterDecision(j.History)
 }

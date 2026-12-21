@@ -30,7 +30,7 @@ import (
 func TestHelperSocket(t *testing.T) {
 	bin := os.Getenv("WB_HELPER_TEST_BIN")
 	if bin == "" {
-		t.Skip("set WB_HELPER_TEST_BIN to go test -c output for cmd/profile-helper")
+		t.Skip("set WB_HELPER_TEST_BIN to go test -c output for internal/profilecmd")
 	}
 	dir := t.TempDir()
 	old := C.Path.HomeDir()
@@ -114,7 +114,7 @@ func TestHelperSocket(t *testing.T) {
 	go server.Serve(l)
 	defer server.Close()
 	cmd := exec.Command(bin, "-test.run=^Test(Extended|CoreRollback)$", "-test.v")
-	cmd.Dir = "../../../cmd/profile-helper"
+	cmd.Dir = "../../../internal/profilecmd"
 	cmd.Env = append(os.Environ(), "WB_TEST_HOME="+dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

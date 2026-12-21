@@ -3,18 +3,36 @@ START=18
 STOP=89
 USE_PROCD=1
 NET=/usr/share/wellboard/network
+. /usr/share/wellboard/runtime.sh
 
 start_service() {
     local enabled plan
+    if ! vpn_start_confirmed; then
+        [ "$action" = boot ] || [ -n "${BOOT:-}" ] || return 1
+        vpn_recover_boot || { logger -t wellboard 'unconfirmed startup blocked'; return 1; }
+        logger -t wellboard 'unconfirmed startup reverted'
+        return 0
+    fi
+    vpn_migration_allows_start "$action" || return 1
     config_load wellboard
     config_get_bool enabled main enabled 0
     [ "$enabled" = 1 ] || return 0
     config_get_bool enabled core enabled 0
     [ "$enabled" = 1 ] || return 0
     config_get plan main plan /etc/wellboard/network.json
-    "$NET" guard "$plan" || return 1
-    if [ -z "$BOOT" ] && ubus -t 1 wait_for network.interface; then
-        /etc/init.d/wellboard-core restart
+    if [ "$action" = boot ] || [ -n "$BOOT" ]; then
+        "$NET" boot-guard "$plan" || return 1
+    else
+        "$NET" guard "$plan" || return 1
+    fi
+    if [ "$action" != boot ] && [ -z "$BOOT" ] && ubus -t 1 wait_for network.interface; then
+        # vpn_on already requires an empty instance list. rc.common restart
+        # would issue a service delete even on the first start.
+        if [ "$action" = vpn_on ]; then
+            /etc/init.d/wellboard-core start
+        else
+            /etc/init.d/wellboard-core restart
+        fi
     fi
 }
 
@@ -34,6 +52,294 @@ stop_service() {
     "$NET" hold
     /etc/init.d/wellboard-core stop
 }
+
+extra_command "vpn_on" "Start VPN and save only after verifying the active profile"
+extra_command "vpn_off" "Disable VPN and restore normal routing (unlike protected stop)"
+
+vpn_off() (
+    local changes enabled stage
+    [ "$#" = 0 ] || return 1
+    umask 077
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] || { echo 'wellboard: pending UCI changes' >&2; return 1; }
+    enabled=$(uci -q get wellboard.main.enabled) || return 1
+    vpn_stop_preflight || return $?
+    case "$enabled" in
+        1)
+            stage=$(mktemp -d /tmp/wb-off.XXXXXX) || return 1
+            trap 'rm -rf "$stage"' EXIT
+            uci -t "$stage" set wellboard.main.enabled=0 || return 1
+            uci -t "$stage" commit wellboard || return 1;;
+        0) :;;
+        *) return 1;;
+    esac
+    [ "$(uci -q get wellboard.main.enabled)" = 0 ] || return 1
+    if [ "${action:-}" = vpn_off ]; then
+        vpn_stop_runtime requested || return 1
+    else
+        vpn_stop_runtime || return 1
+    fi
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] && [ "$(uci -q get wellboard.main.enabled)" = 0 ] || return 1
+    if ! vpn_start_confirmed; then vpn_finish_pending 0 || return 1; fi
+    clear_stopped_trials || return 1
+    vpn_no_trial
+)
+
+# Only called under the service lock, after checking UCI, procd and verify-off.
+clear_stopped_trials() {
+    local dir
+    [ ! -L /var/run/wellboard ] || return 1
+    for dir in /var/run/wellboard/trial.??????; do
+        [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        case "${dir##*/}" in trial.*[!a-zA-Z0-9]*) continue;; esac
+        [ -f "$dir/armed" ] || [ -f "$dir/committing" ] || continue
+        rm -rf "$dir" || return 1
+    done
+    return 0
+}
+
+vpn_stop_preflight() {
+    local services owned
+    services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
+    owned=$(printf '%s\n' "$services" | jq -er '
+        if type != "object" then error("invalid services") else
+        (.["wellboard-core"].instances // {}) | [.core,.manager] |
+        map(select(.running == true) | .pid | select(type == "number" and . > 0 and . == floor)) |
+        join(" ") end') || return 1
+    vpn_runtime_clear "$owned"
+}
+
+vpn_stop_runtime() (
+    local services tries limit cleared
+    limit=4
+    cleared=0
+    if [ "${1:-}" = requested ]; then
+        limit=9
+        vpn_still_disabled || return 1
+    fi
+    services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
+    if ! printf '%s\n' "$services" | jq -e '.=={}' >/dev/null; then
+        # Do not inherit the parent's procd lock when stopping a separate service.
+        /etc/init.d/wellboard-core stop 1000>&- || return 1
+    fi
+    tries=0
+    while :; do
+        services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
+        if [ "${1:-}" = requested ]; then vpn_still_disabled || return 1; fi
+        if vpn_service_empty "$services"; then
+            cleared=1
+            if vpn_runtime_clear ""; then break; fi
+        elif [ "$cleared" = 1 ]; then
+            return 1
+        fi
+        tries=$((tries+1))
+        [ "$tries" -lt "$limit" ] || return 1
+        sleep 1 || return 1
+    done
+    if [ "${1:-}" = requested ]; then vpn_still_disabled || return 1; fi
+    "$NET" remove || return 1
+    "$NET" verify-off || return 1
+    if [ "${1:-}" = requested ]; then vpn_still_disabled || return 1; fi
+    vpn_service_stopped
+)
+
+vpn_ready() {
+    local services pid journal
+    journal=/etc/wellboard/profiles/journal.json
+    [ -s "$journal" ] && [ -s /var/run/wellboard/manager.ready ] || return 1
+    pid=$(cat /var/run/wellboard/manager.ready) || return 1
+    services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
+    printf '%s\n' "$services" | jq -e --arg pid "$pid" '
+        .["wellboard-core"].instances | .manager.running == true and
+        (.manager.pid | tostring) == $pid and .core.running == true' >/dev/null || return 1
+    curl -fsS -m 1 --unix-socket /var/run/wellboard/core.sock http://localhost/version 2>/dev/null |
+        jq -e '.version | type=="string" and length>0' >/dev/null || return 1
+    "$NET" status | jq -e --slurpfile j "$journal" '
+        ($j|length)==1 and $j[0].Pending==false and
+        ($j[0].Result=="COMMITTED" or $j[0].Result=="ROLLED_BACK") and
+        .revision>0 and .revision==$j[0].History[0].Revision and
+        .guards_ready==true and .drift==false' >/dev/null
+}
+
+# rc.common takes the service lock before dispatch. The detached recovery
+# process must have a separate lock description and only own its own trial.
+EXTRA_COMMANDS="${EXTRA_COMMANDS} recover_trial"
+recover_trial() (
+    local stage dir marker enabled snapshot changes
+    [ "$#" = 1 ] || return 1
+    case "$1" in trial.[a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9]) :;; *) return 1;; esac
+    stage=/var/run/wellboard/"$1"
+    [ ! -L /var/run/wellboard ] && [ ! -L "$stage" ] || return 1
+    [ -e "$stage" ] || return 0
+    [ -d "$stage" ] || return 1
+    for dir in /var/run/wellboard/trial.??????; do
+        [ "$dir" = "$stage" ] || return 1
+    done
+    marker=''
+    for dir in armed committing; do
+        [ ! -L "$stage/$dir" ] || return 1
+        [ -e "$stage/$dir" ] || continue
+        [ -f "$stage/$dir" ] && [ -z "$marker" ] || return 1
+        marker=$dir
+    done
+    if [ -n "$marker" ]; then
+        changes=$(uci -q changes wellboard) || return 1
+        [ -z "$changes" ] || return 1
+        enabled=$(uci -q get wellboard.main.enabled) || return 1
+        case "$marker:$enabled" in
+            armed:0|committing:0) snapshot=original;;
+            committing:1) snapshot=expected;;
+            *) return 1;;
+        esac
+        [ -s "$stage/$snapshot" ] && [ ! -L "$stage/$snapshot" ] || return 1
+        umask 077
+        uci -q export wellboard >"$stage/current" || return 1
+        cmp -s "$stage/current" "$stage/$snapshot" || return 1
+        vpn_off || { logger -t wellboard 'trial rollback not verified'; return 1; }
+    fi
+    rm -rf "$stage" || return 1
+    logger -t wellboard 'interrupted trial recovered'
+)
+
+vpn_save_pending() (
+    local file
+    vpn_start_confirmed || return 1
+    umask 077
+    file=$(mktemp "$WB_START_MARKER.XXXXXX") || return 1
+    trap 'rm -f "$file"' EXIT
+    (cd "$1" && sha256sum original expected) >"$file" || return 1
+    mv "$file" "$WB_START_MARKER" || return 1
+    sync
+)
+
+vpn_matches_pending() (
+    local changes exported hash name
+    [ -f "$WB_START_MARKER" ] && [ ! -L "$WB_START_MARKER" ] || return 1
+    case "$1" in 0) name=original;; 1) name=expected;; *) return 1;; esac
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] && [ "$(uci -q get wellboard.main.enabled)" = "$1" ] || return 1
+    umask 077
+    exported=$(mktemp /tmp/wb-current.XXXXXX) || return 1
+    trap 'rm -f "$exported"' EXIT
+    uci -q export wellboard >"$exported" || return 1
+    hash=$(sha256sum "$exported") || return 1
+    awk -v key="$name" -v hash="${hash%% *}" '
+        NF!=2 || length($1)!=64 || $1~/[^0-9a-f]/ || $2!=(NR==1?"original":"expected") {bad=1}
+        $2==key && $1==hash {matched=1}
+        END {exit (bad || !matched || NR!=2)}' "$WB_START_MARKER"
+)
+
+vpn_finish_pending() {
+    vpn_matches_pending "$1" || return 1
+    sync || return 1
+    rm -f "$WB_START_MARKER" || return 1
+    sync
+}
+
+vpn_recover_boot() (
+    local enabled save
+    enabled=$(uci -q get wellboard.main.enabled) || return 1
+    vpn_matches_pending "$enabled" || return 1
+    if [ "$enabled" = 1 ]; then
+        umask 077
+        save=$(mktemp -d /tmp/wb-boot.XXXXXX) || return 1
+        trap 'rm -rf "$save"' EXIT
+        uci -t "$save" set wellboard.main.enabled=0 || return 1
+        vpn_matches_pending 1 || return 1
+        uci -t "$save" commit wellboard || return 1
+    fi
+    vpn_finish_pending 0
+)
+
+vpn_commit_trial() {
+    local stage guard changes
+    stage=$1 guard=$2
+    [ -f "$stage/committing" ] && [ -s "$stage/expected" ] || return 1
+    vpn_ready || return 1
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] || return 1
+    uci -q export wellboard >"$stage/current" || return 1
+    cmp -s "$stage/current" "$stage/original" || return 1
+    uci -q -t "$stage/save" export wellboard >"$stage/current" || return 1
+    cmp -s "$stage/current" "$stage/expected" || return 1
+    vpn_migration_allows_start vpn_on || return 1
+    vpn_save_pending "$stage" || return 1
+    vpn_matches_pending 0 || return 1
+    kill -0 "$guard" 2>/dev/null || return 1
+    uci -t "$stage/save" commit wellboard || return 1
+    uci -q export wellboard >"$stage/current" || return 1
+    cmp -s "$stage/current" "$stage/expected" || return 1
+    [ "$(uci -q get wellboard.main.enabled)" = 1 ] && vpn_ready || return 1
+    vpn_finish_pending 1
+}
+
+vpn_on() (
+    local changes stage services plan tried tries
+    [ "$#" = 0 ] || return 1
+    vpn_migration_allows_start vpn_on || return 1
+    umask 077
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] && [ "$(uci -q get wellboard.main.enabled)" = 0 ] || return 1
+    [ "$(uci -q get wellboard.core.enabled)" = 1 ] || return 1
+    [ -z "$(uci -q get wellboard.core.profile)" ] || return 1
+    plan=$(uci -q get wellboard.main.plan) || return 1
+    [ "$plan" = /etc/wellboard/network.json ] || return 1
+    [ "$(uci -q get wellboard.main.baseline)" = /etc/wellboard/baseline.json ] || return 1
+    services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
+    vpn_service_empty "$services" || return 1
+    vpn_runtime_clear "" || return 1
+    "$NET" verify-off || return 1
+    "$NET" check "$plan" || {
+        case $? in
+            43) return 43;;
+            44) return 44;;
+            45) return 45;;
+            46) return 46;;
+            *) return 1;;
+        esac
+    }
+    command -v setsid >/dev/null || return 1
+    mkdir -p /var/run/wellboard || return 1
+    vpn_no_trial || return 1
+    stage=$(mktemp -d /var/run/wellboard/trial.XXXXXX) || return 1
+    tried=0
+    trap 'case "$tried" in
+        0) rm -rf "$stage";;
+        1|2) recover_trial "${stage##*/}" || logger -t wellboard "rollback not verified";;
+    esac' EXIT
+    trap 'exit 1' INT TERM HUP
+    mkdir "$stage/save" || return 1
+    uci -q export wellboard >"$stage/wellboard" || return 1
+    cp "$stage/wellboard" "$stage/original" || return 1
+    uci -c "$stage" -t "$stage/save" set wellboard.main.enabled=1 || return 1
+    uci -c "$stage" -t "$stage/save" commit wellboard || return 1
+    uci -q -c "$stage" -t "$stage/save" export wellboard >"$stage/expected" || return 1
+    [ -s "$stage/expected" ] || return 1
+    rm -f /var/run/wellboard/manager.ready || return 1
+    setsid /etc/init.d/wellboard recover_trial "${stage##*/}" 1000>&- </dev/null >/dev/null 2>&1 &
+    local guard=$!
+    kill -0 "$guard" 2>/dev/null || return 1
+    : >"$stage/armed" || return 1
+    tried=1
+    (export UCI_CONFIG_DIR="$stage"; start) || return 1
+    tries=0
+    until vpn_ready; do
+        tries=$((tries+1))
+        [ "$tries" -lt 6 ] || return 1
+        sleep 1 || return 1
+    done
+    changes=$(uci -q changes wellboard) || return 1
+    [ -z "$changes" ] || return 1
+    uci -q export wellboard | cmp - "$stage/original" || return 1
+    uci -t "$stage/save" set wellboard.main.enabled=1 || return 1
+    kill -0 "$guard" 2>/dev/null || return 1
+    mv "$stage/armed" "$stage/committing" || return 1
+    tried=2
+    vpn_commit_trial "$stage" "$guard" || return 1
+    rm -f "$stage/committing" || return 1
+    tried=0
+)
 
 reload_service() {
     stop && start

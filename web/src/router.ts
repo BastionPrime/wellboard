@@ -87,14 +87,17 @@ export const routes: RouteRecordRaw[] = [
     component: { render: () => null },
   },
 ]
-export const router = createRouter({
-  history: createWebHashHistory(),
-  routes,
-  scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
-})
-router.beforeEach(async (to) => {
-  const m = useManager()
-  if (!m.ready) await m.connect()
-  if (to.hash || Object.keys(to.query).length)
-    return { path: to.path, replace: true }
-})
+export function createBoardRouter() {
+  const router = createRouter({
+    history: createWebHashHistory(),
+    routes,
+    scrollBehavior: (_to, _from, saved) => saved || { top: 0 },
+  })
+  router.beforeEach(async (to) => {
+    const m = useManager()
+    if (!m.ready) await m.connect()
+    if (to.hash || Object.keys(to.query).length)
+      return { path: to.path, replace: true }
+  })
+  return router
+}

@@ -15,6 +15,6 @@ for arch do
     target "$arch"
     echo "==> $arch GOARCH=$GOARCH GOARM=${GOARM:-} GOMIPS=${GOMIPS:-}"
     go build -mod=readonly -trimpath -ldflags "$flags" -o ".build/wellboard-$arch" ./cmd/wellboard-v0
-    go build -mod=readonly -trimpath -ldflags "$flags" -o ".build/profile-$arch" ./cmd/profile-helper
+    ln -sf "wellboard-$arch" ".build/profile-$arch"
     ./core/build-wellboard.sh "$arch"
 done

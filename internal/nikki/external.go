@@ -1,7 +1,7 @@
 // Package nikki rules: read-only access to the active mihomo/nikki
 // rule set (read-only, never written).
 //
-// The ONLY entry point is LoadExternalRules, which parses the nikki
+// LoadExternalRules reads the Nikki
 // runtime config (/etc/nikki/run/config.yaml — the exact file mihomo
 // reads) and returns its `rules:` lines as structured records. The
 // package NEVER writes: no file in /etc/nikki is opened for writing
@@ -58,9 +58,17 @@ func LoadExternalRules() ([]ExternalRule, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("read %s: %w", RunConfigPath, err)
 	}
+	rules, names, err := ParseExternalRules(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", RunConfigPath, err)
+	}
+	return rules, names, nil
+}
+
+func ParseExternalRules(data []byte) ([]ExternalRule, []string, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, nil, fmt.Errorf("parse %s: %w", RunConfigPath, err)
+		return nil, nil, err
 	}
 	raw, ok := doc["rules"].([]any)
 	if !ok {

@@ -87,9 +87,10 @@ type Endpoint struct {
 	Country, WAN, Adapter string
 }
 type Pool struct {
-	Selected string
-	Members  []string
-	Ordered  bool
+	Unsupported string
+	Selected    string
+	Members     []string
+	Ordered     bool
 }
 type Geography struct {
 	Routes  map[string]Action
@@ -120,13 +121,13 @@ type Trace struct {
 	Matched, Failed, Unknown []string
 }
 type Decision struct {
-	RuleID, Country, WAN string
-	IP                   netip.Addr
-	Primary, Action      Action
-	Available            bool
-	Failover             []Action
-	Trace                []Trace
-	Warnings             []string
+	RuleID, Country, WAN  string
+	IP                    netip.Addr
+	Primary, Action, Next Action
+	Available             bool
+	Failover              []Action
+	Trace                 []Trace
+	Warnings              []string
 }
 type NetworkRule struct {
 	ID, RuleID string
@@ -144,7 +145,8 @@ type NetworkPlan struct {
 	PolicyRoutes map[string]string
 }
 type CoreConfig struct {
-	Rules []string `yaml:"rules" json:"rules"`
+	Rules    []string         `yaml:"rules" json:"rules"`
+	Fallback map[int][]string `yaml:"-" json:"-"`
 }
 type CompileResult struct {
 	CoreConfig                 CoreConfig

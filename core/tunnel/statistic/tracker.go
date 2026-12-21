@@ -22,6 +22,10 @@ type Tracker interface {
 }
 
 type TrackerInfo struct {
+	transport       pathKey
+	SocketInterface string `json:"-"`
+	InterfaceSource string `json:"-"`
+	FailureReason   string `json:"-"`
 	*C.RouteInfo
 	ActualServer  string       `json:"actual_server,omitempty"`
 	Reason        string       `json:"reason,omitempty"`
@@ -120,7 +124,7 @@ func (tt *tcpTracker) Upstream() any {
 	return tt.Conn
 }
 
-func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool) *tcpTracker {
+func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool, cause ...string) *tcpTracker {
 	metadata.RemoteDst = conn.RemoteDestination()
 
 	t := &tcpTracker{
@@ -150,6 +154,13 @@ func NewTCPTracker(conn C.Conn, manager *Manager, metadata *C.Metadata, rule C.R
 
 	if rule != nil {
 		t.TrackerInfo.RecordRoute(rule)
+		if t.RouteInfo != nil {
+			t.SocketInterface, t.InterfaceSource = tcpTransport(conn)
+			t.transport = transportKey(conn)
+		}
+		if t.Failover != "" && len(cause) > 0 {
+			t.FailureReason = cause[0]
+		}
 	}
 
 	manager.Join(t)
@@ -211,7 +222,7 @@ func (ut *udpTracker) Upstream() any {
 	return ut.PacketConn
 }
 
-func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool) *udpTracker {
+func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, rule C.Rule, uploadTotal int64, downloadTotal int64, pushToManager bool, cause ...string) *udpTracker {
 	metadata.RemoteDst = conn.RemoteDestination()
 
 	ut := &udpTracker{
@@ -241,6 +252,14 @@ func NewUDPTracker(conn C.PacketConn, manager *Manager, metadata *C.Metadata, ru
 
 	if rule != nil {
 		ut.TrackerInfo.RecordRoute(rule)
+		if ut.RouteInfo != nil {
+			if path, ok := N.FindUpstream[udpTransport](conn, nil); ok {
+				ut.transport = udpKey(path.UDPTransport())
+			}
+		}
+		if ut.Failover != "" && len(cause) > 0 {
+			ut.FailureReason = cause[0]
+		}
 	}
 
 	manager.Join(ut)

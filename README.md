@@ -4,16 +4,49 @@
 требует `wellboard-core` той же версии из `core/`. Интеграция LuCI —
 `luci-app-wellboard`. Внешний пакет Nikki не нужен. GPL-3.0-only.
 Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
-`make manifest` собирает 15 ELF и записывает `dist/manifest.json`.
-Пример упаковки из корня проекта:
+`make manifest` собирает по два ELF на архитектуру и записывает `dist/manifest.json`.
+В пакете `wellboard` — ссылка на `profile`: обработчик запускается отдельным процессом по прежнему пути `/usr/libexec/wellboard/profile`. `cmd/profile-helper` остаётся отдельной точкой входа для инструментов разработки.
+## Кандидат для Banana Pi BPI-R4
+
+Целевая платформа: OpenWrt 25.12.6, mediatek/filogic, `aarch64_cortex-a53`.
+В комплекте 1.0.5-r127 три APK и скрипт установки. Интерфейс открывается
+через LuCI → Службы → WellBoard. Отдельный веб-порт не нужен.
+
+Это предварительная версия для испытаний. Установщик не переносит работающую
+Nikki автоматически. Не запускайте его поверх действующего перехвата трафика.
+Перенос правил и подписок, резервная копия и проверка возврата на прежнюю
+конфигурацию выполняются отдельно. Посторонние пакеты для отката не входят
+в публичный комплект. Полная совместимость всех правил Nikki не подтверждена.
+
+Сборка из корня проекта (после установки зависимостей сборки):
 
 ```sh
-arch=x86_64
-for pkg in wellboard wellboard-core luci-app-wellboard; do
-  scripts/package-ipk.sh "$pkg" "$(cat VERSION)" "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
-  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 1 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+arch=aarch64_cortex-a53
+make verify-versions
+./scripts/cross-compile.sh "$arch"
+for pkg in wellboard-core wellboard luci-app-wellboard; do
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 127 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
 done
 ```
+
+Для OpenWrt 25.12 с APK после упаковки всех трёх компонентов в `dist/`
+появляется `install-wellboard-<версия>-r<номер>-<архитектура>.sh`. Берите
+установщик только из доверенной сборки: APK не подписаны, контрольные суммы
+в установщике выявляют подмену файлов, но не подтверждают его происхождение.
+Скопируйте скрипт и три APK в один закрытый каталог. Зависимости OpenWrt
+должны быть установлены заранее. Для обновления сначала выключите клиент в LuCI.
+
+```sh
+sh ./install-wellboard-1.0.5-r127-aarch64_cortex-a53.sh --check
+sh ./install-wellboard-1.0.5-r127-aarch64_cortex-a53.sh --install
+```
+
+Проверка рассчитывает место на общем корневом разделе по распакованным
+размерам, добавляет 4 КиБ на элемент и 8 МиБ резерва. При обновлении место
+старой версии не вычитается. `--check` не устанавливает пакеты. `--install`
+повторяет проверку после симуляции и передаёт три файла одной команде `apk`.
+Прямой `apk add` обходит эту проверку. Она не резервирует блоки от других
+процессов, не проверяет свободные inode и не гарантирует откат при сбое записи.
 
 Автоперехват выключен. До включения `wellboard.main.enabled` нужны
 `/etc/wellboard/network.json` (план начальной защиты v1, см. `openwrt/tests/plan.json`),
@@ -133,7 +166,8 @@ OpenWrt 23.05 / 24.10 / snapshot; mihomo v1.19.31; nikki main
 
 ```
 cmd/wellboard-v0/ Manager (serve, version, CLI)
-cmd/profile-helper/ profile compiler
+internal/profilecmd/ profile compiler
+cmd/profile-helper/ standalone compiler entry point
 core/             WellBoard Core
 internal/api/     HTTP handlers: REST CRUD, apply/rollback, export/import, monitoring
 internal/generator/  state → mihomo profile YAML (rule injection guarded)

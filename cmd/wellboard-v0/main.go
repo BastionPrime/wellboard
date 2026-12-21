@@ -13,14 +13,18 @@ import (
 	"github.com/wellboard/wellboard/internal/cli"
 	c "github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/coreclient"
+	"github.com/wellboard/wellboard/internal/hwid"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/netclient"
+	"github.com/wellboard/wellboard/internal/profilecmd"
 	"github.com/wellboard/wellboard/internal/store"
+	"github.com/wellboard/wellboard/internal/subscription"
 	"github.com/wellboard/wellboard/internal/telemetry"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -31,10 +35,10 @@ const runtimeDir = "/var/run/wellboard"
 const socket = runtimeDir + "/manager.sock"
 
 func manager(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages) (*api.Manager, error) {
- return managerAt(access, v, rt, resolve, pages, 0)
+	return managerAt(access, v, rt, resolve, pages, 0, nil)
 }
 
-func managerAt(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages, base uint64) (*api.Manager, error) {
+func managerAt(access c.Access, v store.Vault, rt apply.Runtime, resolve func(context.Context, model.Profile) (apply.Change, error), pages *telemetry.Pages, base uint64, watcher *dhcpWatcher) (*api.Manager, error) {
 	if rt == nil || resolve == nil {
 		return nil, errors.New("runtime unavailable")
 	}
@@ -45,6 +49,24 @@ func managerAt(access c.Access, v store.Vault, rt apply.Runtime, resolve func(co
 	adapter := apply.Adapter[model.Profile, model.ApplyTransaction]{Manager: sm, Resolve: resolve}
 	m := api.NewManager(access, adapter)
 	m.EnableNikki(v)
+	m.EnableSubscriptions(v, &subscription.Updater{
+		Fetcher:     subscription.NewClient(version),
+		HWIDManager: hwid.NewManager(filepath.Dir(v.Root), true),
+	})
+	if local, ok := rt.(apply.Local); ok && local.Core != nil {
+		if watcher != nil {
+			*watcher = dhcpWatcher{runtime: local, manager: sm, api: m, prove: proveDHCP, snapshot: snapshotDHCP}
+		}
+		if err := m.Register("servers.check", &serverCheck{manager: sm, lookup: local.Verified.Lookup, probe: local.Core.CheckServer, slots: make(chan struct{}, 2)}); err != nil {
+			return nil, err
+		}
+		if err := m.Register("diagnostics.run", newSystemChecks(sm, local, m.SubscriptionChecks, filepath.Dir(v.Root))); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.Register("routes.explain", &routeForecast{manager: sm, invoke: invoke}); err != nil {
+		return nil, err
+	}
 	if err := m.Register("config.validate", profileValidator{}); err != nil {
 		return nil, err
 	}
@@ -54,24 +76,43 @@ func managerAt(access c.Access, v store.Vault, rt apply.Runtime, resolve func(co
 		}
 	}
 	if pages != nil {
+		if local, ok := rt.(apply.Local); ok && local.Core != nil && pages.Snapshot != nil {
+			if err := m.Register("connections.close", connectionCloser{local.Core}); err != nil {
+				return nil, err
+			}
+		}
 		if err := m.Register("connections.list", pages); err != nil {
 			return nil, err
 		}
 	}
-	if err := m.Register("status", health{adapter}); err != nil {
+	if err := m.Register("status", health{adapter, m.SubscriptionChecks, m.SubscriptionUsage}); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-type health struct{ store c.Store }
+type health struct {
+	store  c.Store
+	checks func(model.Profile) []c.SubscriptionCheck
+	usage  func(model.Profile) []c.SubscriptionUsage
+}
 
 func (h health) Run(ctx context.Context, name string, _ c.Request) (any, error) {
 	p, e := h.store.Active(ctx)
 	if e == nil {
 		e = p.Validate()
 	}
-	return c.Status{Revision: p.Revision}, e
+	status := c.Status{Revision: p.Revision}
+	if e == nil {
+		status.Channels = netclient.Client{}.Channels(ctx, p.ID, p.Revision)
+	}
+	if e == nil && h.checks != nil {
+		status.Checks = h.checks(p)
+	}
+	if e == nil && h.usage != nil {
+		status.Usage = h.usage(p)
+	}
+	return status, e
 }
 func serve() error {
 	if err := os.MkdirAll(runtimeDir, 0700); err != nil {
@@ -95,8 +136,13 @@ func serve() error {
 	}
 	core := coreclient.New(runtimeDir + "/core.sock")
 	v := store.Vault{Root: "/etc/wellboard/profiles"}
-	rt := apply.Local{Network: netclient.Client{}, Core: core, Compile: compile, Probe: probe}
+	rt := apply.Local{Verified: new(apply.VerifiedManifest), Network: netclient.Client{}, Core: core, Compile: compile, Probe: probe,
+		LeaseSnapshot: captureDHCP,
+		VerifyLeaseChange: func(ctx context.Context, p apply.Plan, previous, current string, bindings *map[string]string) error {
+			return proveDHCP(ctx, rebindProof{Plan: p, Previous: previous, Current: current, Bindings: bindings})
+		}}
 	var m *api.Manager
+	var watcher dhcpWatcher
 	if e = startRuntime(v, rt); errors.Is(e, errMesh) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		e = rt.SafeMode(ctx)
@@ -109,10 +155,23 @@ func serve() error {
 	} else if e != nil {
 		return e
 	} else {
-		m, e = manager(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections})
+		m, e = managerAt(auth.RPCD{}, v, rt, resolve, &telemetry.Pages{Snapshot: core.Connections, Networks: netclient.Client{}.Networks}, 0, &watcher)
 		if e != nil {
 			return e
 		}
+	}
+	if state := m.ExpireSubscriptions(context.Background(), time.Now()); state == "recovery" || state == "apply_failed" || state == "invalid" {
+		return errors.New("subscription expiration check failed")
+	}
+	if e = os.WriteFile(runtimeDir+"/manager.ready", []byte(fmt.Sprint(os.Getpid())), 0600); e != nil {
+		return e
+	}
+	defer os.Remove(runtimeDir + "/manager.ready")
+	schedule, stopSchedule := context.WithCancel(context.Background())
+	defer stopSchedule()
+	go m.RunSubscriptionSchedule(schedule)
+	if watcher.manager != nil {
+		go watcher.run(schedule)
 	}
 	slots := make(chan struct{}, 8)
 	for {
@@ -136,6 +195,11 @@ func serve() error {
 	}
 }
 func main() {
+	switch filepath.Base(os.Args[0]) {
+	case "profile", "profile-x86_64", "profile-aarch64_cortex-a53", "profile-aarch64_generic", "profile-arm_cortex-a7_neon-vfpv4", "profile-mipsel_24kc":
+		profilecmd.Main(version)
+		return
+	}
 	args := os.Args[1:]
 	if len(args) == 0 || len(args) == 1 && args[0] == "serve" {
 		if err := serve(); err != nil {
@@ -174,8 +238,8 @@ func invoke(ctx context.Context, op string, in, out any) error {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	diagnostic := func(err error) error {
-		if err != nil && stderr.String() == c.ErrUnsupportedSS.Error()+"\n" {
-			return c.ErrUnsupportedSS
+		if err != nil && stderr.String() == c.ErrUnsupportedProtocol.Error()+"\n" {
+			return c.ErrUnsupportedProtocol
 		}
 		return err
 	}

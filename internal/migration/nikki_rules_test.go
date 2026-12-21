@@ -39,6 +39,28 @@ func TestStageNikkiRules(t *testing.T) {
 			t.Fatal(candidate, err)
 		}
 	})
+	t.Run("destination prefixes without DNS", func(t *testing.T) {
+		rows := load("  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve\n  - IP-CIDR6,2001:db8::/32,DIRECT,no-resolve\n  - MATCH,REJECT")
+		p, err := StageNikkiRules(base, rows, targets)
+		if err != nil || len(p.Rules) != 2 || p.Rules[0].Condition.Op != "cidr_no_resolve" || p.Rules[1].Condition.Op != "cidr_no_resolve" {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := routing.CompileV0(raw, nil, routing.Sources{})
+		if len(c.Errors) != 0 {
+			t.Fatal(c.Errors)
+		}
+		for _, tc := range []struct{ addr, id string }{{"192.0.2.12", "nikki_1"}, {"2001:db8::12", "nikki_2"}, {"203.0.113.1", "default"}, {"", "default"}} {
+			ip, _ := netip.ParseAddr(tc.addr)
+			got := c.Simulate(routing.Flow{Domain: "example.org", IP: ip, Protocol: "TCP", DstPort: 443})
+			if got.RuleID != tc.id {
+				t.Fatal(tc, got)
+			}
+		}
+	})
 	t.Run("process name", func(t *testing.T) {
 		candidate, err := StageNikkiRules(base, load("  - PROCESS-NAME,bittorrent,DIRECT\n  - MATCH,REJECT"), targets)
 		if err != nil || len(candidate.Rules) != 1 || candidate.Rules[0].Condition.Op != "process_name" || candidate.Rules[0].Condition.Value != "bittorrent" {
@@ -153,7 +175,7 @@ func TestStageNikkiRules(t *testing.T) {
 		"geo-attribute":    "  - GEOSITE,google@cn,DIRECT\n  - MATCH,REJECT",
 		"geo-special":      "  - GEOIP,lan,DIRECT\n  - MATCH,REJECT",
 		"unmapped":         "  - DOMAIN,example.org,Unknown\n  - MATCH,DIRECT",
-		"no-resolve":       "  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve\n  - MATCH,DIRECT",
+		"bad-modifier":     "  - IP-CIDR,192.0.2.0/24,DIRECT,invalid\n  - MATCH,DIRECT",
 		"wrong-family":     "  - IP-CIDR6,192.0.2.0/24,DIRECT\n  - MATCH,REJECT",
 		"invalid-v6":       "  - DOMAIN,example.org,DIRECT\n  - IP-CIDR6,2001:db8::/129,REJECT\n  - MATCH,DIRECT",
 		"mapped-v6":        "  - IP-CIDR6,::ffff:192.0.2.0/120,REJECT\n  - MATCH,DIRECT",

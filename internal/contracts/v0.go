@@ -57,6 +57,10 @@ type Access interface {
 	Allowed(context.Context, string, string) bool
 }
 type Request struct {
+	Resolve     bool           `json:"resolve,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
 	Since       string         `json:"since,omitempty"`
 	Port        uint16         `json:"port,omitempty"`
 	Family      int            `json:"family,omitempty"`
@@ -92,9 +96,36 @@ type Task struct {
 	Error  *Fault `json:"error,omitempty"`
 }
 
+type SubscriptionCheck struct {
+	ID      string `json:"id"`
+	Result  string `json:"result"`
+	Attempt int64  `json:"attempt"`
+	Success int64  `json:"success,omitempty"`
+	Next    int64  `json:"next"`
+}
+
+type SubscriptionUsage struct {
+	ID       string `json:"id"`
+	Observed int64  `json:"observed"`
+	Upload   string `json:"upload,omitempty"`
+	Download string `json:"download,omitempty"`
+	Total    string `json:"total,omitempty"`
+	Expire   int64  `json:"expire,omitempty"`
+}
+
+type WANChannel struct {
+	Network  string `json:"network"`
+	Link     string `json:"link"`
+	Route    string `json:"route_ipv4"`
+	Tracking string `json:"tracking"`
+}
+
 type Status struct {
-	Revision uint64 `json:"revision"`
-	Drift    bool   `json:"drift"`
+	Channels []WANChannel        `json:"wan_channels,omitempty"`
+	Usage    []SubscriptionUsage `json:"subscription_usage,omitempty"`
+	Checks   []SubscriptionCheck `json:"subscription_checks,omitempty"`
+	Revision uint64              `json:"revision"`
+	Drift    bool                `json:"drift"`
 }
 
 type Valid struct {
@@ -134,8 +165,16 @@ type Check struct {
 	DelayMS int `json:"delay_ms"`
 }
 
+type DiagnosticCheck struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
 type Diagnostics struct {
-	Healthy bool `json:"healthy"`
+	Healthy            bool              `json:"healthy"`
+	Revision           uint64            `json:"revision,omitempty"`
+	AvailableMemoryKiB *uint64           `json:"available_memory_kib,omitempty"`
+	AvailableDiskKiB   *uint64           `json:"available_disk_kib,omitempty"`
+	Checks             []DiagnosticCheck `json:"checks,omitempty"`
 }
 
 type EncryptedBackup struct {
@@ -145,13 +184,27 @@ type EncryptedBackup struct {
 type Draft = Revision
 type Profile = model.Profile
 type Transaction = model.ApplyTransaction
+type RouteGeoIP struct {
+	Checked int                `json:"checked"`
+	Matches model.List[string] `json:"matches"`
+}
+
 type RouteStep struct {
 	RuleID  string `json:"rule_id"`
 	Matched bool   `json:"matched"`
 	Reason  string `json:"reason"`
 }
 type Route struct {
-	model.RouteAction
+	GeoIP     *RouteGeoIP           `json:"geoip,omitempty"`
+	IP        string                `json:"ip,omitempty"`
+	TTL       *uint32               `json:"ttl,omitempty"`
+	CNAME     string                `json:"cname,omitempty"`
+	Country   string                `json:"country,omitempty"`
+	Addresses []Route               `json:"addresses,omitempty"`
+	Ambiguous bool                  `json:"ambiguous,omitempty"`
+	Kind      string                `json:"kind"`
+	TargetID  string                `json:"target_id,omitempty"`
+	Revision  uint64                `json:"revision,omitempty"`
 	RuleID    string                `json:"rule_id"`
 	Trace     model.List[RouteStep] `json:"trace"`
 	Reason    string                `json:"reason"`
@@ -162,6 +215,6 @@ type Route struct {
 	WAN       string                `json:"wan"`
 }
 
-var ErrUnsupportedSS = errors.New("ss не поддерживается Core v0")
+var ErrUnsupportedProtocol = errors.New("протокол не поддерживается Core v0")
 
 var ErrConflict = errors.New("revision conflict")

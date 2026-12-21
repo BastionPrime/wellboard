@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime"
 	"sync"
 	"syscall"
@@ -291,6 +292,8 @@ type packetConn struct {
 	connID      string
 	adapterAddr string
 	resolveUDP  func(ctx context.Context, metadata *C.Metadata) error
+	udpPort     uint16
+	udpPeer     netip.AddrPort
 }
 
 func (c *packetConn) ResolveUDP(ctx context.Context, metadata *C.Metadata) error {
@@ -339,12 +342,18 @@ func (c *packetConn) AddRef(ref any) {
 	c.EnhancePacketConn = N.NewRefPacketConn(c.EnhancePacketConn, ref) // add ref for autoCloseProxyAdapter
 }
 
+func (c *packetConn) UDPTransport() (uint16, netip.AddrPort) { return c.udpPort, c.udpPeer }
+
 func NewPacketConn(pc net.PacketConn, a ProxyAdapter) C.PacketConn {
+	return newPacketConnWithPath(pc, a, 0, netip.AddrPort{})
+}
+
+func newPacketConnWithPath(pc net.PacketConn, a ProxyAdapter, port uint16, peer netip.AddrPort) C.PacketConn {
 	epc := N.NewEnhancePacketConn(pc)
 	if _, ok := pc.(syscall.Conn); !ok { // exclusion system conn like *net.UDPConn
 		epc = N.NewDeadlineEnhancePacketConn(epc) // most conn from outbound can't handle readDeadline correctly
 	}
-	cpc := &packetConn{epc, nil, nil, a.Name(), utils.NewUUIDV4().String(), a.Addr(), a.ResolveUDP}
+	cpc := &packetConn{EnhancePacketConn: epc, adapterName: a.Name(), connID: utils.NewUUIDV4().String(), adapterAddr: a.Addr(), resolveUDP: a.ResolveUDP, udpPort: port, udpPeer: peer}
 	cpc.AppendToChains(a)
 	return cpc
 }

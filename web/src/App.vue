@@ -2,21 +2,96 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { pages, sections } from './router'
-import { problem, useManager } from './stores/manager'
+import { problem, setupGate, shutdownProblem, startupProblem, useManager } from './stores/manager'
 import { tr, t } from './i18n'
 import Preferences from './components/Preferences.vue'
+import SetupWizard from './components/SetupWizard.vue'
 import Sheet from './components/Sheet.vue'
 const m = useManager(),
   route = useRoute(),
   menu = ref(false),
   prefs = ref(false),
+  confirmOn = ref(false),
+  starting = ref(false),
+  startError = ref(''),
+  confirmOff = ref(false),
+  stopping = ref(false),
+  stopError = ref(''),
   now = ref(Date.now())
 const page = computed(() => pages.find((p) => p[0] === route.name))
+const gate = computed(() =>
+  m.ready && m.setup && (!m.tx || ['COMMITTED', 'ROLLED_BACK'].includes(m.tx.state))
+    ? setupGate(m.setup) : '',
+)
+const setupMsg = computed(() =>
+  gate.value === 'unverified'
+    ? tr('Отключение VPN не подтверждено.', 'VPN shutdown is not confirmed.')
+    : gate.value === 'unconfigured'
+    ? tr(
+        'WellBoard ещё не настроен. VPN выключен.',
+        'WellBoard is not configured yet. The VPN is off.',
+      )
+    : gate.value === 'off'
+      ? tr(
+          'WellBoard настроен, но VPN выключен.',
+          'WellBoard is configured, but the VPN is disabled.',
+        )
+      : tr(
+          'Не все службы WellBoard запущены. Проверьте их состояние.',
+          'Not all WellBoard services are running. Check their status.',
+        ),
+)
 const allowed = computed(
   () =>
     m.ready &&
     (route.meta.grant === 'session' || m.can(String(route.meta.grant))),
 )
+const canSetup = computed(
+  () =>
+    gate.value === 'unconfigured' &&
+    m.hasSetupMethod('preview') &&
+    m.hasSetupMethod('create') &&
+    m.can('config.save'),
+)
+async function startSetup() {
+  try {
+    await m.openSetupWizard()
+  } catch (e) {
+    if (m.ready) m.setupError = problem(e)
+  }
+}
+const showOff = computed(() => allowed.value && m.canDisableVpn() && !!m.setup &&
+  !['unconfigured', 'off'].includes(setupGate(m.setup)))
+async function enableVpn() {
+  if (starting.value || !confirmOn.value) return
+  starting.value = true
+  startError.value = ''
+  try {
+    await m.enableVpn()
+    confirmOn.value = false
+  } catch (e) {
+    if (!m.ready) return
+    startError.value = startupProblem(e, m.setup)
+  } finally {
+    starting.value = false
+    if (!gate.value) poll()
+  }
+}
+async function disableVpn() {
+  if (stopping.value || !confirmOff.value) return
+  stopping.value = true
+  stopError.value = ''
+  try {
+    await m.disableVpn()
+    confirmOff.value = false
+  } catch (e) {
+    if (m.ready) stopError.value = shutdownProblem(e, m.setup)
+  } finally {
+    stopping.value = false
+    if (!gate.value) poll()
+  }
+}
+watch(() => m.generation, () => { confirmOn.value = false; startError.value = ''; confirmOff.value = false; stopError.value = '' })
 const tx = computed(() => m.tx)
 const remaining = computed(() =>
   Math.max(
@@ -35,10 +110,25 @@ async function decide(action: 'abort' | 'confirm') {
 let timer = 0,
   clock = 0,
   delay = 2000,
-  running = false
+  setupDelay = 2000,
+  running = false,
+  disposed = false
+function scheduleSetup() {
+  clearTimeout(timer)
+  if (disposed || document.hidden || !m.ready || gate.value !== 'fault') return
+  timer = window.setTimeout(async () => {
+    if (disposed || document.hidden || !m.ready || gate.value !== 'fault') return
+    if (!m.busy && !starting.value && !stopping.value && !confirmOff.value && !confirmOn.value) {
+      setupDelay = Math.min(15000, setupDelay * 2)
+      await checkSetup()
+    } else scheduleSetup()
+  }, setupDelay)
+}
 async function poll() {
   clearTimeout(timer)
-  if (document.hidden || !m.ready || running) return
+  if (disposed || document.hidden || !m.ready || running) return
+  if (gate.value) return scheduleSetup()
+  setupDelay = 2000
   running = true
   try {
     await m.refresh()
@@ -47,12 +137,25 @@ async function poll() {
     if (m.ready) m.issue = problem(e)
   } finally {
     running = false
-    if (m.ready && !document.hidden) timer = window.setTimeout(poll, delay)
+    if (!disposed && m.ready && !document.hidden) timer = window.setTimeout(poll, delay)
     if (m.issue || m.txError) delay = Math.min(15000, delay * 2)
   }
 }
+watch(gate, value => {
+  if (value === 'fault') scheduleSetup()
+  else setupDelay = 2000
+})
 function hide() {
   m.clear()
+}
+async function checkSetup() {
+  clearTimeout(timer)
+  try {
+    await m.retrySetup()
+  } catch (e) {
+    if (m.ready) m.setupError = problem(e)
+  }
+  poll()
 }
 function show(e: PageTransitionEvent) {
   if (e.persisted) m.connect()
@@ -76,6 +179,7 @@ onMounted(() => {
   window.addEventListener('pageshow', show)
 })
 onUnmounted(() => {
+  disposed = true
   clearTimeout(timer)
   clearInterval(clock)
   document.removeEventListener('visibilitychange', poll)
@@ -84,7 +188,11 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <main v-if="!m.ready || !allowed || !page" class="gate card" role="alert">
+  <main
+    v-if="!m.ready || !allowed || !page"
+    class="gate card"
+    role="alert"
+  >
     <strong>WellBoard / LuCI</strong>
     <h1>
       {{
@@ -100,6 +208,38 @@ onUnmounted(() => {
       tr('Доступ', 'Access')
     }}</RouterLink><button v-else @click="m.connect">
       {{ tr('Повторить', 'Retry') }}
+    </button>
+  </main>
+  <main
+    v-else-if="gate"
+    class="gate card"
+    role="alert"
+  >
+    <strong>WellBoard / LuCI</strong>
+    <h1>{{ setupMsg }}</h1>
+    <p v-if="gate === 'unverified'">
+      {{ tr('Возможно, службы ещё работают или остались сетевые правила. Проверьте состояние снова перед изменением маршрутов.', 'Services may still be running or network rules may remain. Check again before changing routes.') }}
+    </p>
+    <p v-if="gate === 'unconfigured'">
+      {{ tr('Нет исходного профиля или сетевого плана.', 'The initial profile or network plan is missing.') }}
+    </p>
+    <p v-if="m.setupError" role="alert">{{ m.setupError }}</p>
+    <button
+      v-if="gate === 'unconfigured' && canSetup"
+      class="primary"
+      :disabled="m.busy"
+      @click="startSetup"
+    >
+      {{ m.setupPhase === 'failed' ? tr('Показать настройку', 'Show setup') : tr('Настроить WellBoard', 'Set up WellBoard') }}
+    </button>
+    <button v-if="showOff" :disabled="m.busy" @click="confirmOff = true">
+      {{ tr('Выключить VPN', 'Turn off VPN') }}
+    </button>
+    <button v-if="gate === 'off' && m.canEnableVpn()" class="primary" :disabled="m.busy" @click="confirmOn = true">
+      {{ tr('Включить WellBoard', 'Start WellBoard') }}
+    </button>
+    <button :disabled="m.busy" @click="checkSetup">
+      {{ tr('Проверить снова', 'Check again') }}
     </button>
   </main>
   <template v-else>
@@ -160,7 +300,9 @@ onUnmounted(() => {
           }}</span
         ><RouterLink v-if="m.can('config.get')" to="/changes"
           >{{ tr('Изменения', 'Changes') }} {{ m.draft ? '•' : '' }}</RouterLink
-        ><button @click="prefs = true">LuCI</button>
+        ><button v-if="showOff" :disabled="m.busy" @click="confirmOff = true">
+          {{ tr('Выключить VPN', 'Turn off VPN') }}
+        </button><button @click="prefs = true">LuCI</button>
       </header>
       <div
         class="alert"
@@ -199,4 +341,30 @@ onUnmounted(() => {
       <a href="/cgi-bin/luci/">LuCI ↗</a></Sheet
     ></template
   >
+  <Sheet v-if="confirmOn && m.ready" :title="tr('Включить WellBoard?', 'Start WellBoard?')"
+    :close-label="startError ? tr('Закрыть', 'Close') : undefined"
+    :locked="starting" @close="confirmOn = false; startError = ''">
+    <p>{{ tr('Роутер применит сохранённые правила для устройств локальной сети. Во время запуска связь может ненадолго прерваться.',
+      'The router will apply saved rules to LAN devices. Connectivity may pause briefly during startup.') }}</p>
+    <p>{{ tr('С пустым профилем DIRECT трафик идёт напрямую, без VPN-туннеля.',
+      'An empty DIRECT profile routes traffic directly, without a VPN tunnel.') }}</p>
+    <p v-if="startError" role="alert">{{ startError }}</p>
+    <template #actions>
+      <button class="primary" :disabled="starting || m.busy || !m.canEnableVpn()" @click="enableVpn">
+        {{ starting ? tr('Проверяю запуск…', 'Checking startup…') : tr('Применить профиль и включить', 'Apply profile and start') }}
+      </button>
+    </template>
+  </Sheet>
+  <Sheet v-if="confirmOff && m.ready" :title="tr('Выключить VPN?', 'Turn off VPN?')"
+    :locked="stopping" @close="confirmOff = false; stopError = ''">
+    <p>{{ tr('WellBoard остановится для всех устройств. Трафик пойдёт по обычным маршрутам роутера без защиты VPN. Профиль сохранится.',
+      'WellBoard will stop for all devices. Traffic will follow normal router routes without VPN protection. Your profile will be kept.') }}</p>
+    <p v-if="stopError" role="alert">{{ stopError }}</p>
+    <template #actions>
+      <button class="primary" :disabled="stopping || m.busy || !showOff" @click="disableVpn">
+        {{ stopping ? tr('Выключаю…', 'Stopping…') : tr('Выключить и восстановить маршруты', 'Turn off and restore routes') }}
+      </button>
+    </template>
+  </Sheet>
+  <SetupWizard />
 </template>

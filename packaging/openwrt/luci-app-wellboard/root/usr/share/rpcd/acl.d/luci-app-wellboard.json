@@ -4,11 +4,15 @@
         "read": {
             "uci": [ "wellboard" ],
             "ubus": {
-                "rc": [ "wellboard" ]
+                "rc": [ "wellboard" ],
+                "wellboard.setup": [ "status", "preview" ]
             }
         },
         "write": {
-            "uci": [ "wellboard" ]
+            "uci": [ "wellboard" ],
+            "ubus": {
+                "wellboard.setup": [ "create", "vpn_off", "vpn_on" ]
+            }
         }
     }
 }

@@ -59,3 +59,28 @@ func TestExportRejectsLegacyDirectTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestAsyncExport(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/fixtures/acceptance-profile.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const running = `{"data":{"id":"job","method":"backup.export","state":"running"}}`
+	const prefix = `{"data":{"id":"job","method":"backup.export","state":"done","result":`
+	for i, tc := range []struct {
+		method, body string
+		valid        bool
+	}{
+		{"backup.export", running, true}, {"tasks.get", running, true},
+		{"tasks.get", prefix + string(raw) + `}}`, true},
+		{"tasks.get", prefix + `{"url":"private"}}}`, false},
+		{"backup.export", `{"data":{"id":"job","method":"config.apply","state":"running"}}`, false},
+		{"tasks.get", `{"data":{"id":"job","method":"config.apply","state":"done","result":{"revision":2}}}`, true},
+		{"tasks.get", `{"data":{"id":"job","method":"backup.export","state":"failed","error":{"code":"busy"}}}`, true},
+		{"backup.export", `{"data":{"id":"job","method":"backup.export","state":"running","result":{"private":true}}}`, false},
+	} {
+		if validExportReply(tc.method, []byte(tc.body)) != tc.valid {
+			t.Errorf("case %d", i)
+		}
+	}
+}

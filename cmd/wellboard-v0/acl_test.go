@@ -19,9 +19,7 @@ func TestInstalledACL(t *testing.T) {
 		t.Fatal(e)
 	}
 	methods := c.Methods()
-	for _, absent := range []string{"servers.check", "subscriptions.refresh", "connections.close", "diagnostics.run", "backup.export_secrets", "routes.explain"} {
-		delete(methods, absent)
-	}
+	delete(methods, "backup.export_secrets")
 	for role, g := range acl {
 		for read, names := range map[bool][]string{true: g.Read.Ubus["wellboard"], false: g.Write.Ubus["wellboard"]} {
 			for _, name := range names {

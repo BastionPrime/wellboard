@@ -638,6 +638,10 @@ func (s *Server) handleServersCreate(w http.ResponseWriter, r *http.Request) {
 	defer s.unlock()
 	srcID := manualSourceID(st)
 	res := subscription.Merge(st, srcID, proxies)
+	if res.Conflict {
+		writeError(w, httpErr(http.StatusConflict, "conflicting server definitions in links"))
+		return
+	}
 	if res.Added+res.Updated == 0 {
 		writeError(w, httpErr(http.StatusConflict, "no usable proxies parsed from links"))
 		return

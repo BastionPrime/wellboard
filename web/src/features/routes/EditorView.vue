@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  computed,
   defineAsyncComponent,
   ref,
   inject,
@@ -60,9 +61,19 @@ watch(
   { immediate: true },
 )
 const manager = useManager()
+const awaitingProfile = computed(() => !api && !props.profile && !manager.profile)
+const loadError = ref('')
+function loadProfile(profile: FlatProfile) {
+  try {
+    d.load(importProfile(profile))
+    loadError.value = ''
+  } catch (e) {
+    loadError.value = fault(e)
+  }
+}
 watch(() => manager.profile, profile => {
   if (!profile || api || props.profile || d.dirty) return
-  try { d.load(importProfile(profile as unknown as FlatProfile)) } catch (e) { error.value = fault(e) }
+  loadProfile(profile as unknown as FlatProfile)
 })
 async function saveDraft() {
   error.value = ''
@@ -91,9 +102,7 @@ onMounted(async () => {
   if (d.dirty) return
   if (!api) {
     const profile = props.profile ?? manager.profile as unknown as FlatProfile
-    if (profile) {
-      try { d.load(importProfile(profile)) } catch (e) { error.value = fault(e) }
-    }
+    if (profile) loadProfile(profile)
     return
   }
   loading.value = true
@@ -124,19 +133,27 @@ onUnmounted(() => { clearInterval(timer);window.removeEventListener('beforeunloa
           {{ key === 'geo' ? 'GeoIP' : t(key) }}
         </button>
       </div>
-      <small v-if="(!api && !manager.profile) || error" role="alert"
-        >{{ t('offline') }} {{ error }}</small
-      >
+      <small v-if="error" role="alert">{{ error }}</small>
+      <small v-if="awaitingProfile && !manager.can('config.get')" role="alert">
+        {{ tr('Нет прав на чтение профиля.', 'No permission to read the profile.') }}
+      </small>
+      <small v-else-if="awaitingProfile && manager.issue" role="alert">
+        {{ tr('Не удалось получить профиль.', 'Could not load the profile.') }} {{ manager.issue }}
+      </small>
+      <small v-else-if="loading || awaitingProfile" role="status">
+        {{ tr('Загружаем профиль…', 'Loading profile…') }}
+      </small>
+      <small v-else-if="loadError" role="alert">{{ loadError }}</small>
     </nav>
-    <template v-if="!api && !props.profile && current === 'changes'">
+    <template v-if="!api && !props.profile && current === 'changes' && !awaitingProfile">
       <button v-if="manager.can('config.save') && d.dirty" :disabled="manager.busy || !!d.issues.length" @click="saveDraft">
         {{ tr('Сохранить черновик', 'Save draft') }}
       </button>
       <Changes v-if="!d.dirty && route?.name === 'changes'" />
       <RouterLink v-else-if="!d.dirty" to="/changes">{{ t('changes') }}</RouterLink>
     </template>
-    <KeepAlive v-if="!loading && (api || props.profile || current !== 'changes')"
-      ><component :is="pages[current]" @changes="current = 'changes'"
+    <KeepAlive v-if="!loading && !awaitingProfile && !loadError && (api || props.profile || current !== 'changes')"
+      ><component :is="pages[current]" v-bind="current === 'geo' ? { live: !api && !props.profile } : {}" @changes="current = 'changes'"
     /></KeepAlive>
   </div>
 </template>

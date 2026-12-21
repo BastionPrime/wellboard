@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	c "github.com/wellboard/wellboard/internal/contracts"
+	"github.com/wellboard/wellboard/internal/migration"
 	"github.com/wellboard/wellboard/internal/model"
 	"io"
 	"net"
+	"os"
 	"time"
 )
 
@@ -28,7 +30,49 @@ func ReadProfile(in io.Reader) (model.Profile, error) {
 }
 func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	fail := func(code string) int { json.NewEncoder(out).Encode(c.Reply{Error: &c.Fault{Code: code}}); return 1 }
-	if len(args) == 0 || args[0] != "call" && len(args) != 1 {
+	if len(args) == 0 {
+		return fail("invalid")
+	}
+	if args[0] == "migrate104-check-apks" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.CheckAPK104(args[1])
+		switch err {
+		case migration.ErrAPKInventory:
+			return fail("rollback_inventory_mismatch")
+		case migration.ErrAPKConfigConflict:
+			return fail("rollback_config_pending")
+		case migration.ErrAPKRemoval:
+			return fail("rollback_removal_unsafe")
+		case migration.ErrAPKSolver:
+			return fail("rollback_simulation_failed")
+		case nil:
+			if json.NewEncoder(out).Encode(report) != nil {
+				return 1
+			}
+			return 0
+		default:
+			return fail("rollback_kit_invalid")
+		}
+	}
+	var operation func(string, string, []byte) (migration.Inventory104, error)
+	switch args[0] {
+	case "migrate104-backup":
+		operation = migration.Backup104
+	case "migrate104-restore":
+		operation = migration.Restore104
+	case "migrate104-sources":
+		operation = migration.StageSources104
+	case "migrate104-inventory":
+		operation = migration.StageInventory104
+	case "migrate104-routes":
+		operation = migration.StageRoutes104
+	}
+	if operation != nil {
+		return RunMigration(args, in, out, operation)
+	}
+	if args[0] != "call" && len(args) != 1 {
 		return fail("invalid")
 	}
 	methods := c.Methods()
@@ -97,23 +141,114 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	if json.NewDecoder(io.LimitReader(conn, 2<<20)).Decode(&reply) != nil {
 		return fail("unavailable")
 	}
-	if method == "backup.export" {
-		var envelope struct {
-			Data  json.RawMessage `json:"data"`
-			Error *c.Fault        `json:"error,omitempty"`
-		}
-		if !model.StrictJSON(reply, &envelope) {
-			return fail("invalid")
-		}
-		if envelope.Error != nil {
-			return fail(envelope.Error.Code)
-		}
-		if _, err := ReadProfile(bytes.NewReader(envelope.Data)); err != nil {
+	if method == "backup.export" || method == "tasks.get" {
+		if !validExportReply(method, reply) {
 			return fail("invalid")
 		}
 	}
 	json.NewEncoder(out).Encode(reply)
 	if args[0] != "call" && bytes.Contains(reply, []byte(`"error":`)) {
+		return 1
+	}
+	return 0
+}
+
+func validExportReply(method string, reply []byte) bool {
+	var envelope struct {
+		Data  json.RawMessage `json:"data"`
+		Error *c.Fault        `json:"error,omitempty"`
+	}
+	if !model.StrictJSON(reply, &envelope) {
+		return false
+	}
+	if envelope.Error != nil {
+		return len(envelope.Data) == 0
+	}
+	var task struct {
+		Method string          `json:"method"`
+		ID     string          `json:"id"`
+		State  string          `json:"state"`
+		Result json.RawMessage `json:"result,omitempty"`
+		Error  *c.Fault        `json:"error,omitempty"`
+	}
+	if !model.StrictJSON(envelope.Data, &task) {
+		if method != "backup.export" {
+			return false
+		}
+		_, err := ReadProfile(bytes.NewReader(envelope.Data))
+		return err == nil
+	}
+	if !model.ValidID(task.ID) || task.Method == "" {
+		return false
+	}
+	if task.Method != "backup.export" {
+		return method == "tasks.get"
+	}
+	switch task.State {
+	case "running":
+		return task.Error == nil && len(task.Result) == 0
+	case "failed":
+		return method == "tasks.get" && task.Error != nil && len(task.Result) == 0
+	case "done":
+		if method != "tasks.get" || task.Error != nil {
+			return false
+		}
+		_, err := ReadProfile(bytes.NewReader(task.Result))
+		return err == nil
+	}
+	return false
+}
+
+func RunMigration(args []string, in io.Reader, out io.Writer, operation func(string, string, []byte) (migration.Inventory104, error)) int {
+	fail := func(code string) int { json.NewEncoder(out).Encode(c.Reply{Error: &c.Fault{Code: code}}); return 1 }
+
+	if len(args) != 3 {
+		return fail("invalid")
+	}
+	if file, ok := in.(*os.File); ok {
+		st, err := file.Stat()
+		if err != nil || st.Mode()&os.ModeCharDevice != 0 {
+			return fail("invalid")
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(in, 1027))
+	defer clear(raw)
+	pass := bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
+	if err != nil || len(pass) > 1024 || len(bytes.TrimSpace(pass)) < 12 || bytes.ContainsAny(pass, "\r\n\x00") {
+		return fail("invalid")
+	}
+	report, err := operation(args[1], args[2], pass)
+	if errors.Is(err, migration.ErrRollbackFailed104) {
+		return fail("rollback_incomplete")
+	}
+	if errors.Is(err, migration.ErrReverted104) {
+		return fail("migration_failed_rolled_back")
+	}
+	if errors.Is(err, migration.ErrNikkiRules104) {
+		return fail("migration_nikki_rules_invalid")
+	}
+	if errors.Is(err, migration.ErrGeo104) {
+		return fail("migration_geo_unavailable")
+	}
+	if errors.Is(err, migration.ErrNikkiFetch104) {
+		return fail("migration_nikki_fetch_failed")
+	}
+	if errors.Is(err, migration.ErrNikkiSources104) {
+		return fail("migration_nikki_sources_invalid")
+	}
+	if errors.Is(err, migration.ErrUpgradeSpace104) {
+		return fail("migration_space_unavailable")
+	}
+	if errors.Is(err, migration.ErrRollbackExists) {
+		return fail("migration_copy_retained")
+	}
+	if errors.Is(err, migration.ErrSnapshotPublished) {
+		return fail("snapshot_published_unconfirmed")
+	}
+	if err != nil {
+		return fail("snapshot_failed")
+	}
+	if json.NewEncoder(out).Encode(report) != nil {
 		return 1
 	}
 	return 0

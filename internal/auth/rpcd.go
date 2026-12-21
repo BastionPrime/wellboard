@@ -22,10 +22,27 @@ type RPCD struct{}
 var localRPC = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2}, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (RPCD) Allowed(ctx context.Context, sid, method string) bool {
+	return allowedObject(ctx, sid, "wellboard", method)
+}
+
+func (r RPCD) AllowedSetup(ctx context.Context, sid, method string) bool {
+	if method == "vpn_on" && !allowedObject(ctx, sid, "wellboard.setup", "vpn_off") {
+		return false
+	}
+	if method == "vpn_off" || method == "vpn_on" {
+		return allowedObject(ctx, sid, "wellboard.setup", method) && r.Allowed(ctx, sid, "config.apply") && allowedObject(ctx, sid, "wellboard.setup", "status")
+	}
+	if method != "preview" && method != "create" {
+		return false
+	}
+	return allowedObject(ctx, sid, "wellboard.setup", method) && r.Allowed(ctx, sid, "config.save")
+}
+
+func allowedObject(ctx context.Context, sid, object, method string) bool {
 	if !ValidSID(sid) {
 		return false
 	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "call", "params": []any{sid, "session", "access", map[string]string{"scope": "ubus", "object": "wellboard", "function": method}}})
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "call", "params": []any{sid, "session", "access", map[string]string{"scope": "ubus", "object": object, "function": method}}})
 	req, err := http.NewRequestWithContext(ctx, "POST", DefaultUbusURL, bytes.NewReader(body))
 	if err != nil {
 		return false

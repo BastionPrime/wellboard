@@ -496,6 +496,64 @@
         ]
       }
     },
+    "rulesets.refresh": {
+      "role": "apply",
+      "fields": [
+        "id",
+        "revision"
+      ],
+      "response": "Revision",
+      "async_task": true,
+      "timeout_seconds": 120,
+      "max_bytes": 4096,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "revision"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Task"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
     "subscriptions.refresh": {
       "role": "subscriptions",
       "fields": [
@@ -595,6 +653,7 @@
         "destination",
         "device_id",
         "protocol",
+        "resolve",
         "family",
         "port"
       ],
@@ -619,6 +678,7 @@
               "udp"
             ]
           },
+          "resolve": {"type": "boolean"},
           "family": {
             "enum": [
               4,
@@ -764,6 +824,7 @@
     },
     "connections.close": {
       "role": "close",
+      "description": "Requires both wellboard-close (connections.close) and wellboard-connections (connections.list). A missing flow returns closed=false; an unsupported Core returns unavailable.",
       "fields": [
         "id"
       ],
@@ -777,7 +838,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
           }
         },
         "required": [
@@ -1233,6 +1294,154 @@
         ]
       }
     },
+    "subscriptions.replace": {
+      "role": "subscriptions",
+      "fields": [
+        "revision",
+        "id",
+        "name",
+        "url",
+        "enabled"
+      ],
+      "response": "Revision",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 16384,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 8192,
+            "pattern": "^https://[^\\s#]+$"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+          }
+        },
+        "required": [
+          "revision",
+          "id",
+          "name",
+          "url",
+          "enabled"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
+    "subscriptions.add": {
+      "role": "subscriptions",
+      "fields": [
+        "revision",
+        "name",
+        "url",
+        "enabled"
+      ],
+      "response": "Revision",
+      "async_task": false,
+      "timeout_seconds": 3,
+      "max_bytes": 16384,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 8192,
+            "pattern": "^https://[^\\s#]+$"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "name",
+          "url",
+          "enabled"
+        ]
+      },
+      "reply": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "$ref": "errors.json"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Revision"
+              }
+            },
+            "required": [
+              "data"
+            ]
+          }
+        ]
+      }
+    },
     "subscriptions.import_nikki": {
       "role": "nikki-import",
       "fields": [
@@ -1397,6 +1606,7 @@
             "config.rollback",
             "servers.check",
             "subscriptions.refresh",
+            "rulesets.refresh",
             "diagnostics.run",
             "backup.export",
             "backup.export_secrets",
@@ -1525,6 +1735,22 @@
           "if": {
             "properties": {
               "method": {
+                "const": "rulesets.refresh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/Revision"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "subscriptions.refresh"
               }
             }
@@ -1630,6 +1856,111 @@
         },
         "drift": {
           "type": "boolean"
+        },
+        "wan_channels": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "network": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"},
+              "link": {"enum": ["up", "down", "unknown"]},
+              "route_ipv4": {"enum": ["matched", "mismatch", "down", "unknown"]},
+              "tracking": {"enum": ["online", "offline", "connecting", "disconnecting", "paused", "disabled", "unknown"]}
+            },
+            "required": ["network", "link", "route_ipv4", "tracking"]
+          }
+        },
+        "subscription_usage": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+              },
+              "observed": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "upload": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              "download": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              "total": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]{0,18})$"
+              },
+              "expire": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 253402300799
+              }
+            },
+            "required": [
+              "id",
+              "observed"
+            ]
+          }
+        },
+        "subscription_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "running",
+                  "updated",
+                  "unchanged",
+                  "deferred",
+                  "fetch_failed",
+                  "invalid",
+                  "recovery",
+                  "apply_failed",
+                  "expired",
+                  "revoked",
+                  "forbidden",
+                  "not_found",
+                  "empty",
+                  "too_large",
+                  "device_limit",
+                  "hwid_rejected"
+                ]
+              },
+              "attempt": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "success": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "next": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "id",
+              "result",
+              "attempt",
+              "next"
+            ]
+          }
         }
       },
       "required": [
@@ -1777,6 +2108,55 @@
       "properties": {
         "healthy": {
           "type": "boolean"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "available_memory_kib": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "available_disk_kib": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 7,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "state"
+            ],
+            "properties": {
+              "id": {
+                "enum": [
+                  "profile",
+                  "core",
+                  "network",
+                  "wan",
+                  "subscriptions",
+                  "memory",
+                  "disk"
+                ]
+              },
+              "state": {
+                "enum": [
+                  "ok",
+                  "unknown",
+                  "failed",
+                  "disabled"
+                ]
+              }
+            }
+          }
         }
       },
       "required": [
@@ -1817,6 +2197,22 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "ip": {"type":"string"},
+        "ttl": {"type":"integer", "minimum":0, "maximum":4294967295},
+        "cname": {"type":"string", "maxLength":253},
+        "country": {"type":"string"},
+        "geoip": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["checked", "matches"],
+          "properties": {
+            "checked": {"type":"integer", "minimum":0},
+            "matches": {"type":"array", "uniqueItems":true, "items":{"type":"string", "minLength":1}}
+          }
+        },
+        "ambiguous": {"type":"boolean"},
+        "addresses": {"type":"array", "maxItems":32, "items":{"$ref":"#/$defs/Route"}},
         "kind": {
           "type": "string"
         },

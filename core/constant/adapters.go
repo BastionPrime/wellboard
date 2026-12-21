@@ -304,11 +304,17 @@ func (s *packetAdapter) Key() string {
 	return s.key
 }
 
+// UDP routing is selected once per association. Keep the original target in its key,
+// before resolution, sniffing or address translation changes the metadata.
+func UDPSessionKey(source net.Addr, metadata *Metadata) string {
+	return source.String() + "|" + metadata.DstIP.Unmap().String() + "|" + metadata.RemoteAddress()
+}
+
 func NewPacketAdapter(packet UDPPacket, metadata *Metadata) PacketAdapter {
 	return &packetAdapter{
 		packet,
 		metadata,
-		packet.LocalAddr().String(),
+		UDPSessionKey(packet.LocalAddr(), metadata),
 	}
 }
 

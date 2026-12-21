@@ -53,6 +53,7 @@
   "stage": "Changing stage changes execution order. Continue?",
   "source_cidr": "Source CIDR",
   "cidr": "CIDR",
+  "cidr_no_resolve": "Destination CIDR without DNS lookup",
   "export": "Export",
   "unsupported": "Not supported by Manager v0",
   "unavailable": "Manager unavailable",
@@ -60,5 +61,12 @@
   "forbidden": "Forbidden",
   "too_large": "Profile too large",
   "busy": "Another operation in progress",
+  "rulesetRefresh": "Refresh RULE-SET",
+  "rulesetRefreshing": "Refreshing…",
+  "rulesetUpdated": "RULE-SET updated and applied.",
+  "rulesetUpdatedDirty": "RULE-SET updated and applied. Your unsaved edits were kept.",
+  "rulesetUnchanged": "RULE-SET is already up to date.",
+  "rulesetCleanRequired": "Refresh requires the active profile with no draft or unsaved edits.",
+  "rulesetRefreshFailed": "Could not refresh the RULE-SET.",
   "timeout": "Timeout"
 }

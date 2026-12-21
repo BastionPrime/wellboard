@@ -61,7 +61,7 @@ func Parse(text string) (List, error) {
 				return nil, fmt.Errorf("invalid IP on line %d", i+1)
 			}
 		}
-		if op != "ip" {
+		if op != "ip" && op != "cidr_no_resolve" {
 			v = strings.TrimSuffix(strings.ToLower(v), ".")
 		}
 		if err := r.ValidateEntry(op, v); err != nil {

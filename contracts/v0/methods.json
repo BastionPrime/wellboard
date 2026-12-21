@@ -94,6 +94,17 @@
     "timeout_seconds": 30,
     "max_bytes": 4096
   },
+  "rulesets.refresh": {
+    "role": "apply",
+    "fields": [
+      "id",
+      "revision"
+    ],
+    "response": "Revision",
+    "async_task": true,
+    "timeout_seconds": 120,
+    "max_bytes": 4096
+  },
   "subscriptions.refresh": {
     "role": "subscriptions",
     "fields": [
@@ -118,6 +129,7 @@
       "destination",
       "device_id",
       "protocol",
+      "resolve",
       "family",
       "port"
     ],
@@ -235,6 +247,33 @@
     "async_task": false,
     "timeout_seconds": 3,
     "max_bytes": 4096
+  },
+  "subscriptions.replace": {
+    "role": "subscriptions",
+    "fields": [
+      "revision",
+      "id",
+      "name",
+      "url",
+      "enabled"
+    ],
+    "response": "Revision",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 16384
+  },
+  "subscriptions.add": {
+    "role": "subscriptions",
+    "fields": [
+      "revision",
+      "name",
+      "url",
+      "enabled"
+    ],
+    "response": "Revision",
+    "async_task": false,
+    "timeout_seconds": 3,
+    "max_bytes": 16384
   },
   "subscriptions.import_nikki": {
     "role": "nikki-import",

@@ -61,7 +61,7 @@ func (c *CompileResult) covers(a, b *node) bool {
 		return false
 	}
 	switch a.op {
-	case "source", "ip":
+	case "source", "ip", "cidr_no_resolve":
 		return a.prefix.Bits() <= b.prefix.Bits() && a.prefix.Contains(b.prefix.Addr())
 	case "dst-port", "src-port":
 		return a.lo <= b.lo && a.hi >= b.hi
@@ -105,7 +105,7 @@ func (c *CompileResult) disjoint(a, b *node) bool {
 		return true
 	case "device", "domain", "protocol", "geoip":
 		return a.value != b.value
-	case "source", "ip":
+	case "source", "ip", "cidr_no_resolve":
 		return !a.prefix.Overlaps(b.prefix)
 	case "suffix":
 		return !c.covers(a, b) && !c.covers(b, a)

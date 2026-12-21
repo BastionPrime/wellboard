@@ -9,7 +9,14 @@ import (
 
 // StrictJSON applies the same wire restrictions to RPC, disk and CLI inputs.
 func StrictJSON(raw []byte, dst any) bool {
-	if !utf8.Valid(raw) || !json.Valid(raw) || !validJSON(json.NewDecoder(bytes.NewReader(raw)), 0) {
+	return strictJSON(raw, dst, false)
+}
+
+// ProcdJSON allows case-sensitive environment names only in service.instances.name.env.
+func ProcdJSON(raw []byte, dst any) bool { return strictJSON(raw, dst, true) }
+
+func strictJSON(raw []byte, dst any, procd bool) bool {
+	if !utf8.Valid(raw) || !json.Valid(raw) || !validJSON(json.NewDecoder(bytes.NewReader(raw)), 0, procd, false) {
 		return false
 	}
 	return decodeFields(raw, dst) == nil
@@ -21,7 +28,7 @@ func decodeFields(raw []byte, dst any) error {
 	return d.Decode(dst)
 }
 
-func validJSON(d *json.Decoder, depth int) bool {
+func validJSON(d *json.Decoder, depth int, procd, env bool) bool {
 	if depth > 16 {
 		return false
 	}
@@ -35,10 +42,10 @@ func validJSON(d *json.Decoder, depth int) bool {
 		for d.More() {
 			key, e := d.Token()
 			k, ok := key.(string)
-			if k != strings.ToLower(k) {
+			if !env && k != strings.ToLower(k) {
 				return false
 			}
-			if e != nil || !ok || seen[k] || !validJSON(d, depth+1) {
+			if e != nil || !ok || seen[k] || !validJSON(d, depth+1, procd && (depth != 1 || k == "instances"), procd && depth == 3 && k == "env") {
 				return false
 			}
 			seen[k] = true
@@ -46,7 +53,7 @@ func validJSON(d *json.Decoder, depth int) bool {
 		_, e = d.Token()
 	case json.Delim('['):
 		for d.More() {
-			if !validJSON(d, depth+1) {
+			if !validJSON(d, depth+1, false, false) {
 				return false
 			}
 		}
@@ -81,7 +88,42 @@ func (v *Subscription) UnmarshalJSON(raw []byte) error {
 
 func (v *ProfileServer) UnmarshalJSON(raw []byte) error {
 	type wire ProfileServer
-	return decodeRequired(raw, (*wire)(v), "disabled")
+	var w struct {
+		wire
+		Tags json.RawMessage `json:"tags"`
+	}
+	if err := decodeRequired(raw, &w, "disabled"); err != nil {
+		return err
+	}
+	if w.Tags != nil && (json.Unmarshal(w.Tags, &w.wire.Tags) != nil || w.wire.Tags == nil) {
+		return ErrProfile
+	}
+	*v = ProfileServer(w.wire)
+	return nil
+}
+
+func (v *ServerGroup) UnmarshalJSON(raw []byte) error {
+	type wire ServerGroup
+	var w struct {
+		wire
+		SelectedID     json.RawMessage `json:"selected_id"`
+		SubscriptionID json.RawMessage `json:"subscription_id"`
+		Tag            json.RawMessage `json:"tag"`
+	}
+	if err := decodeFields(raw, &w); err != nil {
+		return err
+	}
+	if w.SelectedID != nil && (json.Unmarshal(w.SelectedID, &w.wire.SelectedID) != nil || !ValidID(w.wire.SelectedID)) {
+		return ErrProfile
+	}
+	if w.SubscriptionID != nil && (json.Unmarshal(w.SubscriptionID, &w.wire.SubscriptionID) != nil || !ValidID(w.wire.SubscriptionID)) {
+		return ErrProfile
+	}
+	if w.Tag != nil && (json.Unmarshal(w.Tag, &w.wire.Tag) != nil || !validTag(w.wire.Tag)) {
+		return ErrProfile
+	}
+	*v = ServerGroup(w.wire)
+	return nil
 }
 
 func (v *WanBinding) UnmarshalJSON(raw []byte) error {

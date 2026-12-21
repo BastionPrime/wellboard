@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 
@@ -12,10 +13,11 @@ import (
 
 // MergeResult describes what one merge did — surfaced for logs and tests.
 type MergeResult struct {
-	Added   int
-	Updated int
-	Stale   int
-	Deleted int
+	Added    int
+	Updated  int
+	Stale    int
+	Deleted  int
+	Conflict bool `json:"-"`
 }
 
 // MatchKey is the 5.7.5 identity of a server within its source:
@@ -44,6 +46,30 @@ func ServerID(sourceID string, key MatchKey) string {
 	return "srv_" + hex.EncodeToString(sum[:])[:8]
 }
 
+func conflictingDefinitions(proxies []map[string]any) bool {
+	first := make(map[MatchKey]map[string]any, len(proxies))
+	for _, proxy := range proxies {
+		key := Key(proxy)
+		prev, found := first[key]
+		if !found {
+			first[key] = proxy
+			continue
+		}
+		if len(prev) != len(proxy) {
+			return true
+		}
+		for field, value := range proxy {
+			if field == "port" {
+				continue
+			} // Key already normalized its wire type.
+			if old, ok := prev[field]; !ok || !reflect.DeepEqual(old, value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Merge folds the fetched proxies of one source into the state server
 // pool (5.7.5). Servers are matched by (name, server, port) within the
 // source:
@@ -59,6 +85,9 @@ func ServerID(sourceID string, key MatchKey) string {
 // Miss counting lives in model.Server.StaleMisses (schema v2); the
 // migration in the store seeds it from the old raw-map encoding.
 func Merge(st *model.State, sourceID string, proxies []map[string]any) MergeResult {
+	if conflictingDefinitions(proxies) {
+		return MergeResult{Conflict: true}
+	}
 	res := MergeResult{}
 
 	// Index current servers of this source by match key.
@@ -85,7 +114,7 @@ func Merge(st *model.State, sourceID string, proxies []map[string]any) MergeResu
 			continue // unusable entry
 		}
 		if seen[key] {
-			continue // duplicate entry in one answer
+			continue // equivalent entry in one answer
 		}
 		seen[key] = true
 

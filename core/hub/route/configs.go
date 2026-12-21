@@ -376,7 +376,9 @@ func patchConfigs(w http.ResponseWriter, r *http.Request) {
 	listener.ReCreateTuic(pointerOrDefaultTuicServer(general.TuicServer, listener.LastTuicConf), tunnel.Tunnel)
 
 	if general.Mode != nil {
+		routingChange.Lock()
 		tunnel.SetMode(*general.Mode)
+		routingChange.Unlock()
 	}
 
 	if general.FindProcessMode != nil {
@@ -441,7 +443,9 @@ func updateConfigs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	routingChange.Lock()
 	executor.ApplyConfig(cfg, force)
+	routingChange.Unlock()
 	render.NoContent(w, r)
 }
 

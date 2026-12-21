@@ -8,6 +8,7 @@
           "config.get",
           "servers.list",
           "rules.list",
+          "routes.explain",
           "backup.export",
           "config.transaction"
         ]
@@ -34,7 +35,8 @@
       "ubus": {
         "wellboard": [
           "config.apply",
-          "config.confirm"
+          "config.confirm",
+          "rulesets.refresh"
         ]
       }
     }
@@ -87,6 +89,48 @@
         "wellboard": [
           "subscriptions.import_nikki",
           "rules.import_nikki"
+        ]
+      }
+    }
+  },
+  "wellboard-subscriptions": {
+    "description": "WellBoard subscriptions",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "subscriptions.refresh",
+          "subscriptions.add",
+          "subscriptions.replace"
+        ]
+      }
+    }
+  },
+  "wellboard-close": {
+    "description": "WellBoard close",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "connections.close"
+        ]
+      }
+    }
+  },
+  "wellboard-diagnostics": {
+    "description": "WellBoard diagnostics",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "diagnostics.run"
+        ]
+      }
+    }
+  },
+  "wellboard-check": {
+    "description": "WellBoard check",
+    "write": {
+      "ubus": {
+        "wellboard": [
+          "servers.check"
         ]
       }
     }

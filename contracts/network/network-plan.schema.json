@@ -14,7 +14,7 @@
       "maximum": 9007199254740991
     },
     "standalone": {
-      "description": "Compiler attestation for validated DIRECT/BLOCK and ordinary AUTO SERVER/GROUP profiles. Absent means require the external mesh selector. Terminal guards remain mandatory.",
+      "description": "Compiler attestation for validated DIRECT/BLOCK and ordinary SERVER/GROUP profiles with AUTO or strict WAN pins on a two-slot site. Absent means require the external mesh selector. Terminal guards remain mandatory.",
       "const": true
     },
     "mesh_mode": {
@@ -46,6 +46,20 @@
       "items": {
         "type": "string",
         "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$"
+      }
+    },
+    "device_guards": {
+      "description": "Optional LAN MAC/IP bindings. An entry without ipv4 is offline. MACs and assigned IPv4 addresses must each be unique (enforced by plan validation).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mac"],
+        "properties": {
+          "mac": {"type": "string", "pattern": "^(?!00:00:00:00:00:00)[0-9a-f][02468ace](?::[0-9a-f]{2}){5}(?![\\s\\S])"},
+          "ipv4": {"type": "string", "pattern": "^(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])(?:\\.(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])){3}(?![\\s\\S])"}
+        }
       }
     },
     "bypass_rule_ids": {

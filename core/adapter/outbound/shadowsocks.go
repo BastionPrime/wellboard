@@ -275,7 +275,11 @@ func (ss *ShadowSocks) ListenPacketContext(ctx context.Context, metadata *C.Meta
 	if err != nil {
 		return nil, err
 	}
+	port := observedUDPPort(pc)
 	pc = ss.method.DialPacketConn(bufio.NewBindPacketConn(pc, addr))
+	if peer, ok := addr.(*net.UDPAddr); ok && peer != nil && port != 0 && ss.option.DialerProxy == "" {
+		return newPacketConnWithPath(pc, ss, port, peer.AddrPort()), nil
+	}
 	return NewPacketConn(pc, ss), nil
 }
 

@@ -6,10 +6,12 @@ import (
 	"github.com/wellboard/wellboard/internal/apply"
 	c "github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/nikki"
 	"github.com/wellboard/wellboard/internal/store"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,7 @@ func TestNikkiPreview(t *testing.T) {
 	m := NewManager(g, nil)
 	calls := 0
 	m.EnableNikki(store.Vault{Root: dir})
+	m.nikki.uci = nil
 	m.nikki.paths = func() []string { calls++; return paths }
 	call := func(body string) string {
 		b, err := json.Marshal(m.Call(context.Background(), testSID, method, []byte(body)))
@@ -70,7 +73,8 @@ func TestNikkiImportDraft(t *testing.T) {
 	if err != nil || seed.Commit() != nil {
 		t.Fatal("seed")
 	}
-	r.Profile.Subscriptions = []model.Subscription{{ID: "prior", Name: "Previous", URLRef: old}}
+	prior := model.Subscription{ID: "prior", Name: "Previous", URLRef: old, AutoMinutes: 45}
+	r.Profile.Subscriptions = []model.Subscription{prior}
 	s := &testProfile{*r.Profile}
 	g := grants{previewMethod: true, importMethod: true, "config.save": true, "config.apply": true, "config.diff": true, "config.cancel": true, "tasks.get": true, "backup.export": true}
 	m := NewManager(g, s)
@@ -82,6 +86,13 @@ func TestNikkiImportDraft(t *testing.T) {
 		}
 	}
 	write("b")
+	name := "Public UCI name"
+	m.nikki.uci = func(context.Context) ([]nikki.SubscriptionEntry, error) {
+		return []nikki.SubscriptionEntry{
+			{URL: "https://old.invalid/sub", Name: "Do not overwrite"},
+			{URL: "https://a.invalid/canary", Name: name},
+		}, nil
+	}
 	m.nikki.paths = func() []string { return []string{path} }
 	call := func(name string, req c.Request) c.Reply {
 		for i := 0; i < 1000; i++ {
@@ -119,6 +130,11 @@ func TestNikkiImportDraft(t *testing.T) {
 		t.Fatal("changed set")
 	}
 	write("b")
+	name = "Renamed UCI source"
+	if x := imp(1); x.Error == nil || x.Error.Code != "conflict" || m.draft != nil {
+		t.Fatal("changed UCI name must invalidate preview")
+	}
+	name = "Public UCI name"
 	r.Profile.Servers[0].Name = "Prior edit"
 	if call("config.save", r).Error != nil {
 		t.Fatal("save")
@@ -133,7 +149,11 @@ func TestNikkiImportDraft(t *testing.T) {
 	if len(p.Subscriptions) != 3 || p.Servers[0].Name != "Prior edit" || len(s.p.Subscriptions) != 1 {
 		t.Fatal("merge")
 	}
-	if call("config.cancel", c.Request{Revision: 3}).Error != nil || m.nikki.pending != nil {
+	if p.Subscriptions[0] != prior || p.Subscriptions[1].Name != name || p.Subscriptions[1].AutoMinutes != 0 ||
+		p.Subscriptions[2].Name != "Nikki 3" || p.Subscriptions[2].AutoMinutes != 0 {
+		t.Fatal("incorrect imported metadata or existing subscription changed")
+	}
+	if call("config.cancel", c.Request{Revision: 3}).Error != nil || m.urls.pending != nil {
 		t.Fatal("cancel")
 	}
 	check, e := v.BeginURLs(p.ID)
@@ -152,7 +172,7 @@ func TestNikkiImportDraft(t *testing.T) {
 		t.Fatal("subscription ACL")
 	}
 	g["subscriptions.refresh"] = true
-	if call("config.save", save).Error != nil || m.nikki.pending == nil || !m.nikki.pending.Has(p.ID, edited.Subscriptions[1].URLRef) || m.nikki.pending.Has(p.ID, removed) {
+	if call("config.save", save).Error != nil || m.urls.pending == nil || !m.urls.pending.Has(p.ID, edited.Subscriptions[1].URLRef) || m.urls.pending.Has(p.ID, removed) {
 		t.Fatal("draft URL retention")
 	}
 	if imp(5).Data != (c.NikkiImport{Revision: 6, Added: 1}) {
@@ -224,6 +244,7 @@ func TestNikkiAfterRestart(t *testing.T) {
 		adapter := apply.Adapter[model.Profile, model.ApplyTransaction]{Manager: sm, Resolve: func(context.Context, model.Profile) (apply.Change, error) { return apply.Change{}, nil }}
 		m := NewManager(g, adapter)
 		m.EnableNikki(v)
+		m.nikki.uci = nil
 		m.nikki.paths = func() []string { return paths }
 		if err := m.Register("config.confirm", sm); err != nil {
 			t.Fatal(err)
@@ -298,5 +319,45 @@ func TestNikkiAfterRestart(t *testing.T) {
 		if string(b) != `{"data":{"revision":2,"added":0}}` || m.draft != nil {
 			t.Fatal("repeat")
 		}
+	}
+}
+
+func TestNikkiMixedDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.yaml")
+	const yaml = `proxy-providers: {private_overlap: {url: "https://z.invalid/uci"}, private_late: {url: "https://y.invalid/yaml"}, private_early: {url: "https://a.invalid/yaml"}, private_duplicate: {url: "https://a.invalid/yaml"}}`
+	if err := os.WriteFile(path, []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uci := []nikki.SubscriptionEntry{
+		{URL: "https://z.invalid/uci", Name: "Public UCI name"},
+		{URL: "https://b.invalid/uci"},
+		{URL: "https://z.invalid/uci", Name: "Duplicate UCI name"},
+	}
+	n := nikkiImport{
+		paths: func() []string { return []string{path} },
+		key:   "fixture",
+		uci:   func(context.Context) ([]nikki.SubscriptionEntry, error) { return uci, nil },
+	}
+	ctx := context.Background()
+	entries, skips, err := n.scan(ctx)
+	var urls []string
+	for _, entry := range entries {
+		urls = append(urls, entry.URL)
+	}
+	if err != nil || skips != 0 || !slices.Equal(urls, []string{"https://z.invalid/uci", "https://b.invalid/uci", "https://a.invalid/yaml", "https://y.invalid/yaml"}) {
+		t.Fatal("expected UCI order followed by sorted, deduplicated YAML-only URLs")
+	}
+	first := n.preview(ctx, testSID)
+	preview, ok := first.Data.(c.NikkiPreview)
+	raw, _ := json.Marshal(first)
+	if !ok || preview.Unique != 4 || preview.Skipped != 0 ||
+		!slices.Equal(preview.Names, []string{"Public UCI name", "Nikki 2", "Nikki 3", "Nikki 4"}) ||
+		strings.Contains(string(raw), ".invalid") || strings.Contains(string(raw), "private_") {
+		t.Fatal("mixed preview must preserve public UCI names and redact URLs and YAML labels")
+	}
+	uci[1].URL = "https://b.invalid/changed"
+	if n.preview(ctx, testSID).Data.(c.NikkiPreview).ID == preview.ID {
+		t.Fatal("changed UCI source must invalidate preview")
 	}
 }
