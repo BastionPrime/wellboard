@@ -1,8 +1,16 @@
 package profilecmd
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+
 	"strings"
 	"testing"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 func TestMWANTables(t *testing.T) {
@@ -81,5 +89,92 @@ func TestMWANDHCPPPPoEReconnect(t *testing.T) {
 				t.Fatalf("want DHCP table 3 and PPPoE table 1, got %v, err %v", got, err)
 			}
 		})
+	}
+}
+
+func TestManualNetworkBeforeStop(t *testing.T) {
+	const dump = `{"interface":[{"interface":"lan","up":true,"l3_device":"br-lan"},{"interface":"wan","up":true,"l3_device":"br-wan"},{"interface":"wanb","up":true,"l3_device":"pppoe-wanb"}]}`
+	base, err := initialTopology([]byte(dump))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.mwan = true
+	base.tables = [2]int{3, 1}
+	for _, mode := range []string{"ok", "no_mwan", "changed_table", "reconnect", "disappeared", "ifindex", "gateway"} {
+		t.Run(mode, func(t *testing.T) {
+			current := base
+			calls := 0
+			n := manualNetwork{inspect: func(context.Context) (setupPreview, error) {
+				calls++
+				if mode == "no_mwan" {
+					current.mwan = false
+				}
+				if calls == 2 && mode == "changed_table" {
+					current.tables[1] = 7
+				}
+				if calls == 3 && mode == "ifindex" {
+					current.links[2]++
+				}
+				if calls == 3 && mode == "gateway" {
+					current.defaults[0].Gateway = "192.0.2.1"
+				}
+				if calls == 3 && mode == "reconnect" {
+					current.devices[1] = "pppoe-new"
+				}
+				if calls == 3 && mode == "disappeared" {
+					return setupPreview{}, errSetupConflict
+				}
+				return current, nil
+			}}
+			ctx := context.Background()
+			if n.verify(ctx) == nil {
+				t.Fatal("verified before compile")
+			}
+			stage := t.TempDir()
+			p := model.Profile{ID: "initial", SchemaVersion: model.ProfileSchema, Revision: 1, DefaultAction: model.RouteAction{Kind: "DIRECT"}}
+			err := n.compile(stage, "", p)
+			if mode == "no_mwan" || mode == "changed_table" {
+				if !errors.Is(err, errManualNetwork) || n.verified != nil {
+					t.Fatal("accepted network", err)
+				}
+				return
+			}
+			if err != nil || calls != 2 {
+				t.Fatal(err, calls)
+			}
+			var got model.Profile
+			var plan network
+			var site struct {
+				WAN1, WAN2 struct {
+					Network string
+					Table   int
+				}
+			}
+			for file, obj := range map[string]any{"baseline.json": &got, "network.json": &plan, "network-site.json": &site} {
+				path := filepath.Join(stage, file)
+				st, e := os.Stat(path)
+				if e != nil || st.Mode().Perm() != 0600 || json.Unmarshal(read(t, path), obj) != nil {
+					t.Fatal(file)
+				}
+			}
+			if len(got.WanBindings) != 2 || got.WanBindings[0].Interface != "br-wan" || got.WanBindings[1].Interface != "pppoe-wanb" || !plan.Standalone || strings.Join(plan.WAN, ",") != "wan,wanb" || site.WAN1.Table != 3 || site.WAN2.Table != 1 || site.WAN1.Network != "wan" || site.WAN2.Network != "wanb" {
+				t.Fatal("wrong projection")
+			}
+			if err = n.verify(ctx); (err == nil) != (mode == "ok") {
+				t.Fatal("wrong stop decision", err)
+			}
+		})
+	}
+}
+
+func TestManualMainDefault(t *testing.T) {
+	const row = "wan 00000000 010200C0 0003 0 0 10 00000000 0 0 0\n"
+	if got, err := manualMainDefault([]byte(row), "wan"); err != nil || got.Gateway != "010200C0" || got.Metric != 10 {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{"", row + row, strings.Replace(row, "wan", "tun", 1), strings.Replace(row, "0003", "0203", 1), strings.Replace(row, "0003", "0000", 1), strings.Replace(row, "00000000", "01000000", 1)} {
+		if _, err := manualMainDefault([]byte(bad), "wan"); err == nil {
+			t.Fatal("accepted missing or conflicting route")
+		}
 	}
 }

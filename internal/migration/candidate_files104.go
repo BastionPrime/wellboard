@@ -29,11 +29,15 @@ type candidateMetadata104 struct {
 }
 
 func checkCandidateFiles104(ctx context.Context, root, dir string, active bool) error {
+	return checkPackageFiles104(ctx, root, dir, candidatePackages104, candidatePaths104, active, false)
+}
+
+func checkPackageFiles104(ctx context.Context, root, dir string, packages []package104, paths map[string]string, active, factoryOnly bool) error {
 	if !bootDir104(root) {
 		return ErrAPKConfigConflict
 	}
 	seen := map[string]bool{}
-	for _, pkg := range candidatePackages104 {
+	for _, pkg := range packages {
 		path := filepath.Join(dir, pkg.filename())
 		raw, err := runAPK104(ctx, []string{"adbdump", path})
 		if err != nil || len(raw) > 1<<20 {
@@ -60,7 +64,7 @@ func checkCandidateFiles104(ctx context.Context, root, dir string, active bool) 
 					return ErrAPKKit
 				}
 				rel := filepath.Join(folder.Name, file.Name)
-				if seen[rel] || candidatePaths104[rel] != pkg.name {
+				if seen[rel] || paths[rel] != pkg.name {
 					return ErrAPKKit
 				}
 				seen[rel] = true
@@ -69,7 +73,7 @@ func checkCandidateFiles104(ctx context.Context, root, dir string, active bool) 
 				if err != nil {
 					return ErrAPKConfigConflict
 				}
-				if rel == "etc/config/wellboard" && file.Hash == factoryClient104 && file.Size == 478 && st.Size() == 286 {
+				if !factoryOnly && rel == "etc/config/wellboard" && file.Hash == factoryClient104 && file.Size == 478 && st.Size() == 286 {
 					file.Size = 286
 					file.Hash = committedClient104
 					if active {
@@ -99,7 +103,7 @@ func checkCandidateFiles104(ctx context.Context, root, dir string, active bool) 
 			}
 		}
 	}
-	if len(seen) != len(candidatePaths104) || !seen["usr/bin/wellboard"] {
+	if len(seen) != len(paths) || !seen["usr/bin/wellboard"] {
 		return ErrAPKKit
 	}
 	return nil

@@ -80,7 +80,9 @@ func checkRunningPlan(ctx context.Context, v store.Vault, rt apply.Local, plan a
 	if err := network.EnsureDeviceGuards(ctx, networkPlan, live); err != nil {
 		return err
 	}
-	if actual, e := rt.Core.SettledManifest(ctx); e != nil || actual != live {
+	if actual, e := rt.Core.SettledManifest(ctx); e != nil {
+		return e
+	} else if actual != live {
 		return coreclient.ErrManifestMismatch
 	}
 	return rt.Health(ctx, plan)
@@ -101,13 +103,80 @@ func proveDHCP(ctx context.Context, proof rebindProof) error {
 	return invoke(ctx, op, proof, nil)
 }
 
+type startupError struct {
+	phase string
+	cause error
+}
+
+func (e *startupError) Error() string { return "manager startup failed" }
+func (e *startupError) Unwrap() error { return e.cause }
+
 func startRuntime(v store.Vault, rt apply.Local) error {
 	return waitForDHCP(context.Background(), 2*time.Second, func() error { return startWithProof(v, rt, proveDHCP) })
 }
 
+// A crash can leave the initial revision in Core before Bootstrap writes the
+// journal. Core rejects a second submission, even if its digest is identical.
+func resumeInitialNetwork(ctx context.Context, rt apply.Local, plan apply.Plan, revision uint64) (bool, error) {
+	live, err := rt.Core.SettledManifest(ctx)
+	if err != nil {
+		var status *coreclient.HTTPError
+		if errors.As(err, &status) && status.StatusCode == 404 {
+			return false, nil
+		}
+		return false, err
+	}
+	core, network, err := rt.Compile(ctx, plan)
+	if err != nil {
+		return false, err
+	}
+	want, ok := coreclient.Identify(core)
+	if !ok || want.Revision != revision || want != live {
+		return false, coreclient.ErrManifestMismatch
+	}
+	verify := func() error {
+		now, err := rt.Core.SettledManifest(ctx)
+		if err != nil {
+			return err
+		}
+		if now != want {
+			return coreclient.ErrManifestMismatch
+		}
+		return ctx.Err()
+	}
+	if err := rt.Network.Check(ctx, network); err != nil {
+		return false, err
+	}
+	if err := verify(); err != nil {
+		return false, err
+	}
+	if err := rt.Network.Prepare(ctx, network); err != nil {
+		return false, err
+	}
+	if err := rt.Core.Health(ctx); err != nil {
+		return false, err
+	}
+	if err := verify(); err != nil {
+		return false, err
+	}
+	if err := rt.Network.Activate(ctx); err != nil {
+		return false, err
+	}
+	if err := verify(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, rebindProof) error) (err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	phase := "core-ready"
+	defer func() {
+		if err != nil {
+			err = &startupError{phase, err}
+		}
+	}()
 	for rt.Core.Health(ctx) != nil {
 		select {
 		case <-ctx.Done():
@@ -115,8 +184,19 @@ func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, r
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
+	phase = "profile"
 	j, err := v.Read()
 	fresh := errors.Is(err, os.ErrNotExist)
+	protect := fresh
+	defer func() {
+		if protect && err != nil {
+			hold, stop := context.WithTimeout(context.Background(), 15*time.Second)
+			defer stop()
+			if holdErr := rt.SafeMode(hold); holdErr != nil {
+				err = errors.Join(err, errStartupHold, holdErr)
+			}
+		}
+	}()
 	var c apply.Change
 	var rev uint64
 	if fresh {
@@ -132,6 +212,7 @@ func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, r
 		if err = checkPrerequisite(ctx, p); err != nil {
 			return err
 		}
+		phase = "resolve"
 		c, e = resolve(ctx, p)
 		if e != nil {
 			return e
@@ -152,6 +233,7 @@ func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, r
 	if err != nil {
 		return err
 	}
+	phase = "reconcile"
 	// A manager-only respawn may find the committed revision already loaded.
 	if !fresh {
 		p, e := cli.ReadProfile(bytes.NewReader(c.Profile))
@@ -216,7 +298,9 @@ func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, r
 				}
 				return err
 			}
-			if again, err := rt.Core.SettledManifest(ctx); err != nil || again != live {
+			if again, err := rt.Core.SettledManifest(ctx); err != nil {
+				return err
+			} else if again != live {
 				return coreclient.ErrManifestMismatch
 			}
 			sm := apply.NewSafe(v, rt, p.Revision)
@@ -232,19 +316,44 @@ func startWithProof(v store.Vault, rt apply.Local, prove func(context.Context, r
 			return coreclient.ErrManifestMismatch
 		}
 	}
-	if err = rt.Validate(ctx, c.Plan); err != nil {
-		return err
-	}
-	defer func() {
+	resumed := false
+	if fresh {
+		phase = "resume-initial"
+		resumed, err = resumeInitialNetwork(ctx, rt, c.Plan, rev)
 		if err != nil {
-			_ = rt.SafeMode(context.Background())
+			return err
 		}
-	}()
-	if err = rt.Install(ctx, c.Plan); err != nil {
-		return err
+	}
+	if !resumed {
+		phase = "validate"
+		validateErr := rt.Validate(ctx, c.Plan)
+		var rejection *coreclient.HTTPError
+		if validateErr != nil && !(fresh && errors.As(validateErr, &rejection) && rejection.StatusCode == 422) {
+			return validateErr
+		}
+		if fresh {
+			phase = "resume-initial"
+			resumed, err = resumeInitialNetwork(ctx, rt, c.Plan, rev)
+			if err != nil {
+				return err
+			}
+		}
+		if !resumed && validateErr != nil {
+			phase = "validate"
+			return validateErr
+		}
+	}
+	if !resumed {
+		protect = true
+		phase = "install"
+		if err = rt.Install(ctx, c.Plan); err != nil {
+			return err
+		}
 	}
 	if fresh {
-		return apply.NewSafe(v, rt, 0).Bootstrap(c, rev)
+		phase = "bootstrap"
+		return apply.NewSafe(v, rt, 0).BootstrapContext(ctx, c, rev)
 	}
+	phase = "health"
 	return rt.Health(ctx, c.Plan)
 }

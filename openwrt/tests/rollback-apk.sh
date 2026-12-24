@@ -47,7 +47,7 @@ fi
 uci_phase() { WB_TEST_APK_ROOT=/tmp/root/etc WB_TEST_APK_PHASE="$1" uci-test -test.run '^TestUCI104PackagePhase$'; }
 mkdir root kit
 cp /old/wellboard-*.apk /old/luci-*.apk /old/nikki-*.apk /old/mihomo-"$1"-*.apk kit/
-apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle curl firewall4 ip-full kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun libc yq luci-base flock jq kmod-nft-nat nftables-json rpcd uhttpd-mod-ubus' -o platform.apk
+apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle curl firewall4 ip-full kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun libc yq luci-base flock jq kmod-nft-nat nftables-json rpcd uhttpd-mod-ubus ucode ucode-mod-uci' -o platform.apk
 apk mkpkg -I name:kmod-dummy -I version:1-r1 -I arch:aarch64_cortex-a53 -o dummy.apk
 apk add --root /tmp/root --root-tmpfs=no --arch aarch64_cortex-a53 --arch all --no-network --repositories-file /dev/null --allow-untrusted --initdb --usermode --no-scripts ./platform.apk ./dummy.apk /tmp/kit/*.apk >/dev/null
 cp root/lib/apk/db/installed /lib/apk/db/

@@ -4,7 +4,7 @@ WB_ROOT ?= $(abspath $(realpath $(CURDIR))/../..)
 PREBUILT_DIR ?= $(WB_ROOT)/.build
 PKG_NAME:=wellboard
 PKG_VERSION:=$(strip $(shell cat $(WB_ROOT)/VERSION))
-PKG_RELEASE:=1
+PKG_RELEASE:=131
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=WellBoard project <dev@wellboard.local>
 
@@ -22,7 +22,7 @@ define Package/wellboard
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WellBoard Client Manager and UI
-  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket +kmod-inet-diag +firewall4 +kmod-nft-nat +uhttpd-mod-ubus
+  DEPENDS:=+wellboard-core +ca-bundle +curl +rpcd +jq +flock +ip-full +nftables-json +kmod-nft-tproxy +kmod-nft-socket +kmod-inet-diag +firewall4 +kmod-nft-nat +uhttpd-mod-ubus +ucode +ucode-mod-uci
   EXTRA_DEPENDS:=wellboard-core (= $(PKG_VERSION)-r$(PKG_RELEASE))
 endef
 

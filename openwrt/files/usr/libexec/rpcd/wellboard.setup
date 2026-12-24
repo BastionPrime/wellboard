@@ -1,5 +1,6 @@
 #!/bin/sh
 # Setup works before the manager starts. Only create can publish a profile.
+# Both controls accept poll:<job-id>; detached workers are not RPC methods.
 set -eu
 
 confdir=/etc/wellboard
@@ -25,6 +26,20 @@ case "${1:-}" in
         exit 1
         ;;
 esac
+
+umask 077
+jobs=/var/run/wellboard-setup
+locked=false
+if { [ -d "$jobs" ] || mkdir "$jobs" 2>/dev/null || [ -d "$jobs" ]; } &&
+   [ ! -L "$jobs" ] && [ ! -L "$jobs/lock" ] &&
+   { [ ! -e "$jobs/lock" ] || [ -f "$jobs/lock" ]; }; then
+    exec 7>>"$jobs/lock"
+    if [ -x /usr/bin/util-linux-flock ]; then
+        /usr/bin/util-linux-flock -s -n 7 && locked=true
+    else
+        flock -s -n 7 && locked=true
+    fi
+fi
 
 enabled_rc="$(uci -q get wellboard.main.enabled 2>/dev/null)" || enabled_rc=
 case "$enabled_rc" in
@@ -73,7 +88,7 @@ case "$state" in
 esac
 
 off_verified=false
-if [ "$enabled:$manager:$core" = false:false:false ] && (
+if [ "$locked:$enabled:$manager:$core" = true:false:false:false ] && (
     . /usr/share/wellboard/runtime.sh || exit 1
     vpn_service_empty "$svc" && vpn_still_disabled && vpn_no_trial &&
         /usr/share/wellboard/network verify-off && vpn_service_stopped &&

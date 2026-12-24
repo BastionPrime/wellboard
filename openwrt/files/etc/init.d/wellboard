@@ -29,7 +29,12 @@ start_service() {
         # vpn_on already requires an empty instance list. rc.common restart
         # would issue a service delete even on the first start.
         if [ "$action" = vpn_on ]; then
-            /etc/init.d/wellboard-core start
+            if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+                [ "$(readlink /proc/self/fd/8)" = "$(readlink -f /var/lock/procd_wellboard-core.lock)" ] || return 1
+                /etc/init.d/wellboard-core start 1000>&8 8>&-
+            else
+                /etc/init.d/wellboard-core start
+            fi
         else
             /etc/init.d/wellboard-core restart
         fi
@@ -64,6 +69,7 @@ vpn_off() (
     [ -z "$changes" ] || { echo 'wellboard: pending UCI changes' >&2; return 1; }
     enabled=$(uci -q get wellboard.main.enabled) || return 1
     vpn_stop_preflight || return $?
+    if ! vpn_start_confirmed; then vpn_matches_pending "$enabled" || return 1; fi
     case "$enabled" in
         1)
             stage=$(mktemp -d /tmp/wb-off.XXXXXX) || return 1
@@ -120,8 +126,13 @@ vpn_stop_runtime() (
     fi
     services=$(ubus -t 2 call service list '{"name":"wellboard-core"}') || return 1
     if ! printf '%s\n' "$services" | jq -e '.=={}' >/dev/null; then
-        # Do not inherit the parent's procd lock when stopping a separate service.
-        /etc/init.d/wellboard-core stop 1000>&- || return 1
+        # Recovery holds both locks. Pass only the Core lock as procd's fd 1000.
+        if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+            [ "$(readlink /proc/self/fd/8)" = "$(readlink -f /var/lock/procd_wellboard-core.lock)" ] || return 1
+            /etc/init.d/wellboard-core stop 1000>&8 8>&- || return 1
+        else
+            /etc/init.d/wellboard-core stop 1000>&- || return 1
+        fi
     fi
     tries=0
     while :; do
@@ -203,19 +214,40 @@ recover_trial() (
 )
 
 vpn_save_pending() (
-    local file
+    local file marker
     vpn_start_confirmed || return 1
+    marker=$WB_START_MARKER
+    if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+        case "${WELLBOARD_HANDOFF:-}" in ''|*[!0-9a-f]*) return 1;; esac
+        [ "${#WELLBOARD_HANDOFF}" = 32 ] && [ -f "$1/committing" ] && [ ! -L "$1/committing" ] || return 1
+        printf '%s' "$WELLBOARD_HANDOFF" | cmp -s - "$1/committing" || return 1
+        vpn_installer_alive || return 1
+        marker=$WB_TRIAL_MARKER
+    fi
     umask 077
-    file=$(mktemp "$WB_START_MARKER.XXXXXX") || return 1
+    file=$(mktemp "$marker.XXXXXX") || return 1
     trap 'rm -f "$file"' EXIT
     (cd "$1" && sha256sum original expected) >"$file" || return 1
-    mv "$file" "$WB_START_MARKER" || return 1
+    mv "$file" "$marker" || return 1
     sync
 )
 
+# After reboot neither the handoff environment nor the volatile trial exists.
+vpn_pending_path() {
+    [ ! -L "$WB_START_MARKER" ] && [ ! -L "$WB_TRIAL_MARKER" ] || return 1
+    if [ -e "$WB_TRIAL_MARKER" ]; then
+        [ -f "$WB_TRIAL_MARKER" ] && [ ! -e "$WB_START_MARKER" ] || return 1
+        printf '%s\n' "$WB_TRIAL_MARKER"
+    else
+        [ -f "$WB_START_MARKER" ] || return 1
+        printf '%s\n' "$WB_START_MARKER"
+    fi
+}
+
 vpn_matches_pending() (
-    local changes exported hash name
-    [ -f "$WB_START_MARKER" ] && [ ! -L "$WB_START_MARKER" ] || return 1
+    local changes exported hash name marker
+    marker=$(vpn_pending_path) || return 1
+    [ "$marker" = "${2:-$marker}" ] || return 1
     case "$1" in 0) name=original;; 1) name=expected;; *) return 1;; esac
     changes=$(uci -q changes wellboard) || return 1
     [ -z "$changes" ] && [ "$(uci -q get wellboard.main.enabled)" = "$1" ] || return 1
@@ -227,13 +259,16 @@ vpn_matches_pending() (
     awk -v key="$name" -v hash="${hash%% *}" '
         NF!=2 || length($1)!=64 || $1~/[^0-9a-f]/ || $2!=(NR==1?"original":"expected") {bad=1}
         $2==key && $1==hash {matched=1}
-        END {exit (bad || !matched || NR!=2)}' "$WB_START_MARKER"
+        END {exit (bad || !matched || NR!=2)}' "$marker"
 )
 
 vpn_finish_pending() {
-    vpn_matches_pending "$1" || return 1
+    local marker
+    marker=$(vpn_pending_path) || return 1
+    [ "$1" = 0 ] || [ "$marker" = "$WB_START_MARKER" ] || return 1
+    vpn_matches_pending "$1" "$marker" || return 1
     sync || return 1
-    rm -f "$WB_START_MARKER" || return 1
+    rm -f "$marker" || return 1
     sync
 }
 
@@ -252,6 +287,14 @@ vpn_recover_boot() (
     vpn_finish_pending 0
 )
 
+vpn_installer_alive() {
+    local pipe
+    [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ] || return 0
+    pipe=$(readlink /proc/self/fd/9) || return 1
+    case "$pipe" in pipe:\[*\]) :;; *) return 1;; esac
+    [ "$(readlink "${WELLBOARD_INSTALL_PIPE:-}")" = "$pipe" ]
+}
+
 vpn_commit_trial() {
     local stage guard changes
     stage=$1 guard=$2
@@ -267,15 +310,22 @@ vpn_commit_trial() {
     vpn_save_pending "$stage" || return 1
     vpn_matches_pending 0 || return 1
     kill -0 "$guard" 2>/dev/null || return 1
+    vpn_installer_alive || return 1
     uci -t "$stage/save" commit wellboard || return 1
     uci -q export wellboard >"$stage/current" || return 1
     cmp -s "$stage/current" "$stage/expected" || return 1
     [ "$(uci -q get wellboard.main.enabled)" = 1 ] && vpn_ready || return 1
-    vpn_finish_pending 1
+    vpn_installer_alive || return 1
+    if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+        # A manual handoff is not approval to restart on boot.
+        vpn_matches_pending 1 "$WB_TRIAL_MARKER" && sync
+    else
+        vpn_finish_pending 1
+    fi
 }
 
 vpn_on() (
-    local changes stage services plan tried tries
+    local changes stage services plan tried now deadline
     [ "$#" = 0 ] || return 1
     vpn_migration_allows_start vpn_on || return 1
     umask 077
@@ -317,16 +367,25 @@ vpn_on() (
     uci -q -c "$stage" -t "$stage/save" export wellboard >"$stage/expected" || return 1
     [ -s "$stage/expected" ] || return 1
     rm -f /var/run/wellboard/manager.ready || return 1
-    setsid /etc/init.d/wellboard recover_trial "${stage##*/}" 1000>&- </dev/null >/dev/null 2>&1 &
+    vpn_installer_alive || return 1
+    WELLBOARD_INHERIT_CORE_LOCK=0 setsid /etc/init.d/wellboard recover_trial "${stage##*/}" 9>&- 8>&- 1000>&- </dev/null >/dev/null 2>&1 &
     local guard=$!
     kill -0 "$guard" 2>/dev/null || return 1
-    : >"$stage/armed" || return 1
+    if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+        [ "${#WELLBOARD_HANDOFF}" = 32 ] || return 1
+        printf '%s' "$WELLBOARD_HANDOFF" >"$stage/armed" || return 1
+    else
+        : >"$stage/armed" || return 1
+    fi
     tried=1
     (export UCI_CONFIG_DIR="$stage"; start) || return 1
-    tries=0
+    # Include the manager's 90s startup budget. Never extend the deadline on respawn.
+    read -r now _ </proc/uptime || return 1
+    deadline=$(( ${now%%.*} + 100 ))
     until vpn_ready; do
-        tries=$((tries+1))
-        [ "$tries" -lt 6 ] || return 1
+        vpn_installer_alive || return 1
+        read -r now _ </proc/uptime || return 1
+        [ "${now%%.*}" -lt "$deadline" ] || return 1
         sleep 1 || return 1
     done
     changes=$(uci -q changes wellboard) || return 1
@@ -337,8 +396,13 @@ vpn_on() (
     mv "$stage/armed" "$stage/committing" || return 1
     tried=2
     vpn_commit_trial "$stage" "$guard" || return 1
-    rm -f "$stage/committing" || return 1
-    tried=0
+    vpn_installer_alive || return 1
+    if [ "${WELLBOARD_INHERIT_CORE_LOCK:-}" = 1 ]; then
+        trap - EXIT
+    else
+        rm -f "$stage/committing" || return 1
+        tried=0
+    fi
 )
 
 reload_service() {

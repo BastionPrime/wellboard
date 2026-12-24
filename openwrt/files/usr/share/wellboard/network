@@ -2,6 +2,10 @@
 set -eu
 umask 077
 lib=$(dirname "$0")
+# Offline APK installs do not run the alternatives hook.
+if [ -x /usr/bin/util-linux-flock ]; then
+    flock() { /usr/bin/util-linux-flock "$@"; }
+fi
 state=${WB_RUN:-/var/run/wellboard-net}
 mkdir -p "$state"
 wan_event=

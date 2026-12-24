@@ -40,6 +40,16 @@ func writeProfile104(stage string, files map[string][]byte, scope scope104, prep
 	if err != nil {
 		return empty, ErrSnapshot
 	}
+	return writeStagedProfile(stage, files, scope, prepare, feeds, old)
+}
+
+func writeStagedProfile(stage string, files map[string][]byte, scope scope104, prepare func(string, model.Profile) error, feeds *NikkiSources104, old Staged) (Inventory104, error) {
+	var empty Inventory104
+	var err error
+	if len(files["hwid"]) == 0 && (scope != onlySources104 || prepare != nil || feeds == nil || feeds.loaded != nil || feeds.policy != nil) {
+		return empty, ErrSnapshot
+	}
+	existing := len(old.State.Sources)
 	if feeds != nil && feeds.merge(&old) != nil {
 		return empty, ErrNikkiSources104
 	}
@@ -52,11 +62,11 @@ func writeProfile104(stage string, files map[string][]byte, scope scope104, prep
 	defer draft.Cancel()
 	urls := make(map[string]string)
 	now := time.Now().Unix()
-	for _, src := range old.State.Sources {
+	for i, src := range old.State.Sources {
 		if src.Kind == string(model.SourceManual) && src.URL == "" {
 			continue
 		}
-		if src.Kind != string(model.SourceSubscription) || !model.ValidSubscriptionURL(src.URL) || !old.public104(src.Name) || !old.public104(src.ID) {
+		if src.Kind != string(model.SourceSubscription) || !model.ValidSubscriptionURL(src.URL) || !old.publicSourceLabel(src.Name) || !old.publicSourceLabel(src.ID) {
 			return empty, ErrSnapshot
 		}
 		seconds := src.UpdateIntervalSec
@@ -72,6 +82,10 @@ func writeProfile104(stage string, files map[string][]byte, scope scope104, prep
 		}
 		urls[ref] = src.URL
 		sub := model.Subscription{ID: src.ID, Name: src.Name, URLRef: ref, Enabled: src.Enabled && !src.Disabled, AutoMinutes: uint16(seconds / 60)}
+		// Nikki prefer controls startup selection, not periodic refresh.
+		if i >= existing && feeds != nil && feeds.loaded == nil && feeds.preferences[src.URL] != "" {
+			sub.AutoMinutes = 0
+		}
 		if src.UserInfo != nil {
 			sub.ExpiresAt = src.UserInfo.Expire
 			if sub.ExpiresAt > 0 && sub.ExpiresAt <= now {
@@ -114,13 +128,15 @@ func writeProfile104(stage string, files map[string][]byte, scope scope104, prep
 	if draft.Commit() != nil {
 		return empty, ErrSnapshot
 	}
-	identity := hwid.NewManager(stage, true)
-	if write104(identity.Path(), files["hwid"]) != nil {
-		return empty, ErrSnapshot
-	}
-	recorded, err := readLegacy(identity.Path(), 256, true)
-	if err != nil || !bytes.Equal(recorded, files["hwid"]) {
-		return empty, ErrSnapshot
+	if len(files["hwid"]) != 0 {
+		identity := hwid.NewManager(stage, true)
+		if write104(identity.Path(), files["hwid"]) != nil {
+			return empty, ErrSnapshot
+		}
+		recorded, err := readLegacy(identity.Path(), 256, true)
+		if err != nil || !bytes.Equal(recorded, files["hwid"]) {
+			return empty, ErrSnapshot
+		}
 	}
 	for _, sub := range checked.Subscriptions {
 		err := vault.WithURL(checked.ID, sub.URLRef, func(value string) error {

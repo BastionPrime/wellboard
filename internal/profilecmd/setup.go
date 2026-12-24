@@ -2,6 +2,8 @@ package profilecmd
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"github.com/wellboard/wellboard/internal/auth"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/store"
+	"golang.org/x/sys/unix"
 )
 
 type setupInput struct {
@@ -24,15 +27,17 @@ type setupInput struct {
 	WAN2    string `json:"wan2,omitempty"`
 }
 type setupPreview struct {
-	LAN     string `json:"lan"`
-	WAN     string `json:"wan"`
-	WAN2    string `json:"wan2,omitempty"`
-	Port    int    `json:"port"`
-	DNS     int    `json:"dns"`
-	IPv6    bool   `json:"ipv6"`
-	devices [2]string
-	tables  [2]int
-	mwan    bool
+	LAN      string `json:"lan"`
+	WAN      string `json:"wan"`
+	WAN2     string `json:"wan2,omitempty"`
+	Port     int    `json:"port"`
+	DNS      int    `json:"dns"`
+	IPv6     bool   `json:"ipv6"`
+	devices  [2]string
+	links    [3]int
+	defaults [2]manualDefault
+	tables   [2]int
+	mwan     bool
 }
 type setupInterface struct {
 	Name   string `json:"interface"`
@@ -116,7 +121,11 @@ func inspectSetup(ctx context.Context) (setupPreview, error) {
 	if x, ok := e.(*exec.ExitError); !ok || x.ExitCode() != 1 {
 		return setupPreview{}, errSetupConflict
 	}
-	b, e = exec.CommandContext(ctx, "/bin/ubus", "call", "network.interface", "dump").Output()
+	return inspectTopology(ctx)
+}
+
+func inspectTopology(ctx context.Context) (setupPreview, error) {
+	b, e := exec.CommandContext(ctx, "/bin/ubus", "call", "network.interface", "dump").Output()
 	if e != nil {
 		return setupPreview{}, e
 	}
@@ -149,10 +158,15 @@ func emptySetupDir(dir string) error {
 
 func (h helper) initialFiles(preview setupPreview) (map[string]any, error) {
 	p := model.Profile{ID: "initial", SchemaVersion: model.ProfileSchema, Revision: 1, DefaultAction: model.RouteAction{Kind: "DIRECT"}}
-	return h.profileFiles(preview, p)
+	return h.profileFiles(preview, p, nil)
 }
 
-func (h helper) profileFiles(preview setupPreview, p model.Profile) (map[string]any, error) {
+type trialCapture struct {
+	pins    map[string]string
+	coreSHA string
+}
+
+func (h helper) profileFiles(preview setupPreview, p model.Profile, capture *trialCapture) (map[string]any, error) {
 	if preview.mwan && preview.WAN2 != "" {
 		p.WanBindings = []model.WanBinding{
 			{ID: preview.WAN, Interface: preview.devices[0], Strict: true},
@@ -168,8 +182,15 @@ func (h helper) profileFiles(preview setupPreview, p model.Profile) (map[string]
 		return nil, e
 	}
 	a, body, e := h.project(p, c, pins)
+	defer clear(body)
 	if e != nil || !a.Network.Standalone || h.check(a, body) != nil {
 		return nil, model.ErrProfile
+	}
+	if capture != nil {
+		if a.Core.Revision != 1 {
+			return nil, model.ErrProfile
+		}
+		*capture = trialCapture{pins: pins, coreSHA: a.Core.SHA256}
 	}
 	site := map[string]any{"version": 1, "lan": []string{preview.LAN}, "mesh": []string{}, "meshFailClosedApproved": true, "wan1": map[string]any{"network": preview.WAN, "table": preview.tables[0]}, "wan2": nil, "port": preview.Port, "dns": preview.DNS, "ipv6": preview.IPv6, "bypass": map[string]string{}}
 	if preview.WAN2 != "" {
@@ -243,26 +264,343 @@ func controlFailure(ctx context.Context, method string, err error) string {
 	return "unavailable"
 }
 
+const setupJobs = "/var/run/wellboard-setup"
+
+type setupJob struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	Error string `json:"failure,omitempty"`
+}
+
+func validSetupJob(id string) bool {
+	b, err := hex.DecodeString(id)
+	return err == nil && len(b) == 16 && hex.EncodeToString(b) == id
+}
+
+func setupLock(dir string) (*os.File, error) {
+	return setupLockMode(dir, syscall.LOCK_EX)
+}
+
+func setupLockMode(dir string, mode int) (*os.File, error) {
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	st, err := os.Lstat(dir)
+	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+		return nil, errSetupConflict
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// The global flock also covers preflight, before a new job exists. The OFD
+// lock belongs to this job only and dies with the last copy of worker fd 3.
+func startSetupJob(dir, method string, job setupJob, lock *os.File) error {
+	if lock == nil || !validSetupJob(job.ID) || job.State != "running" || job.Error != "" {
+		return errSetupConflict
+	}
+	if _, err := lock.WriteAt([]byte(job.ID), 0); err != nil {
+		return err
+	}
+	if err := unix.FcntlFlock(lock.Fd(), unix.F_OFD_SETLK, &unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart}); err != nil {
+		return err
+	}
+	return saveSetupJob(dir, method, job)
+}
+
+func setupOwner(dir string) (string, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	query := unix.Flock_t{Type: unix.F_RDLCK, Whence: io.SeekStart}
+	if err := unix.FcntlFlock(f.Fd(), unix.F_OFD_GETLK, &query); err != nil {
+		return "", err
+	}
+	if query.Type == unix.F_UNLCK {
+		return "", nil
+	}
+	var id [32]byte
+	if query.Type != unix.F_WRLCK || query.Pid != -1 {
+		return "", errSetupConflict
+	}
+	if _, err := f.ReadAt(id[:], 0); err != nil || !validSetupJob(string(id[:])) {
+		return "", errSetupConflict
+	}
+	return string(id[:]), nil
+}
+
+func setupBootTime() (int64, error) {
+	var ts unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts) != nil || ts.Nano() <= 0 {
+		return 0, errSetupConflict
+	}
+	return ts.Nano(), nil
+}
+
+const setupHistoryLimit = 8
+const setupResultTTL = 5 * time.Minute
+
+type setupJobEntry struct {
+	Method   string   `json:"method"`
+	Job      setupJob `json:"job"`
+	Finished int64    `json:"finished_boottime_ns,omitempty"`
+}
+
+type setupJobRecord struct {
+	setupJobEntry
+	Previous []setupJobEntry `json:"previous,omitempty"`
+}
+
+func (entry setupJobEntry) completed(now int64) bool {
+	age := now - entry.Finished
+	return entry.Finished > 0 && now >= entry.Finished && age < int64(setupResultTTL) && (entry.Job.State == "done" && entry.Job.Error == "" || entry.Job.State == "failed" && entry.Job.Error != "")
+}
+
+func loadSetupRecord(dir string) (setupJobRecord, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "result"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return setupJobRecord{}, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Mode() != 0600 || st.Size() > 16384 {
+		return setupJobRecord{}, errSetupConflict
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 16385))
+	var record setupJobRecord
+	if err != nil || len(data) > 16384 || !model.StrictJSON(data, &record) || len(record.Previous) > setupHistoryLimit {
+		return setupJobRecord{}, errSetupConflict
+	}
+	return record, nil
+}
+
+func saveSetupJob(dir, method string, job setupJob) error {
+	if (method != "vpn_on" && method != "vpn_off") || !validSetupJob(job.ID) {
+		return errSetupConflict
+	}
+	now, err := setupBootTime()
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".result-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	record := setupJobRecord{setupJobEntry: setupJobEntry{Method: method, Job: job}}
+	if job.State != "running" {
+		record.Finished = now
+		if !record.completed(now) {
+			f.Close()
+			return errSetupConflict
+		}
+	}
+	if previous, e := loadSetupRecord(dir); e == nil {
+		entries := append([]setupJobEntry{previous.setupJobEntry}, previous.Previous...)
+		for _, entry := range entries {
+			if len(record.Previous) == setupHistoryLimit {
+				break
+			}
+			if entry.Job.ID != job.ID && entry.completed(now) {
+				record.Previous = append(record.Previous, entry)
+			}
+		}
+	}
+	err = json.NewEncoder(f).Encode(record)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "result"))
+}
+
+func pollSetupJob(dir, method, id string) any {
+	fail := map[string]string{"error": "unavailable"}
+	if !validSetupJob(id) || (method != "vpn_on" && method != "vpn_off") {
+		return fail
+	}
+	lock, err := setupLockMode(dir, syscall.LOCK_SH)
+	busy := errors.Is(err, syscall.EWOULDBLOCK)
+	if err != nil && !busy {
+		return fail
+	}
+	var owner string
+	if lock != nil {
+		defer lock.Close()
+	} else {
+		owner, err = setupOwner(dir)
+		if err != nil {
+			return fail
+		}
+	}
+	record, err := loadSetupRecord(dir)
+	if err != nil {
+		return fail
+	}
+	now, err := setupBootTime()
+	if err != nil {
+		return fail
+	}
+	if record.Method == method && record.Job.ID == id {
+		if owner == id && (record.Job.State == "running" && record.Finished == 0 && record.Job.Error == "" || record.completed(now)) {
+			return setupJob{ID: id, State: "running"}
+		}
+		if record.completed(now) {
+			return record.Job
+		}
+		return fail
+	}
+	for _, entry := range record.Previous {
+		if entry.Method == method && entry.Job.ID == id && entry.completed(now) {
+			return entry.Job
+		}
+	}
+	return fail
+}
+
+func runSetupControl(method string, limit time.Duration) string {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/etc/init.d/wellboard", method)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 2 * time.Second
+	if method == "vpn_on" {
+		cmd.WaitDelay = 10 * time.Second
+	}
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil && cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return controlFailure(ctx, method, err)
+	}
+	if ctx.Err() != nil {
+		return "unavailable"
+	}
+	return ""
+}
+
+// Only the detached helper receives the locked descriptor; rpcd never exposes this method.
+func setupWorker(dir, method string, lock *os.File, in io.Reader, run func() string) any {
+	defer lock.Close()
+	syscall.CloseOnExec(int(lock.Fd()))
+	b, err := io.ReadAll(io.LimitReader(in, 33))
+	id := string(b)
+	if err != nil || !validSetupJob(id) {
+		return nil
+	}
+	st, err := lock.Stat()
+	want, e := os.Stat(filepath.Join(dir, "lock"))
+	if err != nil || e != nil || !os.SameFile(st, want) || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return nil
+	}
+	owner, err := setupOwner(dir)
+	if err != nil || owner != id {
+		return nil
+	}
+	record, err := loadSetupRecord(dir)
+	if err != nil || record.Method != method || record.Job.ID != id || record.Job.State != "running" {
+		return nil
+	}
+	job := record.Job
+	job.Error = run()
+	job.State = "done"
+	if job.Error != "" {
+		job.State = "failed"
+	}
+	_ = saveSetupJob(dir, method, job)
+	return nil
+}
+
+func beginSetupJob(dir, method string, lock *os.File, executable string) any {
+	fail := func() any { return map[string]string{"error": "unavailable"} }
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return fail()
+	}
+	job := setupJob{ID: hex.EncodeToString(token[:]), State: "running"}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return fail()
+	}
+	defer r.Close()
+	_, err = io.WriteString(w, job.ID)
+	w.Close()
+	if err != nil {
+		return fail()
+	}
+	if err := startSetupJob(dir, method, job, lock); err != nil {
+		return fail()
+	}
+	cmd := exec.Command(executable, "setup", method+"_worker")
+	cmd.Stdin = r
+	cmd.ExtraFiles = []*os.File{lock}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// Nil stdout/stderr go to /dev/null, not the rpcd response pipe.
+	if err := cmd.Start(); err != nil {
+		job.State, job.Error = "failed", "unavailable"
+		_ = saveSetupJob(dir, method, job)
+		return fail()
+	}
+	_ = cmd.Process.Release()
+	return job
+}
+
 func (h helper) setup(method string, in io.Reader) any {
 	fail := func(code string) any { return map[string]string{"error": code} }
+	if method == "vpn_on_worker" || method == "vpn_off_worker" {
+		action := strings.TrimSuffix(method, "_worker")
+		limit := 180 * time.Second
+		if action == "vpn_off" {
+			limit = 45 * time.Second
+		}
+		return setupWorker(setupJobs, action, os.NewFile(3, "setup-lock"), in, func() string { return runSetupControl(action, limit) })
+	}
 	b, e := io.ReadAll(io.LimitReader(in, 4097))
 	if method == "vpn_on" || method == "vpn_off" {
-		confirmation, result, limit := "restore-routing", "stopped", 12*time.Second
+		confirmation := "restore-routing"
 		if method == "vpn_on" {
-			confirmation, result, limit = "apply-profile", "started", 22*time.Second
+			confirmation = "apply-profile"
 		}
 		var control struct {
 			Session string `json:"ubus_rpc_session"`
 			Confirm string `json:"confirm"`
 		}
-		if e != nil || len(b) > 4096 || !model.StrictJSON(b, &control) || control.Confirm != confirmation {
+		if e != nil || len(b) > 4096 || !model.StrictJSON(b, &control) {
 			return fail("invalid")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		id := strings.TrimPrefix(control.Confirm, "poll:")
+		poll := strings.HasPrefix(control.Confirm, "poll:") && validSetupJob(id)
+		if !poll && control.Confirm != confirmation {
+			return fail("invalid")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		if !(auth.RPCD{}).AllowedSetup(ctx, control.Session, method) {
 			return fail("forbidden")
 		}
+		if poll {
+			return pollSetupJob(setupJobs, method, id)
+		}
+		lock, err := setupLock(setupJobs)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return fail("busy")
+		}
+		if err != nil {
+			return fail("unavailable")
+		}
+		defer lock.Close()
 		journal, err := (store.Vault{Root: h.vault}).Read()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fail("unavailable")
@@ -270,15 +608,7 @@ func (h helper) setup(method string, in io.Reader) any {
 		if journal.Pending {
 			return fail("busy")
 		}
-		cmd := exec.CommandContext(ctx, "/etc/init.d/wellboard", method)
-		// A timed-out shell must not leave a child waiting to remove routes.
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-		cmd.WaitDelay = 2 * time.Second
-		if err := cmd.Run(); err != nil {
-			return fail(controlFailure(ctx, method, err))
-		}
-		return map[string]bool{result: true}
+		return beginSetupJob(setupJobs, method, lock, "/usr/libexec/wellboard/profile")
 	}
 	var req setupInput
 	if e != nil || len(b) > 4096 || !model.StrictJSON(b, &req) || (method != "create" && method != "preview") {

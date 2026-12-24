@@ -1,0 +1,110 @@
+package migration
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/nikki"
+	"github.com/wellboard/wellboard/internal/store"
+	"golang.org/x/sys/unix"
+	"gopkg.in/yaml.v3"
+)
+
+func StageManualRoutes(scratch string) (Inventory104, error) {
+	var fs unix.Statfs_t
+	if !privateDir(scratch) || filepath.Dir(scratch) != "/tmp" || !strings.HasPrefix(filepath.Base(scratch), "wb-restore-") || unix.Statfs(scratch, &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
+		return Inventory104{}, ErrSnapshot
+	}
+	root := filepath.Join(scratch, "restored")
+	feeds, err := readManualSources(context.Background(), root)
+	if err != nil {
+		return Inventory104{}, err
+	}
+	return stageManualRoutes(root, filepath.Join(scratch, "candidate-sources"), filepath.Join(scratch, "candidate-routes"), feeds)
+}
+
+func manualListReader(root string) func(string) ([]byte, error) {
+	return func(path string) ([]byte, error) {
+		return readNikkiListAt(filepath.Join(root, "nikki/run"), "/etc/nikki/run", path)
+	}
+}
+
+func stageManualRoutes(root, sourceDir, dest string, feeds NikkiSources104) (Inventory104, error) {
+	var empty Inventory104
+	if root == "/etc" || !privateDir(root) || !bootDir104(filepath.Join(root, "nikki")) || !bootDir104(filepath.Join(root, "nikki/run")) {
+		return empty, ErrSnapshot
+	}
+	data, err := runtimeRules104(filepath.Join(root, "nikki/run/config.yaml"))
+	if err != nil {
+		return empty, err
+	}
+	defer clear(data)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if dec.Decode(&doc) != nil || dec.Decode(new(yaml.Node)) != io.EOF {
+		return empty, ErrNikkiRules104
+	}
+	policy, err := parsePolicyWithLists(data, manualListReader(root), true)
+	if err != nil {
+		return empty, ErrNikkiRules104
+	}
+	return stageManualCandidate(root, sourceDir, dest, feeds, policy)
+}
+
+func manualPolicyUnchanged(root string, policy *nikkiPolicy104) bool {
+	data, err := runtimeRules104(filepath.Join(root, "nikki/run/config.yaml"))
+	defer clear(data)
+	if err != nil || store.Digest(data) != policy.digest {
+		return false
+	}
+	read := manualListReader(root)
+	for _, list := range policy.lists {
+		raw, err := read(list.path)
+		ok := err == nil && store.Digest(raw) == list.digest
+		clear(raw)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func manualRouteProfile(stage string, policy *nikkiPolicy104, profile model.Profile, servers map[string][]model.Server, urls map[string]string) (model.Profile, error) {
+	var empty model.Profile
+	var old Staged
+	for _, sub := range profile.Subscriptions {
+		old.State.Servers = append(old.State.Servers, servers[sub.ID]...)
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil || !model.StrictJSON(raw, &profile) || profile.Validate() != nil {
+		return empty, ErrNikkiRules104
+	}
+	if len(profile.Subscriptions) == 0 {
+		return empty, ErrNikkiRules104
+	}
+	origins := make([]string, 0, len(urls)+len(policy.lists))
+	for _, raw := range urls {
+		origins = append(origins, raw)
+	}
+	for _, list := range policy.lists {
+		if list.url != "" {
+			origins = append(origins, list.url)
+		}
+	}
+	publicRule, err := nikki.PublicRuleFilter(origins)
+	if err != nil {
+		return empty, ErrNikkiRules104
+	}
+	safe := manualPrivateFilter(servers)
+	public := func(text string) bool { return safe(text) && publicRule(text) }
+	checked, err := policy.applyChecked(old, profile, stage, public)
+	if err != nil || !checked.Standalone() || len(checked.Rules)+1 != len(policy.rows) {
+		return empty, ErrNikkiRules104
+	}
+	return checked, nil
+}

@@ -25,10 +25,13 @@ type nikkiList104 struct {
 }
 
 func readNikkiList104(path string) ([]byte, error) {
-	root := filepath.Dir(nikki.RunConfigPath)
+	return readNikkiListAt(filepath.Dir(nikki.RunConfigPath), filepath.Dir(nikki.RunConfigPath), path)
+}
+
+func readNikkiListAt(root, originalRoot, path string) ([]byte, error) {
 	rel := strings.TrimPrefix(path, "./")
 	if filepath.IsAbs(path) {
-		rel = strings.TrimPrefix(path, root+"/")
+		rel = strings.TrimPrefix(path, originalRoot+"/")
 	}
 	if !filepath.IsLocal(rel) || filepath.Clean(rel) != rel || !bootDir104(root) || len(rel) > 1024 {
 		return nil, ErrNikkiRules104
@@ -53,7 +56,7 @@ type listUse104 struct {
 	noResolve bool
 }
 
-func (p *nikkiPolicy104) captureLists(defs map[string]nikkiProvider104) error {
+func (p *nikkiPolicy104) captureLists(defs map[string]nikkiProvider104, read func(string) ([]byte, error)) error {
 	seen := map[listUse104]bool{}
 	remaining := 8 << 20
 	for _, row := range p.rows {
@@ -91,7 +94,7 @@ func (p *nikkiPolicy104) captureLists(defs map[string]nikkiProvider104) error {
 		default:
 			return ErrNikkiRules104
 		}
-		raw, err := readNikkiList104(def.Path)
+		raw, err := read(def.Path)
 		if err != nil || len(raw) > remaining {
 			return ErrNikkiRules104
 		}

@@ -1,0 +1,220 @@
+package profilecmd
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/lan"
+	"github.com/wellboard/wellboard/internal/migration"
+	"github.com/wellboard/wellboard/internal/model"
+)
+
+var errManualBusy = errors.New("manual recovery lock unavailable")
+var errManualActive = errors.New("manual recovery requires stopped services and clean firewall")
+
+func withManualRecoveryLocks(runDir, lockDir string, stopped, action func() error) error {
+	if stopped == nil || action == nil {
+		return errSetupConflict
+	}
+	return guardedManualRecovery(runDir, lockDir, stopped, func(func() error) error { return action() })
+}
+
+func guardedManualRecovery(runDir, lockDir string, stopped func() error, action func(func() error) error) error {
+	if stopped == nil || action == nil {
+		return errSetupConflict
+	}
+	return lockedManualRecovery(runDir, lockDir, stopped, func(_ serviceLocks104, check func() error) error { return action(check) })
+}
+
+func lockedManualRecovery(runDir, lockDir string, ready func() error, action func(serviceLocks104, func() error) error) error {
+	if ready == nil || action == nil {
+		return errSetupConflict
+	}
+	locks := serviceLocks104{}
+	defer locks.close()
+	if err := locks.acquire(runDir, "wellboard-install"); err != nil {
+		return errors.Join(errManualBusy, err)
+	}
+	for _, name := range []string{"wellboard-migration104", "procd_wellboard", "procd_wellboard-core", "procd_nikki"} {
+		if err := locks.acquire(lockDir, name); err != nil {
+			return errors.Join(errManualBusy, err)
+		}
+	}
+	check := func() error {
+		if err := ready(); err != nil {
+			return errors.Join(errManualActive, err)
+		}
+		if len(locks) != 5 {
+			return errSetupConflict
+		}
+		for _, f := range locks {
+			held, err := f.Stat()
+			if err != nil {
+				return errSetupConflict
+			}
+			current, err := os.Lstat(f.Name())
+			if err != nil || !os.SameFile(held, current) {
+				return errSetupConflict
+			}
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if err := action(locks, check); err != nil {
+		return err
+	}
+	return check()
+}
+
+func manualRecoveryPreflight(keyDir string) (migration.ManualJournalReport, error) {
+	var report migration.ManualJournalReport
+	if os.Geteuid() != 0 || os.Getuid() != 0 {
+		return report, errSetupConflict
+	}
+	err := withManualRecoveryLocks("/var/run", "/var/lock", manualServicesStopped, func() error {
+		var err error
+		report, err = migration.InspectManualJournal(keyDir)
+		if err != nil {
+			return err
+		}
+		return migration.CheckSwapTool104()
+	})
+	if err != nil {
+		return migration.ManualJournalReport{}, err
+	}
+	return report, nil
+}
+
+func manualPreflightCode(err error) string {
+	switch {
+	case errors.Is(err, errManualBusy):
+		return "busy"
+	case errors.Is(err, errManualActive):
+		return "services_or_firewall_not_clean"
+	case errors.Is(err, migration.ErrAPKSolver):
+		return "apk_unsupported"
+	default:
+		return "invalid_recovery_inventory"
+	}
+}
+
+func manualBackup() (migration.ManualBackupReport, error) {
+	var report migration.ManualBackupReport
+	if os.Getuid() != 0 || os.Geteuid() != 0 {
+		return report, errSetupConflict
+	}
+	err := guardedManualRecovery("/var/run", "/var/lock", cleanUCI104, func(check func() error) error {
+		var err error
+		report, err = migration.PrepareManualBackup(runningServices104, check)
+		return err
+	})
+	if err != nil {
+		if report.ID != "" {
+			return migration.ManualBackupReport{ID: report.ID}, migration.ErrManualBackupUnconfirmed
+		}
+		return migration.ManualBackupReport{}, err
+	}
+	return report, nil
+}
+
+func manualInstallPreflight(id, backup, programSHA, controllerSHA, kit, candidate string) error {
+	if os.Getuid() != 0 || os.Geteuid() != 0 {
+		return errSetupConflict
+	}
+	return guardedManualRecovery("/var/run", "/var/lock", cleanUCI104, func(check func() error) error {
+		if err := migration.CheckSwapTool104(); err != nil {
+			return err
+		}
+		network := manualNetwork{inspect: inspectManualTopology}
+		if err := migration.InspectManualInstall(id, backup, programSHA, controllerSHA, kit, candidate, runningServices104, check, network.compile); err != nil {
+			return err
+		}
+		return network.verify(context.Background())
+	})
+}
+
+var errManualNetwork = errors.New("manual migration network unavailable or changed")
+
+type manualNetwork struct {
+	inspect  func(context.Context) (setupPreview, error)
+	verified *setupPreview
+}
+
+func (n *manualNetwork) verify(parent context.Context) error {
+	if n == nil || n.inspect == nil || n.verified == nil || parent == nil {
+		return errManualNetwork
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	now, err := n.inspect(ctx)
+	if err != nil || ctx.Err() != nil || now != *n.verified {
+		return errManualNetwork
+	}
+	return nil
+}
+
+func (n *manualNetwork) compile(stage, geoDir string, p model.Profile) error {
+	if n == nil || n.inspect == nil || n.verified != nil {
+		return errManualNetwork
+	}
+	var first *setupPreview
+	inspect := func(ctx context.Context) (setupPreview, error) {
+		now, err := n.inspect(ctx)
+		if err != nil || now.WAN2 != "" && !now.mwan || first != nil && *first != now {
+			return setupPreview{}, errManualNetwork
+		}
+		if first == nil {
+			first = &now
+		}
+		return now, nil
+	}
+	h := helper{leases: lan.LeaseFile}
+	// The candidate's network executable isn't installed yet. Write the plan in
+	// private tmpfs; its live network check is a separate post-install step.
+	prepare := h.prepareInitial(geoDir, inspect, func(ctx context.Context, _ string) error { return ctx.Err() })
+	if err := prepare(stage, p); err != nil {
+		if errors.Is(err, errSetupConflict) {
+			return errManualNetwork
+		}
+		return err
+	}
+	n.verified = first
+	return nil
+}
+
+func (n *manualNetwork) installed(stage, geoDir string, p model.Profile) error {
+	return n.checkInstalled(stage, geoDir, p, inspectSetup, checkInitialNetwork)
+}
+
+func (n *manualNetwork) checkInstalled(stage, geoDir string, p model.Profile, setup func(context.Context) (setupPreview, error), check func(context.Context, string) error) error {
+	if n == nil || n.verified == nil || setup == nil || check == nil {
+		return errManualNetwork
+	}
+	inspect := func(ctx context.Context) (setupPreview, error) {
+		current, err := setup(ctx)
+		if err != nil {
+			return setupPreview{}, errManualNetwork
+		}
+		expected := *n.verified
+		expected.links = [3]int{}
+		expected.defaults = [2]manualDefault{}
+		if current != expected || n.verify(ctx) != nil {
+			return setupPreview{}, errManualNetwork
+		}
+		return current, nil
+	}
+	h := helper{leases: lan.LeaseFile}
+	var capture trialCapture
+	prepare := h.prepareProfileFiles(func(dest string, profile model.Profile) error { return stageCategories104(geoDir, dest, profile) }, inspect, check, &capture)
+	if err := prepare(stage, p); err != nil {
+		return err
+	}
+	if err := migration.RecordTrialSources(stage, capture.pins); err != nil {
+		return err
+	}
+	return migration.RecordTrialCore(stage, capture.coreSHA)
+}

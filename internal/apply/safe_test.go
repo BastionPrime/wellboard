@@ -52,6 +52,20 @@ func baseline(t *testing.T) (*SafeManager, *stubRuntime) {
 	return m, r
 }
 
+func TestBootstrapContextCancelled(t *testing.T) {
+	v := store.Vault{Root: t.TempDir()}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := NewSafe(v, new(stubRuntime), 0).BootstrapContext(ctx, candidate(1), 1)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(v.Root)
+	if err != nil || len(files) != 0 {
+		t.Fatal("cancelled bootstrap changed vault")
+	}
+}
+
 func TestSafeTimeout(t *testing.T) {
 	m, r := baseline(t)
 	m.window = 100 * time.Millisecond

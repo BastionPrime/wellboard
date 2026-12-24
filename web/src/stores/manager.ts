@@ -61,6 +61,7 @@ function remember(revision?: number) {
 }
 const rpcLimit = 15_000
 const taskLimit = 120_000
+class SetupRpcError extends Error {}
 class RpcTimeout extends Error {
   constructor() { super('timeout') }
 }
@@ -71,6 +72,10 @@ async function bounded<T>(pending: Promise<T>, ms = rpcLimit): Promise<T> {
       timer = setTimeout(() => reject(new RpcTimeout()), ms)
     })])
   } finally { clearTimeout(timer) }
+}
+function isSessionFailure(e: unknown) {
+  const failure = e as { code?: number; status?: number; name?: string }
+  return [401, 403, 6].includes(Number(failure?.code ?? failure?.status)) || failure?.name === 'SessionError'
 }
 let rpc: Rpc | undefined
 let ubus: Record<string, string[]> | undefined
@@ -282,16 +287,16 @@ export const useManager = defineStore('manager', {
         grant => Array.isArray(grant) && (grant.includes(method) || grant.includes('*')),
       )
     },
-    async setupCall(method: 'preview' | 'create' | 'vpn_off' | 'vpn_on', args: string[]): Promise<Record<string, unknown> | null> {
+    async setupCall(method: 'preview' | 'create' | 'vpn_off' | 'vpn_on', args: string[], ms = rpcLimit): Promise<Record<string, unknown> | null> {
       if (!rpc) throw Error('unavailable')
       const reply = (await bounded(rpc.declare({
         object: 'wellboard.setup',
         method,
         params: method === 'create' ? (args.length === 3 ? ['lan', 'wan', 'wan2'] : ['lan', 'wan']) : (method === 'vpn_off' || method === 'vpn_on') ? ['confirm'] : [],
         reject: true,
-      })(...args), method === 'vpn_on' ? 26_000 : rpcLimit) as unknown) as Record<string, unknown> | null
+      })(...args), Math.min(ms, rpcLimit)) as unknown) as Record<string, unknown> | null
       const code = reply?.error
-      if (code !== undefined) throw Error(typeof code === 'string' && code ? code : 'invalid')
+      if (code !== undefined) throw new SetupRpcError(typeof code === 'string' && code ? code : 'invalid')
       return reply
     },
     canDisableVpn() {
@@ -311,9 +316,31 @@ export const useManager = defineStore('manager', {
       this.busy = true
       this.txEpoch++
       try {
-        const reply = await this.setupCall(method, [start ? 'apply-profile' : 'restore-routing'])
+        let reply = await this.setupCall(method, [start ? 'apply-profile' : 'restore-routing'])
         if (generation !== this.generation || rpc !== client) throw Error('forbidden')
-        if (reply?.[start ? 'started' : 'stopped'] !== true) throw Error('unavailable')
+        if (start || reply?.stopped !== true || reply.id !== undefined || reply.state !== undefined || reply.failure !== undefined) {
+          const id = reply?.id
+          if (reply?.state !== 'running' || typeof id !== 'string' || !/^[0-9a-f]{32}$/.test(id)) throw Error('unavailable')
+          const deadline = Date.now() + (start ? 210_000 : 75_000)
+          for (;;) {
+            if (reply?.id !== id) throw Error('unavailable')
+            if (reply.state === 'failed') throw new SetupRpcError(typeof reply.failure === 'string' && reply.failure ? reply.failure : 'unavailable')
+            if (reply.state === 'done' && reply.failure === undefined) break
+            if (reply.state !== 'running' || reply.failure !== undefined) throw Error('unavailable')
+            const left = deadline - Date.now()
+            if (left <= 0) throw new RpcTimeout()
+            await new Promise(resolve => setTimeout(resolve, Math.min(1000, left)))
+            if (generation !== this.generation || rpc !== client) throw Error('forbidden')
+            if (Date.now() >= deadline) throw new RpcTimeout()
+            try {
+              reply = await this.setupCall(method, [`poll:${id}`], deadline - Date.now())
+            } catch (e) {
+              if (e instanceof SetupRpcError || isSessionFailure(e)) throw e
+              // Applying routes can briefly interrupt the connection. Retry only the poll.
+            }
+            if (generation !== this.generation || rpc !== client) throw Error('forbidden')
+          }
+        }
         await this.probeSetup(generation, client)
         if (generation !== this.generation || rpc !== client) throw Error('forbidden')
         if (!this.setup || (start
@@ -324,8 +351,7 @@ export const useManager = defineStore('manager', {
         this.setupError = ''
       } catch (e) {
         if (generation !== this.generation || rpc !== client) throw Error('forbidden')
-        const failure = e as { code?: number; status?: number; name?: string }
-        if ([401, 403, 6].includes(Number(failure?.code ?? failure?.status)) || failure?.name === 'SessionError') {
+        if (isSessionFailure(e) || (e instanceof SetupRpcError && e.message === 'forbidden')) {
           this.clear()
           throw Error('forbidden')
         }

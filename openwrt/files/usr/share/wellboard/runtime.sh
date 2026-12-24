@@ -63,8 +63,10 @@ vpn_no_trial() {
 }
 
 WB_START_MARKER=/etc/wellboard/.startup-pending
+WB_TRIAL_MARKER=/etc/.wellboard-manual-startup-pending
 vpn_start_confirmed() {
-    [ ! -e "$WB_START_MARKER" ] && [ ! -L "$WB_START_MARKER" ]
+    [ ! -e "$WB_START_MARKER" ] && [ ! -L "$WB_START_MARKER" ] &&
+        [ ! -e "$WB_TRIAL_MARKER" ] && [ ! -L "$WB_TRIAL_MARKER" ]
 }
 
 vpn_migration_allows_start() {

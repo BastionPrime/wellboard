@@ -1,0 +1,193 @@
+package migration
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/wellboard/wellboard/internal/model"
+	"golang.org/x/sys/unix"
+)
+
+type ManualProfileCheck func(stage, geoDir string, profile model.Profile) error
+
+// InspectManualInstall never authorizes a later transition. The installer must
+// repeat preflight under its locks before stopping any service.
+func InspectManualInstall(id, backup, programSHA, controllerSHA, kit, candidate string, read func() (ServicePIDs104, error), guard func() error, compile ManualProfileCheck) error {
+	req, err := manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate)
+	if err != nil {
+		return err
+	}
+	_, err = checkManualInstall(req, candidate, read, guard, false, compile)
+	return err
+}
+
+func manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate string) (manualBindRequest, error) {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != os.Getegid() || !validManualBackupID(id) {
+		return manualBindRequest{}, ErrSnapshot
+	}
+	var fs unix.Statfs_t
+	if unix.Statfs("/tmp", &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
+		return manualBindRequest{}, ErrSnapshot
+	}
+	control, err := manualWorkspace("/root", false)
+	if err != nil {
+		return manualBindRequest{}, err
+	}
+	for _, dir := range []string{backup, kit, candidate} {
+		if filepath.Dir(dir) != "/root" || !manualBackupPath("/root", dir) {
+			return manualBindRequest{}, ErrSnapshot
+		}
+	}
+	slot, scratch := manualInstallDirs(control, id)
+	req := manualBindRequest{root: "/", control: control, id: id, backup: backup, programSHA: programSHA, controllerSHA: controllerSHA, kit: kit, slot: slot, scratch: scratch}
+	return req, nil
+}
+
+func preflightManualInstall(req manualBindRequest, candidate string, read func() (ServicePIDs104, error), guard func() error) (manualBindRequest, error) {
+	return checkManualInstall(req, candidate, read, guard, false, nil)
+}
+
+func checkManualInstall(req manualBindRequest, candidate string, read func() (ServicePIDs104, error), guard func() error, retry bool, compile ManualProfileCheck) (manualBindRequest, error) {
+	var empty manualBindRequest
+	if read == nil || guard == nil || guard() != nil || req.services != (ManualServicePlan{}) {
+		return empty, ErrSnapshot
+	}
+	first, err := read()
+	if err != nil {
+		return empty, err
+	}
+	req.services, err = first.ManualPlan()
+	if err != nil {
+		return empty, err
+	}
+	stable := func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		now, err := read()
+		if err != nil || now != first {
+			return ErrSnapshot
+		}
+		return nil
+	}
+	err = withManualBinding(req, stable, func(archive, key, receipt string, check func() error) error {
+		layout := func() error {
+			if !manualReceiptPath(req.root, req.control, candidate) || !manualReceiptLayout(req.root, receipt, req.backup, req.slot, archive, key, req.scratch, req.kit, candidate) {
+				return ErrSnapshot
+			}
+			for _, path := range []string{receipt, filepath.Join(key, "journal.wbk")} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) && !(retry && err == nil) {
+					return ErrRollbackExists
+				}
+			}
+			entries, err := os.ReadDir(req.scratch)
+			if err != nil || len(entries) != 0 {
+				return ErrSnapshot
+			}
+			var etc, slot, scratch unix.Stat_t
+			if unix.Lstat(filepath.Join(req.root, "etc"), &etc) != nil || unix.Lstat(req.slot, &slot) != nil || unix.Lstat(req.scratch, &scratch) != nil || etc.Dev != slot.Dev || etc.Dev != scratch.Dev {
+				return ErrSnapshot
+			}
+			plan, err := savedManualServices(key)
+			if err != nil || plan != req.services {
+				return ErrSnapshot
+			}
+			return check()
+		}
+		if err := layout(); err != nil {
+			return err
+		}
+		if err := VerifyManualCandidateKit(candidate); err != nil {
+			return err
+		}
+		state, binding, err := verifiedManualInstallation(req.root, req.backup, req.programSHA, req.controllerSHA, archive, key, req.kit, check)
+		if err != nil {
+			return err
+		}
+		if req.root == "/" {
+			if err := checkManualProfile(archive, key, compile, check); err != nil {
+				return err
+			}
+			current, err := manualReceiptBinding(archive, key, req.programSHA, req.controllerSHA)
+			if err != nil || current != binding {
+				return ErrManualTreeChanged
+			}
+			req.profileBinding = binding
+		}
+		if _, err := encodeManualReceipt(state, binding); err != nil {
+			return err
+		}
+		if err := VerifyManualCandidateKit(candidate); err != nil {
+			return err
+		}
+		return layout()
+	})
+	if err != nil {
+		return empty, err
+	}
+	return req, nil
+}
+
+// Only the sealed pair is read. No plaintext profile may outlive preflight.
+func checkManualProfile(archive, key string, compile ManualProfileCheck, guard func() error) (result error) {
+	if compile == nil || guard == nil || guard() != nil {
+		return ErrSnapshot
+	}
+	scratch, err := os.MkdirTemp("/tmp", "wb-restore-")
+	if err != nil {
+		return ErrSnapshot
+	}
+	defer func() {
+		if os.RemoveAll(scratch) != nil {
+			result = errors.Join(result, ErrSnapshot)
+		}
+	}()
+	report, err := RestoreManualOffline(archive, key, scratch)
+	if err != nil {
+		return err
+	}
+	if !report.RestoreVerified || report.InstallAuthorized || guard() != nil {
+		return ErrSnapshot
+	}
+	root := filepath.Join(scratch, "restored")
+	feeds, err := readManualSources(context.Background(), root)
+	if err != nil {
+		return err
+	}
+	return compileManualRoutes(root, feeds, compile, guard)
+}
+
+func compileManualRoutes(root string, feeds NikkiSources104, compile ManualProfileCheck, guard func() error) error {
+	if compile == nil || guard == nil || guard() != nil {
+		return ErrSnapshot
+	}
+	scratch := filepath.Dir(root)
+	sources := filepath.Join(scratch, "candidate-sources")
+	routes := filepath.Join(scratch, "candidate-routes")
+	src, err := stageManualSources(root, sources, feeds)
+	if err != nil {
+		return err
+	}
+	if src.Subscriptions < 1 || guard() != nil {
+		return ErrSnapshot
+	}
+	inv, err := stageManualRoutes(root, sources, routes, feeds)
+	if err != nil {
+		return err
+	}
+	if inv.Subscriptions != src.Subscriptions || inv.Servers < inv.Subscriptions || guard() != nil {
+		return ErrSnapshot
+	}
+	data, err := readLegacy(filepath.Join(routes, "routes.json"), 524288, true)
+	defer clear(data)
+	var profile model.Profile
+	if err != nil || !model.StrictJSON(data, &profile) || profile.Validate() != nil || !profile.Standalone() || len(profile.Subscriptions) != inv.Subscriptions || len(profile.Servers) != inv.Servers || len(profile.Rules) != inv.Routes {
+		return ErrSnapshot
+	}
+	if err := compile(routes, filepath.Join(root, "nikki/run"), profile); err != nil {
+		return err
+	}
+	return guard()
+}

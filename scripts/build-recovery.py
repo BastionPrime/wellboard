@@ -18,7 +18,7 @@ cd /tmp
 mkdir root
 cp /in/*.apk .
 sha256sum ./*.apk
-apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-inet-diag firewall4 kmod-nft-nat uhttpd-mod-ubus luci-base' -o platform.apk
+apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle curl rpcd jq flock ip-full nftables-json kmod-nft-tproxy kmod-nft-socket kmod-inet-diag firewall4 kmod-nft-nat uhttpd-mod-ubus ucode ucode-mod-uci luci-base' -o platform.apk
 apk add --root /tmp/root --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null --allow-untrusted --initdb --usermode --no-scripts --no-commit-hooks /tmp/*.apk >/dev/null
 cmp root/etc/config/wellboard /factory
 cmp root/usr/share/nftables.d/chain-pre/input/95-wellboard.nft /input.nft
@@ -130,7 +130,41 @@ def pins(directory, version):
     return '\n'.join(source + ['}', '']), sums
 
 
-def build(directory, version, output, test):
+FLOCK_VERSION = '2.41.5-r1'
+FLOCK_SHA = '09baeb293e12f7bbae97a431a5ebf0da623dbc62e1920f19cb5476a20414c474'
+
+
+def manual_pins(flock):
+    require(flock.name == f'flock-{FLOCK_VERSION}.apk' and digest(flock) == FLOCK_SHA,
+            'unsupported flock package')
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / 'flock.apk'
+        shutil.copyfile(flock, copy)
+        copy.chmod(0o644)
+        require(digest(copy) == FLOCK_SHA, 'flock changed during inspection')
+        cmd = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop=ALL',
+               '--security-opt=no-new-privileges', '--user', '65534:65534', '--tmpfs',
+               '/tmp:rw,noexec,nosuid,size=20m', '-v', f'{copy}:/flock.apk:ro']
+        db = subprocess.check_output(cmd + [IMAGE, 'sh', '-ec', """
+cd /tmp
+mkdir root
+apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:libc librt' -o platform.apk
+apk add --root /tmp/root --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null --allow-untrusted --initdb --usermode --no-scripts --no-commit-hooks /tmp/platform.apk /flock.apk >/dev/null
+cat root/lib/apk/db/installed
+"""])
+    found = [record for record in db.rstrip(b'\n').split(b'\n\n') if b'P:flock' in record.splitlines()]
+    require(len(found) == 1, 'expected a single flock record')
+    raw = found[0]
+    fields = [line.decode('ascii') for line in raw.splitlines() if line[:2] in (b'C:', b'P:', b'V:', b'A:')]
+    require(len(fields) == 4 and fields[1:] == ['P:flock', 'V:' + FLOCK_VERSION, 'A:' + ARCH]
+            and re.fullmatch(r'C:Q1[A-Za-z0-9+/]{27}=', fields[0]), 'invalid flock metadata')
+    record = hashlib.sha256(raw + b'\n').hexdigest()
+    return ('package migration\n\n'
+            f'var manualFlockPackage = package104{{"flock", "{FLOCK_VERSION}", bpiArch104, "{fields[0][2:]}", "{FLOCK_SHA}"}}\n'
+            f'var manualFlockRecord = "{record}"\n')
+
+
+def build(directory, version, output, test, flock=None):
     base = (ROOT / 'VERSION').read_text().strip()
     require(base == '1.0.5' and re.fullmatch(r'1\.0\.5-r[1-9][0-9]{0,5}', version), 'unsupported release')
     require(not output.exists() and not output.is_symlink(), 'output already exists')
@@ -138,8 +172,11 @@ def build(directory, version, output, test):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp)
         (work / 'pins.go').write_text(source)
-        (work / 'overlay.json').write_text(json.dumps({'Replace': {
-            '/app/internal/migration/candidate_pins104.go': '/work/pins.go'}}))
+        overlay = {'/app/internal/migration/candidate_pins104.go': '/work/pins.go'}
+        if flock is not None:
+            (work / 'flock.go').write_text(manual_pins(flock))
+            overlay['/app/internal/migration/manual_pins.go'] = '/work/flock.go'
+        (work / 'overlay.json').write_text(json.dumps({'Replace': overlay}))
         cmd = ['docker', 'run', '--rm', '--network', 'none', '--cpus=3', '--memory=3g',
                '-v', f'{ROOT}:/app:ro', '-v', f'{ROOT}/.build/gocache:/cache',
                '-v', f'{ROOT}/.build/gopath:/gopath:ro', '-v', f'{work}:/work', '-w', '/app',
@@ -152,12 +189,21 @@ def build(directory, version, output, test):
                                   './internal/migration'], check=True)
             subprocess.run(cmd + ['go', 'build', '-mod=readonly', '-trimpath', '-ldflags',
                                   '-s -w', '-o', '/work/manager', './cmd/wellboard-v0'], check=True)
+        if test and flock is not None:
+            flags.append('-tags=wb_manual_fixture')
         subprocess.run(cmd + ['go', 'build', *flags, '-o', '/work/profile', './cmd/profile-helper'], check=True)
         with (work / 'profile').open('rb') as stream:
             header = stream.read(20)
         require(header[:6] == b'\x7fELF\x02\x01' and header[18:20] == (b'>\0' if test else b'\xb7\0'),
                 'wrong recovery architecture')
         require(verify_inputs(directory, version)[1] == sums, 'APK changed during build')
+        if flock is not None:
+            require(digest(flock) == FLOCK_SHA, 'flock changed during build')
+            helper = (work / 'profile').read_bytes()
+            require((b'test-manual-recover' in helper) == test, 'wrong recovery fixture mode')
+            require(all(h.encode('ascii') in helper for h in [*sums.values(), FLOCK_SHA]),
+                    'missing manual recovery package pin')
+            (work / 'flock.go').unlink()
         (work / 'profile').chmod(0o700)
         (work / 'overlay.json').unlink()
         (work / 'pins.go').unlink()
@@ -219,10 +265,13 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--test', action='store_true', help='native binaries for rollback-apk.sh only')
+    parser.add_argument('--manual-flock', type=Path, help='bind the manual-install recovery to the BPI flock APK')
     parser.add_argument('--migration', nargs=2, type=Path, metavar=('LEGACY', 'NIKKI'))
     parser.add_argument('--engine', choices=('meta', 'alpha'))
     args = parser.parse_args()
     if args.migration:
+        if args.manual_flock is not None:
+            parser.error('--manual-flock is separate from the six-package migration')
         if args.test or not args.engine:
             parser.error('--migration requires --engine and cannot include test binaries')
         migration_bundle(args.directory.resolve(strict=True), args.version, args.output.absolute(),
@@ -230,4 +279,4 @@ if __name__ == '__main__':
     else:
         if args.engine:
             parser.error('--engine requires --migration')
-        build(args.directory.resolve(strict=True), args.version, args.output.absolute(), args.test)
+        build(args.directory.resolve(strict=True), args.version, args.output.absolute(), args.test, args.manual_flock)

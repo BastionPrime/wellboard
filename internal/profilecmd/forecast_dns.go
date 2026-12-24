@@ -40,12 +40,20 @@ func coreLookup(ctx context.Context, name string, kind uint16) (dnsAnswer, error
 }
 
 func routerLookup(ctx context.Context, name string, kind uint16) (dnsAnswer, error) {
+	return routerLookupAt(ctx, netip.AddrFrom4([4]byte{127, 0, 0, 1}), name, kind)
+}
+
+func routerLookupAt(ctx context.Context, resolver netip.Addr, name string, kind uint16) (dnsAnswer, error) {
+	if !resolver.Is4() || (!resolver.IsPrivate() && resolver != netip.AddrFrom4([4]byte{127, 0, 0, 1})) {
+		return dnsAnswer{}, errSetupConflict
+	}
+	endpoint := netip.AddrPortFrom(resolver, 53).String()
 	var q dns.Msg
 	q.SetQuestion(dns.Fqdn(name), kind)
 	var a *dns.Msg
 	for _, network := range []string{"udp", "tcp"} {
 		var err error
-		a, _, err = (&dns.Client{Net: network}).ExchangeContext(ctx, &q, "127.0.0.1:53")
+		a, _, err = (&dns.Client{Net: network}).ExchangeContext(ctx, &q, endpoint)
 		if err != nil {
 			return dnsAnswer{}, err
 		}

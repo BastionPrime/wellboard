@@ -18,11 +18,13 @@ var ErrNikkiSources104 = errors.New("Nikki subscription inventory unavailable or
 // Keep URLs only in memory until the target vault is written. The original
 // archive must remain byte-identical to the legacy state used by rollback.
 type NikkiSources104 struct {
-	config uciState104
-	urls   []string
-	names  map[string]string
-	loaded map[string]loadedFeed104
-	policy *nikkiPolicy104
+	config      uciState104
+	urls        []string
+	names       map[string]string
+	preferences map[string]string
+	sections    map[string][]string
+	loaded      map[string]loadedFeed104
+	policy      *nikkiPolicy104
 }
 
 func ReadNikkiSources104() (NikkiSources104, error) {
@@ -40,15 +42,26 @@ func readNikkiSources104(path string, read func(context.Context) ([]nikki.Subscr
 	if err != nil || checkErr != nil || before != after {
 		return empty, ErrNikkiSources104
 	}
-	result := NikkiSources104{config: before, names: make(map[string]string)}
+	result := NikkiSources104{config: before, names: make(map[string]string), preferences: make(map[string]string), sections: make(map[string][]string)}
 	for _, entry := range values {
 		u := entry.URL
 		if !model.ValidSubscriptionURL(u) {
 			return empty, ErrNikkiSources104
 		}
+		if len(entry.Sections) > 0 && entry.Prefer == "" {
+			entry.Prefer = "remote"
+		}
+		if entry.Prefer != "" && entry.Prefer != "remote" && entry.Prefer != "local" {
+			return empty, ErrNikkiSources104
+		}
+		result.sections[u] = append(result.sections[u], entry.Sections...)
 		if _, seen := result.names[u]; seen {
+			if result.preferences[u] != entry.Prefer {
+				return empty, ErrNikkiSources104
+			}
 			continue
 		}
+		result.preferences[u] = entry.Prefer
 		result.names[u] = entry.Name
 		result.urls = append(result.urls, u)
 	}
@@ -72,35 +85,67 @@ func (n NikkiSources104) checkParked(etc string) error {
 }
 
 func (n NikkiSources104) merge(old *Staged) error {
+	return n.mergeWithIDs(old, model.NewID)
+}
+
+func (n NikkiSources104) mergeWithIDs(old *Staged, next func() string) error {
+	if old == nil || next == nil {
+		return ErrNikkiSources104
+	}
 	seen := make(map[string]bool)
+	used := make(map[string]bool)
+	urls := slices.Clone(n.urls)
 	for _, src := range old.State.Sources {
+		used[src.ID] = true
 		if src.Kind == string(model.SourceSubscription) {
+			urls = append(urls, src.URL)
 			if !model.ValidSubscriptionURL(src.URL) || seen[src.URL] {
 				return ErrNikkiSources104
 			}
 			seen[src.URL] = true
 		}
 	}
+	safe, err := nikki.PublicRuleFilter(urls)
+	if err != nil {
+		return ErrNikkiSources104
+	}
+	var added []model.Source
+	var servers []model.Server
 	for i, u := range n.urls {
 		if seen[u] {
 			continue
 		}
 		name := n.names[u]
-		if name == "" || !old.public104(name) {
+		if name == "" || !old.publicSourceLabel(name) {
 			name = "Nikki " + strconv.Itoa(i+1)
 		}
-		src := model.Source{ID: model.NewID(), Kind: string(model.SourceSubscription), Name: name, URL: u, Enabled: true}
+		var src model.Source
 		if n.loaded != nil {
 			got, ok := n.loaded[u]
-			if !ok || len(got.servers) == 0 {
+			if !ok || len(got.servers) == 0 || got.source.URL != u || !model.ValidID(got.source.ID) || used[got.source.ID] || !safe(got.source.ID) || !old.publicSourceLabel(got.source.ID) {
 				return ErrNikkiSources104
 			}
 			src = got.source
-			old.State.Servers = append(old.State.Servers, got.servers...)
+			servers = append(servers, got.servers...)
+		} else {
+			// A random hex ID can contain a private URL component such as "feed".
+			for attempt := 0; attempt < 16; attempt++ {
+				id := next()
+				if model.ValidID(id) && !used[id] && safe(id) && old.publicSourceLabel(id) {
+					src = model.Source{ID: id, Kind: string(model.SourceSubscription), Name: name, URL: u, Enabled: true}
+					break
+				}
+			}
+			if src.ID == "" {
+				return ErrNikkiSources104
+			}
 		}
-		old.State.Sources = append(old.State.Sources, src)
+		used[src.ID] = true
+		added = append(added, src)
 		seen[u] = true
 	}
+	old.State.Sources = append(old.State.Sources, added...)
+	old.State.Servers = append(old.State.Servers, servers...)
 	return nil
 }
 

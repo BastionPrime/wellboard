@@ -81,3 +81,64 @@ func TestFirewall104(t *testing.T) {
 		})
 	}
 }
+
+func TestManualFirewallIdle(t *testing.T) {
+	var entries []string
+	for _, hook := range []string{"input", "forward", "output"} {
+		entries = append(entries, fmt.Sprintf(`{"chain":{"family":"inet","table":"fw4","name":%q,"type":"filter","hook":%q,"prio":0,"policy":"drop"}}`, hook, hook))
+	}
+	base := `{"nftables":[` + strings.Join(entries, ",")
+	withComment := func(chain, comment string) string {
+		return base + fmt.Sprintf(`,{"rule":{"family":"inet","table":"fw4","chain":%q,"comment":%q}}]}`, chain, comment)
+	}
+	type scenario struct {
+		name, json    string
+		failAt, reads int
+		ok            bool
+	}
+	cases := []scenario{
+		{name: "three hooks", json: base + `]}`, reads: 3, ok: true},
+		{name: "unrelated comment", json: withComment("input", "other:tproxy"), reads: 3, ok: true},
+		{name: "missing hook", json: `{"nftables":[` + strings.Join(entries[:2], ",") + `]}`, reads: 3},
+		{name: "malformed JSON", json: `{"nftables":[`, reads: 3},
+		{name: "missing fw4", reads: 2},
+		{name: "list tables fails", failAt: 2, reads: 2},
+		{name: "read fw4 fails", failAt: 3, reads: 3},
+	}
+	for _, chain := range []string{"input", "forward", "output", "synthetic_custom"} {
+		for _, comment := range []string{"wellboard:tproxy", "wellboard:redirect"} {
+			cases = append(cases, scenario{name: chain + "/" + comment, json: withComment(chain, comment), reads: 3})
+		}
+	}
+	commands := []string{"/etc/init.d/firewall enabled", "/usr/sbin/nft list tables", "/usr/sbin/nft -j list table inet fw4"}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			run := func(path string, args ...string) ([]byte, error) {
+				call := path + " " + strings.Join(args, " ")
+				if reads >= tc.reads || call != commands[reads] {
+					t.Fatalf("unexpected firewall command: %s", call)
+				}
+				reads++
+				if reads == tc.failAt {
+					return nil, errSetupConflict
+				}
+				switch reads {
+				case 2:
+					if tc.name == "missing fw4" {
+						return []byte("table inet other\n"), nil
+					}
+					return []byte("table inet fw4\n"), nil
+				case 3:
+					return []byte(tc.json), nil
+				default:
+					return nil, nil
+				}
+			}
+			err := manualFirewallIdle(run)
+			if (err == nil) != tc.ok || reads != tc.reads {
+				t.Fatalf("manual firewall check: err=%v, read %d commands, want success=%t and %d reads", err, reads, tc.ok, tc.reads)
+			}
+		})
+	}
+}

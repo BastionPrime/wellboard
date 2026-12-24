@@ -19,9 +19,19 @@ import (
 
 type Client struct{ http *http.Client }
 
-func New(socket string) *Client {
+func New(socket string) *Client { return NewWithPeerCheck(socket, nil) }
+
+// Check the actual Unix connection before sending any HTTP request.
+func NewWithPeerCheck(socket string, check func(*net.UnixConn) error) *Client {
 	return &Client{&http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{IdleConnTimeout: 30 * time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return new(net.Dialer).DialContext(ctx, "unix", socket)
+		conn, err := new(net.Dialer).DialContext(ctx, "unix", socket)
+		if err == nil && check != nil {
+			if err := check(conn.(*net.UnixConn)); err != nil {
+				conn.Close()
+				return nil, err
+			}
+		}
+		return conn, err
 	}}}}
 }
 

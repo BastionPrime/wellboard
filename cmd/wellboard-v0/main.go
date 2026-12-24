@@ -145,10 +145,10 @@ func serve() error {
 	var watcher dhcpWatcher
 	if e = startRuntime(v, rt); errors.Is(e, errMesh) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		e = rt.SafeMode(ctx)
+		holdErr := rt.SafeMode(ctx)
 		cancel()
-		if e != nil {
-			return e
+		if holdErr != nil {
+			return errors.Join(e, errStartupHold, holdErr)
 		}
 		fmt.Fprintln(os.Stderr, errMesh)
 		m = api.NewBlockedManager(auth.RPCD{}, errMesh.Error())
@@ -194,6 +194,47 @@ func serve() error {
 		}
 	}
 }
+
+var errStartupHold = errors.New("startup protection failed")
+
+// Do not log helper output, source URLs or file paths from wrapped errors.
+func startupDiagnostic(err error) string {
+	phase, op, reason := "manager", "none", "failed"
+	var startup *startupError
+	if errors.As(err, &startup) {
+		phase = startup.phase
+	}
+	var netErr *netclient.CommandError
+	if errors.As(err, &netErr) {
+		op = netErr.Operation()
+	}
+	var exit *exec.ExitError
+	var http *coreclient.HTTPError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "cancelled"
+	case errors.Is(err, coreclient.ErrManifestMismatch):
+		reason = "manifest-mismatch"
+	case errors.As(err, &http):
+		reason = fmt.Sprintf("core-http-%d", http.StatusCode)
+	case errors.Is(err, coreclient.ErrManifestUnavailable):
+		reason = "manifest-unavailable"
+	case errors.As(err, &exit):
+		reason = fmt.Sprintf("exit-%d", exit.ExitCode())
+	case errors.Is(err, os.ErrNotExist):
+		reason = "missing-file"
+	case errors.Is(err, os.ErrPermission):
+		reason = "permission"
+	}
+	message := fmt.Sprintf("manager unavailable: stage=%s network=%s reason=%s", phase, op, reason)
+	if errors.Is(err, errStartupHold) {
+		message += " safe-mode=failed"
+	}
+	return message
+}
+
 func main() {
 	switch filepath.Base(os.Args[0]) {
 	case "profile", "profile-x86_64", "profile-aarch64_cortex-a53", "profile-aarch64_generic", "profile-arm_cortex-a7_neon-vfpv4", "profile-mipsel_24kc":
@@ -203,7 +244,7 @@ func main() {
 	args := os.Args[1:]
 	if len(args) == 0 || len(args) == 1 && args[0] == "serve" {
 		if err := serve(); err != nil {
-			fmt.Fprintln(os.Stderr, "manager unavailable")
+			fmt.Fprintln(os.Stderr, startupDiagnostic(err))
 			os.Exit(1)
 		}
 		return

@@ -1,0 +1,251 @@
+#!/bin/sh
+set +x
+set -eu
+umask 077
+stage=guest
+sid= session_owned=0 may_be_on=0
+stop_sent=0 stop_job= stop_deadline= start_job=
+
+json() { printf '%s\n' "$1" | jq -e "$2" >/dev/null; }
+now() {
+    local uptime rest
+    read -r uptime rest </proc/uptime || return 1
+    printf '%s\n' "${uptime%%.*}"
+}
+rpc() {
+    local method confirm reply limit
+    method=$1 confirm=${2:-} limit=${3:-20}
+    reply=$(
+        printf '%s\n' "$sid" |
+            jq -Rnc --arg method "$method" --arg confirm "$confirm" '
+                input as $sid | {jsonrpc:"2.0",id:1,method:"call",params:
+                  [$sid,"wellboard.setup",$method,(if $method=="status" then {} else {confirm:$confirm} end)]}' |
+            curl --disable --noproxy '*' -fs --connect-timeout 2 --max-time "$limit" \
+                -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1/ubus
+    ) || return 1
+    printf '%s\n' "$reply" | jq -ec '
+        select(.jsonrpc=="2.0" and .id==1 and .error==null and
+            (.result | type=="array" and length==2 and .[0]==0 and (.[1]|type=="object"))) | .result[1]' 2>/dev/null
+}
+status() {
+    local reply
+    reply=$(rpc status "" "${1:-20}") || return 1
+    json "$reply" 'has("error")|not' || return 1
+    json "$reply" '
+        .configured==true and ([.enabled,.manager_running,.core_running,.off_verified]|all(.[]; type=="boolean"))' || return 1
+    printf '%s\n' "$reply"
+}
+is_off() {
+    json "$1" '.enabled==false and .manager_running==false and .core_running==false and .off_verified==true'
+}
+job_id() {
+    printf '%s\n' "$1" | jq -er '
+        select(.state=="running" and (has("error")|not) and (has("failure")|not)) |
+        .id | select(type=="string" and length==32 and all(explode[]; (48<=. and .<=57) or (97<=. and .<=102)))' 2>/dev/null
+}
+job_state() {
+    printf '%s\n' "$1" | jq -er --arg job "$2" '
+        select(.id==$job and (has("error")|not)) |
+        select((.state=="running" or .state=="done") and (has("failure")|not) or
+            (.state=="failed" and (.failure|type=="string" and length>0))) | .state' 2>/dev/null
+}
+remaining() {
+    local t left
+    t=$(now) || return 1
+    left=$(($1 - t))
+    [ "$left" -gt 0 ] || return 1
+    [ "$left" -le 20 ] || left=20
+    printf '%s\n' "$left"
+}
+stop_begin() {
+    local reply t limit
+    [ "$stop_sent" = 0 ] || return 1
+    t=$(now) || return 1
+    stop_deadline=$((t + 75))
+    limit=$(remaining "$stop_deadline") || return 1
+    stop_sent=1
+    reply=$(rpc vpn_off restore-routing "$limit") || return 1
+    stop_job=$(job_id "$reply") || return 1
+    if [ -n "$start_job" ] && [ "$stop_job" = "$start_job" ]; then
+        stop_job=
+        return 1
+    fi
+}
+stop_poll() {
+    local reply state limit
+    [ -n "$stop_job" ] || return 1
+    while :; do
+        limit=$(remaining "$stop_deadline") || return 1
+        reply=$(rpc vpn_off "poll:$stop_job" "$limit") || return 1
+        state=$(job_state "$reply" "$stop_job") || return 1
+        case "$state" in
+            done) remaining "$stop_deadline" >/dev/null || return 1; return 0;;
+            failed) return 1;;
+            running) sleep 1;;
+            *) return 1;;
+        esac
+    done
+}
+verify_off() {
+    local s
+    s=$(status "${1:-20}") || return 1
+    is_off "$s" && [ "$(uci -q get wellboard.main.enabled)" = 0 ] &&
+        /usr/share/wellboard/network verify-off >/dev/null 2>&1
+}
+finish() {
+    local rc deadline t s reply state limit
+    rc=$1
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    if [ "$may_be_on" = 1 ]; then
+        rc=1
+        if [ "$stop_sent" = 0 ]; then
+            if [ "$stage" = acl ]; then
+                ubus -t 3 call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"objects\":[[\"wellboard\",\"config.apply\"]]}" >/dev/null 2>&1
+            fi
+            # Await a known start job before issuing the sole cleanup stop.
+            # With an unknown start ID, verified idle or enabled status is needed.
+            t=$(now) || t=0
+            deadline=$((t + 210))
+            while limit=$(remaining "$deadline"); do
+                if [ -n "$start_job" ]; then
+                    reply=$(rpc vpn_on "poll:$start_job" "$limit")
+                    state=$(job_state "$reply" "$start_job")
+                    case "$state" in done|failed) break;; esac
+                else
+                    s=$(status "$limit")
+                    if is_off "$s" || json "$s" '.enabled==true and .manager_running==true and .core_running==true'; then break; fi
+                fi
+                sleep 1
+            done
+            if ! verify_off; then stop_begin; fi
+        fi
+        # Never submit restore-routing again, even if acceptance was lost.
+        if [ -n "$stop_job" ]; then stop_poll; fi
+        if ! verify_off; then
+            printf '%s\n' 'ARM RPC cleanup: VPN off not verified; discard guest' >&2
+        fi
+    fi
+    if [ "$session_owned" = 1 ]; then
+        ubus -t 3 call session destroy "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1 || rc=1
+    fi
+    unset sid
+    if [ "$rc" = 0 ]; then
+        echo ARM_RPC_SMOKE_OK
+    else
+        echo "ARM RPC stage=$stage status=$rc" >&2
+    fi
+    exit "$rc"
+}
+trap 'finish $?' EXIT
+trap 'exit 1' HUP INT TERM
+
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ -f /mnt/wb-arm130 ] && [ ! -L /mnt/wb-arm130 ]
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+ubus call system board | jq -e '.release.target=="armsr/armv8"' >/dev/null
+for link in wb-lan wb-wan; do
+    [ -d "/sys/class/net/$link/bridge" ]
+    peers=$(ls -A "/sys/class/net/$link/brif")
+    [ -z "$peers" ]
+done
+ip -j addr show | jq -e '
+    ([.[] | .ifname as $dev | .addr_info[] | select(.family=="inet") | [$dev,.local,.prefixlen]]|sort)==
+      [["lo","127.0.0.1",8],["wb-lan","192.0.2.1",24],["wb-wan","198.51.100.2",24]] and
+    all(.[]; if .ifname=="lo" or .ifname=="wb-lan" or .ifname=="wb-wan" then true
+      else (.ifname=="sit0" or .ifname=="ip6tnl0") and (.flags|index("UP")==null) and
+        (.addr_info|length==0) and .master==null end)' >/dev/null
+[ -x /usr/libexec/rpcd/wellboard.setup ]
+[ -x /usr/libexec/wellboard/profile ]
+[ "$(uci -q get wellboard.main.enabled)" = 0 ]
+[ "$(uci -q get wellboard.core.enabled)" = 1 ]
+changes=$(uci -q changes wellboard)
+[ -z "$changes" ]
+for file in baseline.json network.json network-site.json; do
+    [ -f "/etc/wellboard/$file" ] && [ -s "/etc/wellboard/$file" ]
+done
+
+stage=session_create
+session=$(ubus -t 3 call session create '{"timeout":900}' 2>/dev/null)
+stage=session_decode
+sid=$(printf '%s\n' "$session" |
+    jq -er '.ubus_rpc_session | select(type=="string" and length==32 and all(explode[]; (48<=. and .<=57) or (97<=. and .<=102)) and .!="00000000000000000000000000000000")' 2>/dev/null)
+unset session
+session_owned=1
+stage=session_grant
+# session.access is used by the manager over the same HTTP bridge.
+ubus -t 3 call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"objects\":[[\"session\",\"access\"],[\"wellboard.setup\",\"status\"],[\"wellboard.setup\",\"vpn_on\"],[\"wellboard.setup\",\"vpn_off\"]]}" >/dev/null 2>&1
+stage=initial_off
+s=$(status)
+is_off "$s"
+stage=acl
+may_be_on=1
+reply=$(rpc vpn_on apply-profile)
+json "$reply" '.error=="forbidden" and (has("id")|not) and (has("state")|not)'
+s=$(status)
+is_off "$s"
+may_be_on=0
+echo ARM_RPC_ACL_DENIED
+ubus -t 3 call session grant "{\"ubus_rpc_session\":\"$sid\",\"scope\":\"ubus\",\"objects\":[[\"wellboard\",\"config.apply\"]]}" >/dev/null 2>&1
+
+stage=start
+may_be_on=1
+reply=$(rpc vpn_on apply-profile)
+job=$(job_id "$reply")
+start_job=$job
+echo ARM_RPC_START_ACCEPTED
+stage=poll
+clock=$(now)
+deadline=$((clock + 210))
+in_flight=0
+while :; do
+    s=$(status)
+    json "$s" '.off_verified==false'
+    reply=$(rpc vpn_on "poll:$job")
+    if ! printf '%s\n' "$reply" | jq -e --arg job "$job" '.id==$job and (has("error")|not)' >/dev/null; then
+        exit 1
+    fi
+    if json "$reply" '.state=="failed"'; then
+        stage=start_failed
+        exit 1
+    fi
+    if json "$reply" '.state=="done" and (has("failure")|not)'; then break; fi
+    json "$reply" '.state=="running" and (has("failure")|not)'
+    if json "$s" '.enabled==false'; then in_flight=1; fi
+    clock=$(now)
+    [ "$clock" -lt "$deadline" ]
+    sleep 1
+done
+stage=in_flight_evidence
+[ "$in_flight" = 1 ]
+echo ARM_RPC_INFLIGHT_NOT_OFF
+stage=running
+s=$(status)
+json "$s" '.enabled==true and .manager_running==true and .core_running==true and .off_verified==false'
+[ "$(uci -q get wellboard.main.enabled)" = 1 ]
+/usr/share/wellboard/network status | jq -e '.guards_ready==true and .drift==false' >/dev/null
+echo ARM_RPC_START_DONE
+stage=stop
+stop_begin
+echo ARM_RPC_STOP_ACCEPTED
+stage=stop_wrong_method
+limit=$(remaining "$stop_deadline")
+reply=$(rpc vpn_on "poll:$stop_job" "$limit")
+json "$reply" '.error=="unavailable" and (has("id")|not) and (has("state")|not)'
+stage=stop_history
+limit=$(remaining "$stop_deadline")
+reply=$(rpc vpn_on "poll:$start_job" "$limit")
+[ "$(job_state "$reply" "$start_job")" = done ]
+echo ARM_RPC_HISTORY_OK
+stage=stop_poll
+stop_poll
+stage=stop_verify
+limit=$(remaining "$stop_deadline")
+verify_off "$limit"
+remaining "$stop_deadline" >/dev/null
+may_be_on=0
+echo ARM_RPC_OFF_VERIFIED
+stage=cleanup

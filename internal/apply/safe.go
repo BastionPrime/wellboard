@@ -128,6 +128,13 @@ type rebindPreviousKey struct{}
 
 // Bootstrap records an already running, verified baseline, never a draft.
 func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return m.BootstrapContext(ctx, c, rev)
+}
+
+// BootstrapContext shares the caller's startup deadline across staging and validation.
+func (m *SafeManager) BootstrapContext(ctx context.Context, c Change, rev uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, err := m.vault.Read(); !errors.Is(err, os.ErrNotExist) {
@@ -137,8 +144,9 @@ func (m *SafeManager) Bootstrap(c Change, rev uint64) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = m.vault.Stage(s, p.Profile, c.Blobs, nil); err != nil {
 		return err
 	}

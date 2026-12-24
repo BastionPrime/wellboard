@@ -77,6 +77,10 @@ func runtimeRules104(path string) ([]byte, error) {
 }
 
 func parsePolicy104(data []byte) (*nikkiPolicy104, error) {
+	return parsePolicyWithLists(data, readNikkiList104, false)
+}
+
+func parsePolicyWithLists(data []byte, read func(string) ([]byte, error), offline bool) (*nikkiPolicy104, error) {
 	var doc struct {
 		Mode      string                      `yaml:"mode"`
 		Providers map[string]nikkiProvider104 `yaml:"rule-providers"`
@@ -126,6 +130,18 @@ func parsePolicy104(data []byte) (*nikkiPolicy104, error) {
 		}
 		switch group.Type {
 		case "fallback":
+			if offline {
+				supported := true
+				for key := range group.Extra {
+					if key != "hidden" && key != "icon" {
+						supported = false
+						break
+					}
+				}
+				if !supported {
+					continue
+				}
+			}
 		case "select":
 			static := true
 			for key := range group.Extra {
@@ -143,7 +159,7 @@ func parsePolicy104(data []byte) (*nikkiPolicy104, error) {
 		}
 		policy.groups[group.Name] = nikkiGroup104{strategy: group.Type, members: group.Proxies}
 	}
-	if err := policy.captureLists(doc.Providers); err != nil {
+	if err := policy.captureLists(doc.Providers, read); err != nil {
 		return nil, err
 	}
 	return policy, nil
@@ -202,6 +218,10 @@ func (n NikkiSources104) CheckRules104() error {
 // continue to pass nil until it has an authenticated, process-bound reader and
 // can recheck the same selector state immediately before the handoff.
 func (policy *nikkiPolicy104) resolveTargets(old Staged, base model.Profile, snapshot *nikkiSelectionSnapshot104) (model.Profile, map[string]model.RouteAction, error) {
+	return policy.resolveChecked(old, base, snapshot, old.public104)
+}
+
+func (policy *nikkiPolicy104) resolveChecked(old Staged, base model.Profile, snapshot *nikkiSelectionSnapshot104, public func(string) bool) (model.Profile, map[string]model.RouteAction, error) {
 	choices, err := policy.selections(snapshot)
 	if err != nil {
 		return model.Profile{}, nil, err
@@ -258,7 +278,7 @@ func (policy *nikkiPolicy104) resolveTargets(old Staged, base model.Profile, sna
 		}
 		group, ok := policy.groups[name]
 		choice := choices[name]
-		if !ok || visiting[name] || depth > 16 || !old.public104(name) || (group.strategy == "select" && choice == "") {
+		if !ok || visiting[name] || depth > 16 || !public(name) || (group.strategy == "select" && choice == "") {
 			return false
 		}
 		index, known := existing[name]
@@ -301,7 +321,7 @@ func (policy *nikkiPolicy104) resolveTargets(old Staged, base model.Profile, sna
 		return true
 	}
 	for _, row := range policy.rows {
-		if !old.public104(row.Value) || (row.Target != "DIRECT" && row.Target != "REJECT" && !resolve(row.Target, 1)) {
+		if !public(row.Value) || (row.Target != "DIRECT" && row.Target != "REJECT" && !resolve(row.Target, 1)) {
 			return model.Profile{}, nil, ErrNikkiRules104
 		}
 	}
@@ -312,7 +332,11 @@ func (policy *nikkiPolicy104) resolveTargets(old Staged, base model.Profile, sna
 }
 
 func (policy *nikkiPolicy104) apply(old Staged, base model.Profile, stage string) (model.Profile, error) {
-	base, targets, err := policy.resolveTargets(old, base, nil)
+	return policy.applyChecked(old, base, stage, old.public104)
+}
+
+func (policy *nikkiPolicy104) applyChecked(old Staged, base model.Profile, stage string, public func(string) bool) (model.Profile, error) {
+	base, targets, err := policy.resolveChecked(old, base, nil, public)
 	if err != nil {
 		return model.Profile{}, err
 	}

@@ -1,0 +1,110 @@
+package profilecmd
+
+import (
+	"context"
+	"errors"
+	"github.com/wellboard/wellboard/internal/migration"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == watchStopCommand {
+		Main("guest")
+		os.Exit(0)
+	}
+}
+func TestCombinedGuest(t *testing.T) {
+	if _, err := os.Stat("/mnt/wb-guest"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	id := os.Getenv("WB_ID")
+	in := migration.ManualInstallInput{ID: id, Backup: "/root/wb-program", ProgramSHA: os.Getenv("WB_PROG"), ControllerSHA: os.Getenv("WB_CTRL"), Kit: "/root/wb-old", Candidate: "/root/wb-new"}
+	before, err := runningServices104()
+	if err != nil || before.Nikki == 0 || before.WellBoard == 0 {
+		t.Fatal("services before")
+	}
+	unexpectedProbe := func(context.Context) error { t.Fatal("unexpected active probe"); return nil }
+	if os.Getenv("WB_BAD_ROUTES") == "1" {
+		err := withActiveProcd(ctx, in, func(func() error) error { t.Fatal("entered with broken rules"); return nil }, unexpectedProbe)
+		if !errors.Is(err, migration.ErrNikkiRules104) {
+			t.Fatal("wrong failure", err)
+		}
+		after, err := runningServices104()
+		if err != nil || after != before {
+			t.Fatal("stopped after failed import")
+		}
+		t.Log("BAD_ROUTES_NO_STOP")
+		return
+	}
+	denied := errors.New("no watcher")
+	if err := stopWithManualWatch(ctx, in, func(string) error { return denied }, func(string) error { return denied }, func(func() error) error { t.Fatal("entered without watcher"); return denied }, unexpectedProbe); !errors.Is(err, denied) {
+		t.Fatalf("unexpected: %v", err)
+	}
+	after, err := runningServices104()
+	if err != nil || after != before {
+		t.Fatal("changed services")
+	}
+	t.Log("NO_WATCHER_UNCHANGED")
+	if _, e := os.Stat("/mnt/reject-network"); e == nil {
+		err = withActiveProcd(ctx, in, func(func() error) error { t.Fatal("entered after rejection"); return nil }, unexpectedProbe)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatal("unexpected rejection", err)
+		}
+		t.Log("INSTALLED_NETWORK_REFUSED")
+		return
+	}
+	err = withActiveProcd(ctx, in, func(check func() error) error {
+		if err := check(); err != nil {
+			return err
+		}
+		if _, err := os.Stat("/root/wb-recovery/control/active.json"); err != nil {
+			return err
+		}
+		if _, err := os.Stat("/root/wb-recovery/control/stopping.json"); !os.IsNotExist(err) {
+			return denied
+		}
+		if _, err := startManualStopWatch(id); err == nil {
+			t.Fatal("duplicate watcher")
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir("/root/wb-recovery/wb-slot-" + id)
+		if err != nil || len(entries) != 12 {
+			t.Fatalf("bad parked slot: %v %d", err, len(entries))
+		}
+		report, err := migration.InspectManualJournal("/root/wb-recovery/wb-keys-" + id)
+		if err != nil || report.PackagePhase != "candidate" || report.InstallAuthorized || !report.InventoryOnly {
+			t.Fatal("wrong phase", err)
+		}
+		if target, e := os.Readlink("/usr/bin/wellboard"); e != nil || target != "../libexec/wellboard/profile" {
+			t.Fatal("bad candidate link")
+		}
+		if _, e := os.Stat("/usr/bin/util-linux-flock"); e != nil {
+			t.Fatal(e)
+		}
+		for _, path := range []string{"/etc/rc.d/S99wellboard", "/etc/rc.d/K10wellboard", "/etc/config/nikki", "/etc/config/nikki.apk-new"} {
+			if _, e := os.Lstat(path); !os.IsNotExist(e) {
+				t.Fatalf("not parked: %s", path)
+			}
+		}
+		if e := check(); e != nil {
+			t.Fatal(e)
+		}
+		if paths, e := filepath.Glob("/tmp/wb-restore-*"); e != nil || len(paths) != 0 {
+			t.Fatal("leftover restore stage")
+		}
+		t.Log("INSTALLED_NETWORK_CHECK_OK")
+		t.Log("CANDIDATE_WITH_SAME_WATCH")
+		return syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	}, unexpectedProbe)
+	t.Fatalf("unexpected active result: %v", err)
+}

@@ -178,8 +178,8 @@ describe('setup wizard', () => {
     ubus?: Record<string, string[]>
     preview?: () => unknown
     create?: () => unknown
-    start?: () => unknown
-    stop?: () => unknown
+    start?: (confirm: string) => unknown
+    stop?: (confirm: string) => unknown
     status?: () => unknown
   }) {
     const calls: Array<{
@@ -214,8 +214,8 @@ describe('setup wizard', () => {
                   },
                 }
               if (opts.object === 'wellboard.setup') {
-                if (opts.method === 'vpn_on') return handlers.start?.()
-                if (opts.method === 'vpn_off') return handlers.stop?.()
+                if (opts.method === 'vpn_on') return handlers.start?.(String(args[0]))
+                if (opts.method === 'vpn_off') return handlers.stop?.(String(args[0]))
                 if (opts.method === 'preview')
                   return handlers.preview ? handlers.preview() : { error: { code: 'unknown_method' } }
                 if (opts.method === 'create')
@@ -231,6 +231,7 @@ describe('setup wizard', () => {
     return calls
   }
   const plan = { lan: 'br-lan', wan: 'wan1', port: 7893, dns: 0, ipv6: true }
+  const jobId = '1234567890abcdef1234567890abcdef'
   const stopGrants = { wellboard: ['config.apply'], 'wellboard.setup': ['status', 'vpn_off'] }
   const startGrants = { wellboard: ['config.apply'], 'wellboard.setup': ['status', 'vpn_off', 'vpn_on'] }
   it('requires activation, shutdown, status and apply permissions to start', async () => {
@@ -246,7 +247,10 @@ describe('setup wizard', () => {
   })
   it('starts once from a verified stopped state and checks the services again', async () => {
     let started = false
-    const calls = wizardRpc({ ubus: startGrants, start: () => { started = true; return { started } },
+    const calls = wizardRpc({ ubus: startGrants, start: confirm => {
+      if (confirm === 'apply-profile') return { id: jobId, state: 'running' }
+      started = true; return { id: jobId, state: 'done' }
+    },
       status: () => setupObj({ configured: true, enabled: started, off_verified: !started, manager_running: started, core_running: started }) })
     const m = useManager()
     await m.connect()
@@ -254,10 +258,71 @@ describe('setup wizard', () => {
     const work = m.enableVpn()
     await expect(m.enableVpn()).rejects.toThrow('busy')
     await work
-    expect(calls.filter(c => c.method === 'vpn_on')).toEqual([{ object: 'wellboard.setup', method: 'vpn_on', params: ['confirm'], args: ['apply-profile'], reject: true }])
+    expect(calls.filter(c => c.method === 'vpn_on').map(c => c.args)).toEqual([['apply-profile'], [`poll:${jobId}`]])
     expect(calls[calls.length - 1].method).toBe('status')
     expect(m.canEnableVpn()).toBe(false)
     await expect(m.enableVpn()).rejects.toThrow('conflict')
+  })
+  it('waits beyond the old timeout, never accepts runtime flags alone, and does not repeat the start', async () => {
+    vi.useFakeTimers()
+    try {
+      let polls = 0
+      const calls = wizardRpc({ ubus: startGrants, start: confirm => {
+        if (confirm === 'apply-profile') return { id: jobId, state: 'running' }
+        if (++polls === 27) throw Error('transport interrupted')
+        return { id: jobId, state: polls >= 100 ? 'done' : 'running' }
+      }, status: () => setupObj({ configured: true, enabled: polls > 0, manager_running: polls > 0, core_running: polls > 0, off_verified: polls === 0 }) })
+      const m = useManager()
+      await m.connect()
+      const work = m.enableVpn()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(m.busy).toBe(true)
+      expect(calls.filter(c => c.method === 'status')).toHaveLength(1)
+      await expect(m.disableVpn()).rejects.toThrow('busy')
+      await vi.advanceTimersByTimeAsync(75_000)
+      await work
+      expect(m.busy).toBe(false)
+      expect(calls.filter(c => c.args[0] === 'apply-profile')).toHaveLength(1)
+      expect(calls.filter(c => c.args[0] === `poll:${jobId}`)).toHaveLength(100)
+    } finally { vi.useRealTimers() }
+  })
+  it('ends an unconfirmed start at the deadline without reissuing it', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls = wizardRpc({ ubus: startGrants, start: () => ({ id: jobId, state: 'running' }), status: () => setupObj({ configured: true }) })
+      const m = useManager()
+      await m.connect()
+      const result = expect(m.enableVpn()).rejects.toThrow('timeout')
+      await vi.advanceTimersByTimeAsync(211_000)
+      await result
+      expect(m.busy).toBe(false)
+      expect(calls.filter(c => c.args[0] === 'apply-profile')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+  it('rejects a foreign completion and never repeats a mutating call', async () => {
+    const calls = wizardRpc({ ubus: startGrants, start: confirm => confirm === 'apply-profile'
+      ? { id: jobId, state: 'running' } : { id: '0'.repeat(32), state: 'done' },
+      status: () => setupObj({ configured: true }) })
+    const m = useManager()
+    await m.connect()
+    await expect(m.enableVpn()).rejects.toThrow('unavailable')
+    expect(calls.filter(c => c.args[0] === 'apply-profile')).toHaveLength(1)
+  })
+  it('stops polling on logout', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls = wizardRpc({ ubus: startGrants, start: () => ({ id: jobId, state: 'running' }), status: () => setupObj({ configured: true }) })
+      const m = useManager()
+      await m.connect()
+      const work = m.enableVpn()
+      const result = expect(work).rejects.toThrow('forbidden')
+      await vi.advanceTimersByTimeAsync(2000)
+      m.clear()
+      await vi.advanceTimersByTimeAsync(2000)
+      await result
+      expect(m.setup).toBeNull()
+      expect(calls.filter(c => c.args[0] === 'apply-profile')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
   })
   it('does not start while cleanup is unverified or setup is incomplete', async () => {
     for (const status of [setupObj(), setupObj({ configured: true, off_verified: false })]) {
@@ -272,7 +337,7 @@ describe('setup wizard', () => {
     ['nikki_not_idle', 'остановку Nikki'], ['nikki_routes', 'таблиц маршрутизации'],
     ['nikki_device', 'виртуального интерфейса'], ['nikki_check', 'состояние Nikki'],
   ])('shows %s only after verifying that WellBoard stayed off', async (error, message) => {
-    const calls = wizardRpc({ ubus: startGrants, start: () => ({ error }), status: () => setupObj({ configured: true }) })
+    const calls = wizardRpc({ ubus: startGrants, start: confirm => confirm === 'apply-profile' ? { id: jobId, state: 'running' } : { id: jobId, state: 'failed', failure: error }, status: () => setupObj({ configured: true }) })
     const m = useManager()
     await m.connect()
     const result = await m.enableVpn().catch(e => e)
@@ -285,7 +350,7 @@ describe('setup wizard', () => {
     expect(m.canDisableVpn()).toBe(true)
   })
   it('rejects premature startup success and preserves retry after rollback', async () => {
-    wizardRpc({ ubus: startGrants, start: () => ({ started: true }), status: () => setupObj({ configured: true }) })
+    wizardRpc({ ubus: startGrants, start: confirm => ({ id: jobId, state: confirm === 'apply-profile' ? 'running' : 'done' }), status: () => setupObj({ configured: true }) })
     const m = useManager()
     await m.connect()
     await expect(m.enableVpn()).rejects.toThrow('unavailable')
@@ -350,6 +415,89 @@ describe('setup wizard', () => {
     expect(calls.filter(c => c.method === 'vpn_off')).toEqual([{ object: 'wellboard.setup', method: 'vpn_off', params: ['confirm'], args: ['restore-routing'], reject: true }])
     expect(calls[calls.length - 1]?.method).toBe('status')
     expect(m.setup?.off_verified).toBe(true)
+  })
+  it('waits for shutdown past the old timeout, retries lost polls only, and verifies the result', async () => {
+    vi.useFakeTimers()
+    try {
+      let polls = 0
+      const calls = wizardRpc({ ubus: stopGrants, stop: confirm => {
+        if (confirm === 'restore-routing') return { id: jobId, state: 'running' }
+        if (++polls === 13) throw Error('lost response')
+        if (polls === 14) return new Promise(() => {})
+        return { id: jobId, state: polls >= 16 ? 'done' : 'running' }
+      }, status: () => setupObj({ configured: true, enabled: polls < 10, manager_running: polls < 10, core_running: polls < 10, off_verified: polls >= 10 }) })
+      const m = useManager()
+      await m.connect()
+      const work = m.disableVpn()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(m.busy).toBe(true)
+      expect(calls.filter(c => c.method === 'status')).toHaveLength(1)
+      await expect(m.disableVpn()).rejects.toThrow('busy')
+      await vi.advanceTimersByTimeAsync(20_000)
+      await work
+      expect(m.busy).toBe(false)
+      expect(calls.filter(c => c.method === 'vpn_off').map(c => c.args)).toEqual([['restore-routing'], ...Array(16).fill([`poll:${jobId}`])])
+      expect(calls.some(c => c.method === 'vpn_on')).toBe(false)
+      expect(calls[calls.length - 1]?.method).toBe('status')
+      expect(m.setup?.off_verified).toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+  it('times out shutdown after 75 seconds even if status already shows off', async () => {
+    vi.useFakeTimers()
+    try {
+      const calls = wizardRpc({ ubus: stopGrants, stop: () => ({ id: jobId, state: 'running' }), status: () => setupObj({ configured: true }) })
+      const m = useManager()
+      await m.connect()
+      const result = expect(m.disableVpn()).rejects.toThrow('timeout')
+      await vi.advanceTimersByTimeAsync(74_000)
+      expect(m.busy).toBe(true)
+      await vi.advanceTimersByTimeAsync(1000)
+      await result
+      expect(m.busy).toBe(false)
+      expect(calls.filter(c => c.args[0] === 'restore-routing')).toHaveLength(1)
+    } finally { vi.useRealTimers() }
+  })
+  it.each([
+    [{ id: '0'.repeat(32), state: 'done' }, 'unavailable'],
+    [{ id: jobId, state: 'failed', failure: 'runtime_conflict' }, 'runtime_conflict'],
+    [{ id: jobId, state: 'done', failure: 'runtime_conflict' }, 'unavailable'],
+    [{ stopped: true }, 'unavailable'],
+  ])('rejects invalid or failed shutdown completion %j even if status is off', async (reply, error) => {
+    const calls = wizardRpc({ ubus: stopGrants, stop: confirm => confirm === 'restore-routing' ? { id: jobId, state: 'running' } : reply, status: () => setupObj({ configured: true }) })
+    const m = useManager()
+    await m.connect()
+    await expect(m.disableVpn()).rejects.toThrow(error)
+    expect(calls.filter(c => c.method === 'vpn_off').map(c => c.args)).toEqual([['restore-routing'], [`poll:${jobId}`]])
+    expect(m.busy).toBe(false)
+  })
+  it.each(['transport', 'rpc', 'job'])('expires the session on shutdown poll (%s)', async kind => {
+    const calls = wizardRpc({ ubus: stopGrants, stop: confirm => {
+      if (confirm === 'restore-routing') return { id: jobId, state: 'running' }
+      if (kind === 'transport') throw Object.assign(new Error(), { status: 403 })
+      return kind === 'rpc' ? { error: 'forbidden' } : { id: jobId, state: 'failed', failure: 'forbidden' }
+    }, status: () => setupObj({ configured: true }) })
+    const m = useManager()
+    await m.connect()
+    await expect(m.disableVpn()).rejects.toThrow('forbidden')
+    expect(m.session).toBe('expired')
+    expect(m.setup).toBeNull()
+    expect(calls.filter(c => c.method === 'vpn_off').map(c => c.args)).toEqual([['restore-routing'], [`poll:${jobId}`]])
+  })
+  it.each([
+    { enabled: true }, { manager_running: true }, { core_running: true }, { off_verified: false }, { off_verified: undefined },
+  ])('rejects asynchronous done with unverified stopped status %j', async flags => {
+    wizardRpc({ ubus: stopGrants, stop: confirm => ({ id: jobId, state: confirm === 'restore-routing' ? 'running' : 'done' }), status: () => setupObj({ configured: true, ...flags }) })
+    const m = useManager()
+    await m.connect()
+    await expect(m.disableVpn()).rejects.toThrow('unavailable')
+    expect(m.busy).toBe(false)
+  })
+  it('never retries the shutdown mutation even when its reply is lost', async () => {
+    const calls = wizardRpc({ ubus: stopGrants, stop: () => { throw Error('lost response') }, status: () => setupObj({ configured: true }) })
+    const m = useManager()
+    await m.connect()
+    await expect(m.disableVpn()).rejects.toThrow('lost response')
+    expect(calls.filter(c => c.method === 'vpn_off').map(c => c.args)).toEqual([['restore-routing']])
   })
   it('uses the post-failure status and never displays an arbitrary RPC message', async () => {
     const running = setupObj({ enabled: true, configured: true, manager_running: true, core_running: true, off_verified: false })

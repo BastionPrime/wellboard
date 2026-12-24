@@ -1,0 +1,272 @@
+package migration
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+var ErrManualBackupUnconfirmed = errors.New("published manual backup not confirmed")
+
+type ManualBackupReport struct {
+	ManualPairReport
+	ID string `json:"backup_id"`
+}
+
+func PrepareManualBackup(read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
+	var empty ManualBackupReport
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != os.Getegid() || guard == nil {
+		return empty, ErrSnapshot
+	}
+	if _, _, err := manualBuildPins(); err != nil {
+		return empty, err
+	}
+	var fs unix.Statfs_t
+	if unix.Statfs("/tmp", &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
+		return empty, ErrSnapshot
+	}
+	first, err := readManualState("/")
+	if err != nil {
+		return empty, err
+	}
+	if flock, err := manualInventory(first.db, first.world); err != nil || flock {
+		return empty, ErrAPKInventory
+	}
+	return prepareManualBackup("/root", "/etc", read, func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		now, err := readManualState("/")
+		if err != nil || now.nikki != first.nikki || now.wellboard != first.wellboard || !bytes.Equal(now.db, first.db) || !bytes.Equal(now.arch, first.arch) || !bytes.Equal(now.world, first.world) {
+			return ErrAPKInventory
+		}
+		return nil
+	})
+}
+
+func manualInstallDirs(control, id string) (string, string) {
+	base := filepath.Dir(control)
+	return filepath.Join(base, "wb-slot-"+id), filepath.Join(base, "wb-scratch-"+id)
+}
+
+func validManualBackupID(id string) bool {
+	if len(id) != 32 || strings.ToLower(id) != id {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func manualBackupID(control string) (string, error) {
+	marker := filepath.Join(control, "prepared")
+	info, err := os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil || info.Mode() != 0600 {
+		return "", ErrSnapshot
+	}
+	raw, err := readLegacy(marker, 32, true)
+	if err != nil || len(raw) != 32 {
+		return "", ErrSnapshot
+	}
+	id := string(raw)
+	if !validManualBackupID(id) {
+		return "", ErrSnapshot
+	}
+	return id, nil
+}
+
+func preparedManualPaths(control, expected string) (string, string, error) {
+	if !privateDir(control) || !privateDir(filepath.Dir(control)) {
+		return "", "", ErrSnapshot
+	}
+	id, err := manualBackupID(control)
+	if err != nil || id == "" || id != expected {
+		return "", "", ErrSnapshot
+	}
+	base := filepath.Dir(control)
+	archive, key := filepath.Join(base, "wb-archive-"+id), filepath.Join(base, "wb-keys-"+id)
+	if !privateDir(archive) || !privateDir(key) {
+		return "", "", ErrSnapshot
+	}
+	return archive, key, nil
+}
+
+func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
+	var empty ManualBackupReport
+	if guard == nil || read == nil || guard() != nil || !manualUCIDir(etc) {
+		return empty, ErrSnapshot
+	}
+	before, err := read()
+	if err != nil {
+		return empty, err
+	}
+	plan, err := before.ManualPlan()
+	if err != nil {
+		return empty, err
+	}
+	control, err := manualWorkspace(home, true)
+	if err != nil {
+		return empty, err
+	}
+	lock, err := os.OpenFile(control, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return empty, ErrSnapshot
+	}
+	defer lock.Close()
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		return empty, ErrRollbackExists
+	}
+	base := filepath.Dir(control)
+	current, err := manualBackupID(control)
+	if err != nil {
+		return empty, err
+	}
+	id := current
+	if id == "" {
+		var token [16]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return empty, err
+		}
+		id = hex.EncodeToString(token[:])
+	}
+	archive, key := filepath.Join(base, "wb-archive-"+id), filepath.Join(base, "wb-keys-"+id)
+	check := func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		dir, e := manualWorkspace(home, false)
+		if e != nil || dir != control {
+			return ErrSnapshot
+		}
+		a, e := lock.Stat()
+		if e != nil {
+			return ErrSnapshot
+		}
+		b, e := os.Lstat(control)
+		if e != nil || !os.SameFile(a, b) {
+			return ErrSnapshot
+		}
+		for _, path := range []string{filepath.Join(control, "stopping.json"), filepath.Join(control, "active.json"), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, key), filepath.Join(key, "journal.wbk")} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				return ErrRollbackExists
+			}
+		}
+		after, e := read()
+		if e != nil || before != after {
+			return ErrSnapshot
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return empty, err
+	}
+	stamps, err := manualUCIStamps(filepath.Join(etc, "config"))
+	if err != nil {
+		return empty, err
+	}
+	create := current == ""
+	if create {
+		if _, err := inspectManualData(etc); err != nil {
+			return empty, err
+		}
+		if err := os.Mkdir(archive, 0700); err != nil {
+			return empty, ErrSnapshot
+		}
+		if err := os.Mkdir(key, 0700); err != nil {
+			os.Remove(archive)
+			return empty, ErrSnapshot
+		}
+		defer func() {
+			if create {
+				os.RemoveAll(archive)
+				os.RemoveAll(key)
+			}
+		}()
+		if _, err := runManualUCI(etc, archive, key, true); err != nil {
+			return empty, err
+		}
+		if _, err := captureManualServices(key, read, check); err != nil {
+			return empty, err
+		}
+	}
+	if !privateDir(archive) || !privateDir(key) {
+		return empty, ErrSnapshot
+	}
+	saved, err := savedManualServices(key)
+	if err != nil || saved != plan {
+		return empty, ErrSnapshot
+	}
+	report, err := runManualPair(etc, archive, key, create)
+	if err != nil {
+		return empty, err
+	}
+	if now, err := manualUCIStamps(filepath.Join(etc, "config")); err != nil || now != stamps {
+		return empty, ErrManualUCIChanged
+	}
+	if !report.RestoreVerified || report.InstallAuthorized {
+		return empty, ErrSnapshot
+	}
+	if err := check(); err != nil {
+		return empty, err
+	}
+	slot, scratch := manualInstallDirs(control, id)
+	for _, dir := range []string{slot, scratch} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			if create || !errors.Is(err, os.ErrExist) {
+				return empty, ErrSnapshot
+			}
+		} else if create {
+			defer func() {
+				if create {
+					os.Remove(dir)
+				}
+			}()
+		}
+		if !privateDir(dir) {
+			return empty, ErrSnapshot
+		}
+		entries, e := os.ReadDir(dir)
+		if e != nil || len(entries) != 0 || sync104(dir) != nil {
+			return empty, ErrSnapshot
+		}
+	}
+	if sync104(base) != nil || check() != nil {
+		return empty, ErrSnapshot
+	}
+	if create {
+		tmp, err := os.MkdirTemp(control, ".prepare-*")
+		if err != nil {
+			return empty, ErrSnapshot
+		}
+		defer os.RemoveAll(tmp)
+		staged := filepath.Join(tmp, "prepared")
+		if write104(staged, []byte(id)) != nil || sync104(archive) != nil || sync104(key) != nil || sync104(base) != nil {
+			return empty, ErrSnapshot
+		}
+		if err := check(); err != nil {
+			return empty, err
+		}
+		if unix.Renameat2(unix.AT_FDCWD, staged, unix.AT_FDCWD, filepath.Join(control, "prepared"), unix.RENAME_NOREPLACE) != nil {
+			return empty, ErrSnapshot
+		}
+		create = false
+		if sync104(tmp) != nil {
+			return ManualBackupReport{ID: id}, ErrManualBackupUnconfirmed
+		}
+	}
+	if sync104(control) != nil {
+		return ManualBackupReport{ID: id}, ErrManualBackupUnconfirmed
+	}
+	if got, err := manualBackupID(control); err != nil || got != id || check() != nil {
+		return ManualBackupReport{ID: id}, ErrManualBackupUnconfirmed
+	}
+	return ManualBackupReport{ManualPairReport: report, ID: id}, nil
+}

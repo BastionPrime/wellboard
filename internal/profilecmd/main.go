@@ -21,6 +21,7 @@ import (
 	"github.com/wellboard/wellboard/internal/cli"
 	"github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/lan"
+	"github.com/wellboard/wellboard/internal/migration"
 	"github.com/wellboard/wellboard/internal/model"
 	"github.com/wellboard/wellboard/internal/routing"
 	"github.com/wellboard/wellboard/internal/store"
@@ -37,8 +38,119 @@ func configureGeo(dir string) {
 }
 
 func Main(version string) {
+	if len(os.Args) > 1 && os.Args[1] == trialSupervisorCommand {
+		if runTrialSupervisor(os.Args[2:]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == watchStopCommand {
+		if len(os.Args) != 3 || runManualStopWatch(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println(version)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-install-preflight" {
+		if len(os.Args) != 8 {
+			os.Exit(1)
+		}
+		err := manualInstallPreflight(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
+		if err != nil {
+			code := "invalid_install_inventory"
+			switch {
+			case errors.Is(err, errManualBusy):
+				code = "busy"
+			case errors.Is(err, migration.ErrRollbackExists):
+				code = "recovery_pending"
+			case errors.Is(err, migration.ErrAPKSolver):
+				code = "apk_unsupported"
+			case errors.Is(err, migration.ErrAPKKit):
+				code = "invalid_package_kit"
+			case errors.Is(err, migration.ErrNikkiRules104):
+				code = "invalid_import_routes"
+			case errors.Is(err, errManualNetwork):
+				code = "network_unavailable_or_changed"
+			case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
+				code = "backup_source_changed"
+			}
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": code, "install_authorized": false})
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"backup_id": os.Args[2], "inventory_only": true, "install_authorized": false})
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-backup" {
+		if len(os.Args) != 2 {
+			os.Exit(1)
+		}
+		report, err := manualBackup()
+		if err != nil {
+			code := "backup_failed"
+			switch {
+			case errors.Is(err, errManualBusy):
+				code = "busy"
+			case errors.Is(err, migration.ErrRollbackExists):
+				code = "recovery_pending"
+			case errors.Is(err, migration.ErrManualBackupUnconfirmed):
+				code = "backup_unconfirmed"
+			case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
+				code = "backup_source_changed"
+			case errors.Is(err, migration.ErrUpgradeSpace104):
+				code = "backup_space_unavailable"
+			}
+			response := map[string]any{"error": code, "install_authorized": false}
+			if code == "backup_unconfirmed" && report.ID != "" {
+				response["backup_id"] = report.ID
+			}
+			_ = json.NewEncoder(os.Stdout).Encode(response)
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-recovery-preflight" {
+		if len(os.Args) != 3 {
+			os.Exit(1)
+		}
+		report, err := manualRecoveryPreflight(os.Args[2])
+		if err != nil {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": manualPreflightCode(err), "install_authorized": false})
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-journal-check" {
+		if len(os.Args) != 3 {
+			os.Exit(1)
+		}
+		report, err := migration.InspectManualJournal(os.Args[2])
+		if err != nil || json.NewEncoder(os.Stdout).Encode(report) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-stopped-check" {
+		if len(os.Args) != 2 || manualServicesStopped() != nil {
+			fmt.Println(`{"stopped_verified":false,"install_authorized":false}`)
+			os.Exit(1)
+		}
+		fmt.Println(`{"stopped_verified":true,"install_authorized":false}`)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-candidate-check" {
+		if len(os.Args) != 3 || migration.VerifyManualCandidateKit(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		fmt.Println(`{"packages":4,"inventory_only":true,"install_authorized":false}`)
 		return
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "migrate104-start-allowed" || os.Args[1] == "migrate104-boot-allowed") {

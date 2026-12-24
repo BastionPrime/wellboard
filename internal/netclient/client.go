@@ -15,6 +15,21 @@ import (
 
 type Client struct{}
 
+type CommandError struct {
+	operation string
+	cause     error
+}
+
+func (e *CommandError) Error() string { return "network helper failed" }
+func (e *CommandError) Unwrap() error { return e.cause }
+func (e *CommandError) Operation() string {
+	switch e.operation {
+	case "check", "prepare", "activate", "hold", "status":
+		return e.operation
+	}
+	return "other"
+}
+
 func run(ctx context.Context, op string, plan []byte, out *bytes.Buffer) error {
 	args := []string{op}
 	if plan != nil {
@@ -40,7 +55,14 @@ func run(ctx context.Context, op string, plan []byte, out *bytes.Buffer) error {
 	if out != nil {
 		cmd.Stdout = out
 	}
-	return cmd.Run()
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
+	return &CommandError{operation: op, cause: err}
 }
 
 func (Client) Check(ctx context.Context, p []byte) error {

@@ -33,6 +33,212 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 	if len(args) == 0 {
 		return fail("invalid")
 	}
+	if args[0] == "migrate-manual-routes-stage" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.StageManualRoutes(args[1])
+		switch {
+		case errors.Is(err, migration.ErrSnapshotPublished):
+			return fail("snapshot_published_unconfirmed")
+		case errors.Is(err, migration.ErrManualTreeChanged):
+			return fail("snapshot_source_changed")
+		case errors.Is(err, migration.ErrNikkiSources104):
+			return fail("migration_nikki_sources_invalid")
+		case err != nil:
+			return fail("migration_nikki_rules_invalid")
+		}
+		if json.NewEncoder(out).Encode(struct {
+			Subscriptions     int  `json:"subscriptions"`
+			Servers           int  `json:"servers"`
+			Groups            int  `json:"groups"`
+			Routes            int  `json:"routes"`
+			StagedOnly        bool `json:"staged_only"`
+			InstallAuthorized bool `json:"install_authorized"`
+		}{report.Subscriptions, report.Servers, report.Groups, report.Routes, true, false}) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-inventory-stage" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.StageManualInventory(args[1])
+		switch {
+		case errors.Is(err, migration.ErrSnapshotPublished):
+			return fail("snapshot_published_unconfirmed")
+		case errors.Is(err, migration.ErrManualTreeChanged):
+			return fail("snapshot_source_changed")
+		case err != nil:
+			return fail("migration_nikki_cache_invalid")
+		}
+		if json.NewEncoder(out).Encode(struct {
+			Subscriptions     int  `json:"subscriptions"`
+			Servers           int  `json:"servers"`
+			StagedOnly        bool `json:"staged_only"`
+			FreshnessVerified bool `json:"freshness_verified"`
+			InstallAuthorized bool `json:"install_authorized"`
+		}{report.Subscriptions, report.Servers, true, false, false}) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-cache-inspect" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.InspectManualCache(args[1])
+		if err != nil {
+			return fail("migration_nikki_cache_invalid")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-sources-stage" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.StageManualSources(args[1])
+		switch {
+		case errors.Is(err, migration.ErrSnapshotPublished):
+			return fail("snapshot_published_unconfirmed")
+		case errors.Is(err, migration.ErrManualTreeChanged):
+			return fail("snapshot_source_changed")
+		case errors.Is(err, migration.ErrNikkiSources104):
+			return fail("migration_nikki_sources_invalid")
+		case err != nil:
+			return fail("snapshot_failed")
+		}
+		if json.NewEncoder(out).Encode(struct {
+			Subscriptions     int  `json:"subscriptions"`
+			StagedOnly        bool `json:"staged_only"`
+			InstallAuthorized bool `json:"install_authorized"`
+		}{report.Subscriptions, true, false}) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-sources-inspect" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.InspectManualSources(args[1])
+		if err != nil {
+			return fail("migration_nikki_sources_invalid")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-restore-offline" {
+		if len(args) != 4 {
+			return fail("invalid")
+		}
+		report, err := migration.RestoreManualOffline(args[1], args[2], args[3])
+		switch {
+		case errors.Is(err, migration.ErrSnapshotPublished):
+			return fail("snapshot_published_unconfirmed")
+		case errors.Is(err, migration.ErrUpgradeSpace104):
+			return fail("migration_space_unavailable")
+		case err != nil:
+			return fail("snapshot_failed")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-data-backup" || args[0] == "migrate-manual-data-verify" {
+		if len(args) != 3 {
+			return fail("invalid")
+		}
+		report, err := migration.ManualPair(args[1], args[2], args[0] == "migrate-manual-data-backup")
+		switch {
+		case errors.Is(err, migration.ErrSnapshotPublished):
+			return fail("snapshot_published_unconfirmed")
+		case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
+			return fail("snapshot_source_changed")
+		case errors.Is(err, migration.ErrUpgradeSpace104):
+			return fail("migration_space_unavailable")
+		case err != nil:
+			return fail("snapshot_failed")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-uci-backup" || args[0] == "migrate-manual-uci-verify" {
+		if len(args) != 3 {
+			return fail("invalid")
+		}
+		report, err := migration.ManualUCI(args[1], args[2], args[0] == "migrate-manual-uci-backup")
+		if errors.Is(err, migration.ErrManualUCIChanged) {
+			return fail("snapshot_source_changed")
+		}
+		if errors.Is(err, migration.ErrSnapshotPublished) {
+			return fail("snapshot_published_unconfirmed")
+		}
+		if err != nil {
+			return fail("snapshot_failed")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-data-inspect" {
+		if len(args) != 1 {
+			return fail("invalid")
+		}
+		report, err := migration.InspectManualData()
+		if errors.Is(err, migration.ErrManualTreeChanged) {
+			return fail("snapshot_source_changed")
+		}
+		if err != nil {
+			return fail("snapshot_failed")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-program-inspect" {
+		if len(args) != 4 {
+			return fail("invalid")
+		}
+		report, err := migration.InspectManualProgram(args[1], args[2], args[3])
+		if errors.Is(err, migration.ErrAPKConfigConflict) {
+			return fail("rollback_program_mismatch")
+		}
+		if err != nil {
+			return fail("rollback_program_invalid")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
+	if args[0] == "migrate-manual-inspect" {
+		if len(args) != 2 {
+			return fail("invalid")
+		}
+		report, err := migration.InspectManual(args[1])
+		if err == migration.ErrAPKInventory {
+			return fail("rollback_inventory_mismatch")
+		}
+		if err != nil {
+			return fail("rollback_kit_invalid")
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 1
+		}
+		return 0
+	}
 	if args[0] == "migrate104-check-apks" {
 		if len(args) != 2 {
 			return fail("invalid")

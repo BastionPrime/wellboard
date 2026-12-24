@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/wellboard/wellboard/internal/apply"
 	c "github.com/wellboard/wellboard/internal/contracts"
 	"github.com/wellboard/wellboard/internal/coreclient"
@@ -156,4 +157,22 @@ func TestUnsupportedManager(t *testing.T) {
 	check(call("config.validate", c.Request{Profile: &p}))
 	d := call("config.save", c.Request{Profile: &p, Revision: p.Revision}).Data.(c.Draft)
 	check(call("config.apply", c.Request{Revision: d.Revision}))
+}
+
+func TestStartupDiagnostic(t *testing.T) {
+	secret := errors.New("https://example.invalid/private?token=not-for-logs")
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{secret, "manager unavailable: stage=manager network=none reason=failed"},
+		{errors.Join(&startupError{"profile", errMesh}, errStartupHold, context.DeadlineExceeded), "manager unavailable: stage=profile network=none reason=timeout safe-mode=failed"},
+		{&startupError{"reconcile", errors.Join(coreclient.ErrManifestUnavailable, &coreclient.HTTPError{StatusCode: 503})}, "manager unavailable: stage=reconcile network=none reason=core-http-503"},
+		{&startupError{"install", errors.Join(secret, context.DeadlineExceeded)}, "manager unavailable: stage=install network=none reason=timeout"},
+		{&startupError{"validate", errors.Join(secret, &coreclient.HTTPError{StatusCode: 422})}, "manager unavailable: stage=validate network=none reason=core-http-422"},
+	} {
+		if got := startupDiagnostic(tc.err); got != tc.want {
+			t.Fatal("wrong diagnostic category or unredacted details")
+		}
+	}
 }

@@ -75,7 +75,9 @@ func uciReady104(dir string, run firewallRun104) error {
 	return nil
 }
 
-func stoppedUCI104() error {
+func stoppedUCI104() error { return stoppedUCIWithTrial104(false) }
+
+func stoppedUCIWithTrial104(underTrialLock bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	run := func(path string, args ...string) ([]byte, error) {
@@ -89,12 +91,23 @@ func stoppedUCI104() error {
 			return errSetupConflict
 		}
 	}
-	if _, err := run("/bin/pidof", "wellboard", "wellboard-core", "mihomo", "nikki-mihomo"); err == nil {
-		return errSetupConflict
-	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+	if pids, err := run("/bin/pidof", "wellboard", "wellboard-core", "mihomo", "nikki-mihomo"); err == nil {
+		if !underTrialLock || !trialShellsOnly(pids, func(pid string) bool {
+			path := "/proc/" + pid + "/exe"
+			exe, e := os.Readlink(path)
+			if e != nil || exe != "/bin/busybox" {
+				return false
+			}
+			running, e := os.Stat(path)
+			bin, b := os.Stat("/bin/busybox")
+			return e == nil && b == nil && os.SameFile(running, bin)
+		}) {
+			return errSetupConflict
+		}
+	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || len(pids) != 0 {
 		return errSetupConflict
 	}
-	for _, path := range []string{"/var/run/nikki/started.flag", "/var/run/nikki/bridge_nf_call_iptables.flag", "/var/run/nikki/bridge_nf_call_ip6tables.flag", "/etc/wellboard/.startup-pending", "/var/run/wellboard-net/current"} {
+	for _, path := range []string{"/var/run/nikki/started.flag", "/var/run/nikki/bridge_nf_call_iptables.flag", "/var/run/nikki/bridge_nf_call_ip6tables.flag", "/etc/wellboard/.startup-pending", "/etc/.wellboard-manual-startup-pending", "/var/run/wellboard-net/current"} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			return errSetupConflict
 		}

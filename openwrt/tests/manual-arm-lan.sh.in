@@ -1,0 +1,243 @@
+#!/bin/sh
+# Run only in the isolated ARM guest, after ARM_PROCD_READY.
+set -eu
+umask 077
+stage=guest
+client_ip=192.0.2.22
+origin_ip=198.51.100.10
+ports='19091 19092 19093 19094 19095'
+work= origin_pid= exit_pid= client_ns= origin_ns= lan_link= wan_link= proof=
+
+finish() {
+    rc=$1
+    trap - EXIT
+    set +e
+    for pid in "$exit_pid" "$origin_pid"; do
+        [ -n "$pid" ] || continue
+        kill -KILL "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    done
+    if [ -n "$proof" ]; then nft delete table inet wbproof || rc=1; fi
+    for link in "$lan_link" "$wan_link"; do
+        [ -z "$link" ] || ip link del "$link" || rc=1
+    done
+    for ns in "$client_ns" "$origin_ns"; do
+        [ -z "$ns" ] || ip netns del "$ns" || rc=1
+    done
+    [ -z "$work" ] || rm -rf "$work" || rc=1
+    if [ "$rc" = 0 ]; then
+        echo ARM_LAN_TRANSPARENT_OK
+    else
+        echo "ARM LAN stage=$stage status=$rc" >&2
+    fi
+    exit "$rc"
+}
+trap 'finish $?' EXIT
+trap 'exit 1' HUP INT TERM
+
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+stage=guest-board
+ubus call system board | jq -e '.release.target=="armsr/armv8" and .release.version=="25.12.6"' >/dev/null
+stage=guest-fixture
+[ -f /mnt/wb-arm130 ]
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+[ "$(sed -n "1p" /etc/apk/arch)" = aarch64_generic ]
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+stage=guest-ack
+[ -f /tmp/ack-ready ]
+[ "$(uci get wellboard.main.enabled)" = 1 ]
+[ -S /var/run/wellboard/core.sock ]
+stage=guest-services
+ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -e '."wellboard-core".instances | keys==["core","manager"] and all(.[]; .running==true and .pid>1)' >/dev/null
+stage=guest-exit-config
+[ -f /tmp/exit/config.yaml ] && [ ! -L /tmp/exit/config.yaml ]
+# No physical NIC, existing bridge peers or outside addresses are permitted.
+stage=guest-links
+ip -j addr show | jq -Mc '[.[] | {ifname,flags,link_type,addrs:[.addr_info[]|[.family,.scope,.prefixlen]]}]'
+ip -j link show | jq -e 'map(.ifname)|sort==["lo","wb-lan","wb-wan"]' >/dev/null
+stage=guest-addresses
+ip -j addr show | jq -e '
+    [ .[] | .ifname as $dev | .addr_info[] | select(.family=="inet") | [$dev,.local,.prefixlen] ] | sort ==
+    [["lo","127.0.0.1",8],["wb-lan","192.0.2.1",24],["wb-wan","198.51.100.2",24]]' >/dev/null
+stage=guest-ipv6
+ip -j addr show | jq -e 'all(.[].addr_info[] | select(.family=="inet6"); .scope=="host" or .scope=="link")' >/dev/null
+stage=guest-bridges
+for link in wb-lan wb-wan; do
+    [ -d "/sys/class/net/$link/bridge" ]
+    [ -z "$(ls -A "/sys/class/net/$link/brif")" ]
+done
+stage=guest-namespace
+namespaces=$(ip netns list)
+[ -z "$namespaces" ]
+stage=guest-forwarding
+[ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
+stage=guest-firewall
+nft list chain inet wellboard ingress >/dev/null
+nft list chain inet wellboard shield >/dev/null
+tables=$(nft list tables)
+if printf '%s\n' "$tables" | grep -Fxq 'table inet wbproof'; then exit 1; fi
+# The production core still uses loopback SS endpoints from manual-arm.sh.in.
+listening() {
+    hex=$(printf '%04X' "$1")
+    awk -v port=":$hex" '$2 ~ (port "$") && $4=="0A" {found=1} END{exit !found}' /proc/net/tcp /proc/net/tcp6
+}
+stage=guest-ports
+if listening 19092 || listening 19093; then exit 1; fi
+
+stage=setup
+work=$(mktemp -d /tmp/wb-lan-proof.XXXXXX)
+mkdir "$work/www" "$work/exit"
+printf 'wb-arm-r130' >"$work/www/index.html"
+# uhttpd must be able to serve the public fixture even if privileges are dropped.
+chmod 755 "$work" "$work/www"
+chmod 644 "$work/www/index.html"
+stage=namespace-create
+ip netns add client; client_ns=client
+ip netns add origin; origin_ns=origin
+stage=veth
+ip link add wb-lan-test type veth peer name lan0; lan_link=wb-lan-test
+ip link add wb-wan-test type veth peer name wan0; wan_link=wb-wan-test
+ip link set lan0 netns client
+ip link set wan0 netns origin
+ip link set wb-lan-test master wb-lan
+ip link set wb-wan-test master wb-wan
+ip link set wb-lan-test up
+ip link set wb-wan-test up
+stage=routes
+ip -n client link set lo up
+ip -n origin link set lo up
+ip -n client addr add "$client_ip/24" dev lan0
+ip -n origin addr add "$origin_ip/24" dev wan0
+ip -n client link set lan0 up
+ip -n origin link set wan0 up
+ip -n client route add "$origin_ip/32" via 192.0.2.1 dev lan0
+ip -n origin route add "$client_ip/32" via 198.51.100.2 dev wan0
+
+stage=counters
+# Before product ingress (-105), shield (-10) and output (250), even drops count.
+# Separate named counters for all targets at each hook plus any LAN forward SYN.
+{
+    echo 'add table inet wbproof'
+    echo 'add chain inet wbproof pre { type filter hook prerouting priority -150; policy accept; }'
+    echo 'add chain inet wbproof forward_probe { type filter hook forward priority -20; policy accept; }'
+    echo 'add chain inet wbproof out { type filter hook output priority -150; policy accept; }'
+    echo 'add chain inet wbproof delivered { type filter hook input priority -5; policy accept; }'
+    echo 'add counter inet wbproof fwd_lan'
+    echo 'add rule inet wbproof forward_probe iifname "wb-lan" tcp flags & (syn | ack) == syn counter name fwd_lan'
+    for port in $ports; do
+        addr=$origin_ip
+        case $port in 19092|19093) addr=127.0.0.1;; esac
+        for hook in pre forward_probe out; do
+            echo "add counter inet wbproof ${hook}_$port"
+            scope=
+            case $hook in
+                pre) scope="iifname \"wb-lan\" ip saddr $client_ip";;
+                forward_probe) scope='iifname "wb-lan"';;
+            esac
+            echo "add rule inet wbproof $hook $scope ip daddr $addr tcp dport $port tcp flags & (syn | ack) == syn counter name ${hook}_$port"
+        done
+        case $port in 19092|19093) continue;; esac
+        echo "add counter inet wbproof intercepted_$port"
+        syn="iifname \"wb-lan\" ip saddr $client_ip tcp flags & (syn | ack) == syn ct original ip daddr $origin_ip ct original proto-dst $port"
+        echo "add rule inet wbproof delivered $syn meta mark & 0xf0000 == 0x10000 socket transparent 1 counter name intercepted_$port"
+        echo "add rule inet wbproof delivered $syn meta mark & 0xf0000 == 0x30000 ct status dnat counter name intercepted_$port"
+        # Managed DIRECT is marked 0x20000; the standalone SS exit is unmarked.
+        echo "add counter inet wbproof managed_$port"
+        echo "add rule inet wbproof out ip daddr $addr tcp dport $port tcp flags & (syn | ack) == syn meta mark & 0xf0000 == 0x20000 counter name managed_$port"
+    done
+} | nft -f -
+proof=1
+
+stage=servers
+ip netns exec origin /usr/sbin/uhttpd -f -h "$work/www" -p "$origin_ip:19091" -p "$origin_ip:19094" -p "$origin_ip:19095" >/dev/null 2>&1 & origin_pid=$!
+wellboard-core -d "$work/exit" -f /tmp/exit/config.yaml >/dev/null 2>&1 & exit_pid=$!
+for i in $(seq 1 10); do
+    kill -0 "$origin_pid"; kill -0 "$exit_pid"
+    listening 19092 && break
+    sleep 1
+done
+listening 19092
+if listening 19093; then exit 1; fi
+http() { curl --disable --noproxy '*' -4 -fsS --connect-timeout 3 --max-time 5 "$@"; }
+origin_ready() {
+    kill -0 "$origin_pid"
+    for p in 19091 19094 19095; do
+        [ "$(http "http://$origin_ip:$p/index.html")" = wb-arm-r130 ] || return 1
+    done
+}
+# Positive control: all three destinations really serve the fixture.
+for i in $(seq 1 5); do origin_ready 2>/dev/null && break; sleep 1; done
+origin_ready
+
+snapshot() {
+    nft -j list table inet wbproof | jq -e '[.nftables[].counter // empty | {key:.name,value:.packets}] | from_entries | select(length==22 and all(.[]; type=="number" and .>=0))' >"$1"
+}
+# Only the named positive deltas are allowed; every other counter must stay flat.
+check_delta() {
+    snapshot "$work/after"
+    jq -ne --slurpfile b "$work/before" --slurpfile a "$work/after" --args '
+        ($b[0]) as $before | ($a[0]) as $after | $ARGS.positional as $positive |
+        ($after | to_entries | map({key:.key,value:(.value-$before[.key])}) | from_entries) as $delta |
+        {phase:$ARGS.named.phase,delta:$delta} | debug |
+        (($before|keys)==($after|keys)) and
+        all($positive[]; $delta[.]>0) and
+        all($delta|to_entries[]; . as $d | if ($positive|index($d.key))!=null then .value>0 else .value==0 end)
+    ' --arg phase "$stage" "$@" >/dev/null
+}
+request() {
+    ip netns exec client curl --disable --noproxy '*' -4 -fsS --interface "$client_ip" --connect-timeout 3 --max-time 8 -o "$work/body" "http://$origin_ip:$1/index.html"
+}
+allowed() {
+    rm -f "$work/body"
+    request "$1"
+    [ "$(cat "$work/body")" = wb-arm-r130 ]
+}
+denied() {
+    rm -f "$work/body"
+    code=0
+    request "$1" 2>/dev/null || code=$?
+    case $code in 7|28|52|56) ;; *) return 1;; esac
+    [ ! -s "$work/body" ]
+}
+
+stage=proxy
+snapshot "$work/before"
+allowed 19091
+check_delta pre_19091 intercepted_19091 out_19092 out_19091
+stage=direct
+snapshot "$work/before"
+allowed 19094
+check_delta pre_19094 intercepted_19094 out_19094 managed_19094
+stage=block
+snapshot "$work/before"
+denied 19095
+check_delta pre_19095 intercepted_19095
+
+stage=stop_exit
+kill "$exit_pid"
+for i in $(seq 1 5); do
+    kill -0 "$exit_pid" 2>/dev/null || break
+    sleep 1
+done
+if kill -0 "$exit_pid" 2>/dev/null; then kill -KILL "$exit_pid"; fi
+wait "$exit_pid" || true
+exit_pid=
+if listening 19092 || listening 19093; then exit 1; fi
+stage=exit_failure
+snapshot "$work/before"
+denied 19091
+# Cover late dial attempts within the core's five-second connection budget.
+sleep 6
+check_delta pre_19091 intercepted_19091 out_19092
+stage=direct_after_failure
+snapshot "$work/before"
+allowed 19094
+check_delta pre_19094 intercepted_19094 out_19094 managed_19094
+stage=block_after_failure
+snapshot "$work/before"
+denied 19095
+check_delta pre_19095 intercepted_19095
+stage=final_control
+origin_ready
+stage=cleanup

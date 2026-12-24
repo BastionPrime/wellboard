@@ -115,6 +115,55 @@ func TestNikkiSources104(t *testing.T) {
 	}
 }
 
+func TestNikkiSources104MergeWithIDs(t *testing.T) {
+	const firstURL = "https://example.invalid/feed"
+	const secondURL = "https://example.invalid/abcd"
+	firstID, secondID := strings.Repeat("1", 32), strings.Repeat("2", 32)
+	candidates := []string{
+		strings.Repeat("0", 14) + "abcd" + strings.Repeat("0", 14),
+		strings.Repeat("0", 14) + "feed" + strings.Repeat("0", 14),
+		firstID,
+		secondID,
+	}
+	n := NikkiSources104{urls: []string{firstURL, secondURL}}
+	var old Staged
+	calls := 0
+	if err := n.mergeWithIDs(&old, func() string {
+		if calls >= len(candidates) {
+			t.Fatal("requested an unexpected ID")
+		}
+		id := candidates[calls]
+		calls++
+		return id
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != len(candidates) || len(old.State.Sources) != 2 {
+		t.Fatalf("got %d ID attempts and %d sources; want 4 attempts and 2 sources", calls, len(old.State.Sources))
+	}
+	for i, want := range []struct{ id, url string }{{firstID, firstURL}, {secondID, secondURL}} {
+		if got := old.State.Sources[i]; got.ID != want.id || got.URL != want.url {
+			t.Fatalf("source %d: got ID %q and URL %q; want %q and %q", i, got.ID, got.URL, want.id, want.url)
+		}
+	}
+}
+
+func TestNikkiSources104MergeWithIDsExhausted(t *testing.T) {
+	n := NikkiSources104{urls: []string{"https://example.invalid/feed"}}
+	var old Staged
+	calls := 0
+	err := n.mergeWithIDs(&old, func() string {
+		calls++
+		if calls > 16 {
+			t.Fatal("exceeded 16 attempts to generate a safe ID")
+		}
+		return strings.Repeat("0", 14) + "feed" + strings.Repeat("0", 14)
+	})
+	if !errors.Is(err, ErrNikkiSources104) || calls == 0 || len(old.State.Sources) != 0 {
+		t.Fatalf("got error %v, %d ID attempts and %d sources; want ErrNikkiSources104, 1–16 attempts and no sources", err, calls, len(old.State.Sources))
+	}
+}
+
 func TestNikkiFetch104(t *testing.T) {
 	const hw = "synthetic-hwid-104"
 	const node = "  - {name: Duplicate, type: ss, server: 203.0.113.2, port: 18445, cipher: aes-128-gcm, password: "
@@ -213,6 +262,22 @@ func TestNikkiFetch104(t *testing.T) {
 		rejected := NikkiSources104{urls: []string{srv.URL + "/second", srv.URL + "/" + path}}
 		if err := rejected.loadNew(context.Background(), old, client); !errors.Is(err, ErrNikkiFetch104) || rejected.loaded != nil {
 			t.Fatal("partial result accepted")
+		}
+	}
+}
+
+func TestNikkiLoadedIDConflict(t *testing.T) {
+	const first = "https://one.invalid/feed"
+	const second = "https://two.invalid/abcd"
+	for _, id := range []string{strings.Repeat("1", 32), strings.Repeat("0", 28) + "feed"} {
+		n := NikkiSources104{urls: []string{first, second}, loaded: map[string]loadedFeed104{}}
+		for i, url := range n.urls {
+			source := model.Source{ID: []string{strings.Repeat("1", 32), id}[i], Kind: string(model.SourceSubscription), URL: url}
+			n.loaded[url] = loadedFeed104{source: source, servers: []model.Server{{SourceID: source.ID}}}
+		}
+		var old Staged
+		if err := n.merge(&old); !errors.Is(err, ErrNikkiSources104) || len(old.State.Sources) != 0 || len(old.State.Servers) != 0 {
+			t.Fatal("accepted conflicting loaded ID or partially merged sources")
 		}
 	}
 }

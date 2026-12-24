@@ -120,3 +120,74 @@ func TestDefaultPathList(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscoverSimilarProviderNamesWithInvalidSibling(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	const doc = `proxy-providers:
+  eatmeat:
+    type: http
+    url: https://example.invalid/feed?mode=one
+  eatmeat-2:
+    type: http
+    url: https://example.invalid/feed?mode=two
+  eatmeat-duplicate:
+    type: http
+    url: https://example.invalid/feed?mode=two
+  bad:
+    type: http
+    url: https://user@example.invalid/feed
+  local:
+    type: file
+    path: ./cache.yaml
+proxy-groups:
+  - name: outer
+    type: select
+    proxies: [inner, DIRECT]
+  - name: inner
+    type: fallback
+    use: [eatmeat, eatmeat-2]
+`
+	if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+		t.Fatal(err)
+	}
+	urls, skipped := DiscoverSubscriptionURLs([]string{path})
+	if skipped != 1 || len(urls) != 2 || urls[0] != "https://example.invalid/feed?mode=one" || urls[1] != "https://example.invalid/feed?mode=two" {
+		t.Fatal("valid distinct providers were lost or invalid provider accepted")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != doc {
+		t.Fatal("discovery modified runtime configuration")
+	}
+}
+
+func TestUCISimilarNamesKeepDistinctFeeds(t *testing.T) {
+	const doc = `{"values":{
+ "cfg3": {".type":"subscription", ".index":2, "name":"Provider 2", "url":"https://example.invalid/sub?account=beta"},
+ "cfg1": {".type":"subscription", ".index":0, "name":"Provider 2", "url":"https://example.invalid/sub?account=alpha"},
+ "cfg4": {".type":"subscription", ".index":3, "name":"Provider", "url":"https://example.invalid/sub?account=beta"},
+ "cfg2": {".type":"subscription", ".index":1, "name":"Provider", "url":"https://example.invalid/sub?account=gamma"}
+ }}`
+	entries, err := subscriptionEntries([]byte(doc))
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("got %d entries, want 3 distinct subscriptions: %v", len(entries), err)
+	}
+	for i, want := range []SubscriptionEntry{
+		{Name: "Provider 2", URL: "https://example.invalid/sub?account=alpha"},
+		{Name: "Provider", URL: "https://example.invalid/sub?account=gamma"},
+		{Name: "Provider 2", URL: "https://example.invalid/sub?account=beta"},
+	} {
+		if entries[i].Name != want.Name || entries[i].URL != want.URL {
+			t.Fatalf("lost source identity at index %d", i)
+		}
+	}
+}
+
+func TestMalformedProviderType(t *testing.T) {
+	for _, kind := range []string{"false", "42", "null", "[]", "{}", "''"} {
+		data := "proxy-providers:\n  valid: {url: https://example.invalid/ok}\n  invalid: {type: " + kind + ", url: https://example.invalid/bad}\n"
+		urls, err := providerURLs([]byte(data))
+		if err == nil || len(urls) != 1 || urls[0] != "https://example.invalid/ok" {
+			t.Fatal("wrong provider selection", kind)
+		}
+	}
+}

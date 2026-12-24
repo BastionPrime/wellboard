@@ -231,6 +231,41 @@ func (d URLDraft) Commit() error {
 	return nil
 }
 
+// CopySubscriptionURLsTo preserves opaque references only within the same
+// profile, in a new vault. The caller cannot supply replacement URLs.
+func (v Vault) CopySubscriptionURLsTo(dest Vault, profile string, subs []model.Subscription) error {
+	if len(subs) == 0 {
+		return ErrSubscriptionURL
+	}
+	draft, err := dest.BeginURLs(profile)
+	if err != nil {
+		return err
+	}
+	defer draft.Cancel()
+	if draft.state.base != "" {
+		return ErrURLConflict
+	}
+	urlMu.Lock()
+	source, err := v.loadURLs(profile)
+	urlMu.Unlock()
+	if err != nil {
+		return err
+	}
+	d := draft.state
+	d.added = make(map[string]bool, len(subs))
+	for _, sub := range subs {
+		ref := sub.URLRef
+		value, ok := source.index.Entries[ref]
+		if !ok || d.added[ref] {
+			return ErrSubscriptionURL
+		}
+		d.index.Entries[ref] = value
+		d.reverse[value] = ref
+		d.added[ref] = true
+	}
+	return draft.Commit()
+}
+
 // WithURL is for trusted local consumers only. Do not propagate callback errors
 // because transport errors can include the complete request URL.
 func (v Vault) WithURL(profile, ref string, use func(string) error) error {

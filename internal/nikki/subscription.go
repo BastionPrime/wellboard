@@ -1,11 +1,13 @@
 package nikki
 
 import (
-	"fmt"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -42,21 +44,21 @@ func DefaultPathList() []string {
 
 // DiscoverSubscriptionURLs parses each YAML file (missing files are
 // skipped silently) and collects the unique, sorted proxy-providers
-// url values that start with http:// or https://. Parse errors are
-// skipped with a per-file count returned in the second value (the
-// router may hold partially-broken profiles; a strict error would
-// hide working subscriptions).
+// HTTP(S) URLs. Unreadable or partially invalid files are counted once in
+// skipped; valid providers in a partially invalid file are still returned.
 func DiscoverSubscriptionURLs(paths []string) (urls []string, skipped int) {
 	seen := map[string]bool{}
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			continue // missing/unreadable file: nothing to import
+			if !os.IsNotExist(err) {
+				skipped++
+			}
+			continue
 		}
 		found, err := providerURLs(data)
 		if err != nil {
 			skipped++
-			continue
 		}
 		for _, u := range found {
 			if !seen[u] {
@@ -74,7 +76,7 @@ func DiscoverSubscriptionURLs(paths []string) (urls []string, skipped int) {
 func providerURLs(data []byte) ([]string, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("parse: %w", err)
+		return nil, errProviderConfig
 	}
 	pp, ok := doc["proxy-providers"]
 	if !ok {
@@ -82,18 +84,44 @@ func providerURLs(data []byte) ([]string, error) {
 	}
 	providers, ok := pp.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("proxy-providers is not a mapping")
+		return nil, errProviderConfig
 	}
 	var out []string
+	var invalid error
 	for _, v := range providers {
 		entry, ok := v.(map[string]any)
 		if !ok {
+			invalid = errProviderConfig
 			continue
 		}
-		u, _ := entry["url"].(string)
-		if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-			out = append(out, u)
+		kind, hasType := entry["type"]
+		typeName, typed := kind.(string)
+		if hasType && (!typed || typeName == "") {
+			invalid = errProviderConfig
+			continue
 		}
+		value, hasURL := entry["url"]
+		if !hasURL && typeName != "http" {
+			continue
+		}
+		u, ok := value.(string)
+		if !ok || !validDiscoveredURL(u) || (typeName != "" && typeName != "http") {
+			invalid = errProviderConfig
+			continue
+		}
+		out = append(out, u)
 	}
-	return out, nil
+	return out, invalid
+}
+
+var errProviderConfig = errors.New("invalid Nikki proxy provider settings")
+
+// Match the URL vault's acceptance rules. Keep exact URL identity, including
+// query parameters; do not normalize names or URLs to merge distinct feeds.
+func validDiscoveredURL(raw string) bool {
+	if len(raw) > 8192 || !utf8.ValidString(raw) || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
 }

@@ -8,6 +8,7 @@ extra_command() { :; }
 EXTRA_COMMANDS=""
 . "$tmp/init"
 WB_START_MARKER=$tmp/pending-boot
+WB_TRIAL_MARKER=$tmp/manual-boot
 config_load() { :; }
 config_get_bool() { enabled=$flag; }
 config_get() { plan=$4; }
@@ -28,6 +29,12 @@ core restart'
 check boot 1 yes 'boot-guard'
 check vpn_on 1 no 'guard'
 check vpn_on 0 yes ''
+(
+    touch "$WB_TRIAL_MARKER"
+    action=start flag=1 ready=yes
+    if start_service; then exit 1; fi
+    rm "$WB_TRIAL_MARKER"
+)
 echo 'start-service: 5 checks passed'
 
 ubus() { echo '{}'; }

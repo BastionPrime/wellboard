@@ -1,0 +1,211 @@
+package profilecmd
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/migration"
+)
+
+func TestARMGuestTrial(t *testing.T) {
+	if _, err := os.Stat("/mnt/wb-arm130"); err != nil {
+		t.Fatal(err)
+	}
+	apkOnly, err := armGuestMarker("/mnt/apk-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceProcd, err := armGuestMarker("/mnt/source-manager")
+	if err != nil || (apkOnly && sourceProcd) {
+		t.Fatalf("invalid guest mode: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if os.Getenv("WB_TEST_RETURN") == "start" {
+		err := lockedManualRecovery("/var/run", "/var/lock", cleanUCI104, func(locks serviceLocks104, check func() error) error {
+			const id = "0123456789abcdef0123456789abcdef"
+			client, server := net.Pipe()
+			defer client.Close()
+			go serveCheckedManualWatch(server, id, func(string) error { return nil }, func(token string) error { return acceptTrial("/var/run/wellboard", token) }, func(string) error { return nil })
+			lan := os.Getenv("WB_TEST_ARM_LAN") == "1"
+			var network manualNetwork
+			if lan {
+				info, err := os.Lstat("/mnt/check-lan.sh")
+				if err != nil || !info.Mode().IsRegular() || os.Getuid() != 0 || os.Geteuid() != 0 {
+					return errSetupConflict
+				}
+				topologyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				preview, err := inspectManualTopology(topologyCtx)
+				cancel()
+				if err != nil {
+					return err
+				}
+				network = manualNetwork{inspect: inspectManualTopology, verified: &preview}
+			}
+			err := startManualTrial(ctx, locks, func() error {
+				if err := check(); err != nil {
+					return err
+				}
+				return manualWatchReady(client, id)
+			}, func(running bool) (string, error) {
+				_, afterAck := os.Stat("/mnt/kill-after-ack")
+				if _, err := os.Stat("/mnt/kill-after-commit"); running && err == nil && os.IsNotExist(afterAck) {
+					if err := os.WriteFile("/tmp/after-commit", nil, 0600); err != nil {
+						return "", err
+					}
+					time.Sleep(30 * time.Second)
+				}
+				return migration.ARMGuestPublished(running)
+			}, func(token string) error { return sendTrialHandoff(client, id, token) })
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile("/tmp/ack-ready", nil, 0600); err != nil {
+				return err
+			}
+			signal := "/tmp/stop-now"
+			if lan {
+				signal = "/tmp/arm-lan-start"
+			}
+			var probeErr error
+			for i := 0; i < 120; i++ {
+				if info, err := os.Lstat(signal); err == nil && info.Mode().IsRegular() {
+					break
+				} else if !os.IsNotExist(err) || i == 119 {
+					probeErr = errSetupConflict
+					break
+				}
+				select {
+				case <-ctx.Done():
+					probeErr = ctx.Err()
+				case <-time.After(time.Second):
+				}
+				if probeErr != nil {
+					break
+				}
+			}
+			if !lan && probeErr != nil {
+				return probeErr
+			}
+			if lan && probeErr == nil {
+				guard := func(ctx context.Context) error {
+					if err := check(); err != nil {
+						return err
+					}
+					if err := migration.CheckTrialUCI(false); err != nil {
+						return err
+					}
+					if apkOnly || sourceProcd {
+						info, err := os.Lstat("/etc/.wellboard-manual-startup-pending")
+						if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+							return errSetupConflict
+						}
+						if _, err := os.Lstat("/etc/wellboard/.startup-pending"); !os.IsNotExist(err) {
+							return errSetupConflict
+						}
+					}
+					if err := network.verify(ctx); err != nil {
+						return err
+					}
+					return manualWatchReady(client, id)
+				}
+				probeErr = runManualTrialProbe(ctx, 90*time.Second, guard, migration.ARMGuestPublished, readTrialRuntime, runARMGuestLAN)
+			}
+			if probeErr != nil {
+				t.Logf("active LAN probe: %v", probeErr)
+			}
+			stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			stopErr := stopRunningTrial(stopCtx, locks, check, func() error { _, err := os.Stat("/mnt/wb-arm130"); return err }, migration.ARMGuestTrialSHA)
+			if stopErr != nil {
+				t.Logf("stop attempts=%d locks=%v off=%v uci=%v proc=%v fw4=%v", guestStops, check(), verifyOff104(), stoppedUCI104(), manualExecutablesIdle("/proc"), checkFirewallSystem104(manualFirewallReady))
+				if raw, e := trialCommand(ctx, "/bin/pidof", "wellboard", "wellboard-core", "mihomo", "nikki-mihomo").Output(); e == nil {
+					for _, pid := range strings.Fields(string(raw)) {
+						exe, _ := os.Readlink("/proc/" + pid + "/exe")
+						args, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+						t.Logf("pidof pid=%s busybox=%v recover_trial=%v", pid, exe == "/bin/busybox", strings.Contains(string(args), "\x00recover_trial\x00"))
+					}
+				}
+			}
+			if stopErr != nil {
+				return errors.Join(probeErr, stopErr)
+			}
+			if lan {
+				// Report the result separately so the shell still performs profile return.
+				result := "0\n"
+				if probeErr != nil {
+					result = "1\n"
+				}
+				return os.WriteFile("/tmp/arm-lan-result", []byte(result), 0600)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal("trial cycle", err)
+		}
+		if !apkOnly && guestStops != 2 {
+			t.Fatal("stop attempts", guestStops)
+		}
+		return
+	}
+	preview, err := inspectManualTopology(ctx)
+	if err != nil {
+		t.Fatal("topology", err)
+	}
+	network := manualNetwork{inspect: inspectManualTopology, verified: &preview}
+	guard := func() error {
+		if err := manualServicesStopped(); err != nil {
+			return err
+		}
+		return network.verify(ctx)
+	}
+	if err := migration.ARMGuestTrial(os.Getenv("WB_TEST_RESTORED"), os.Getenv("WB_TEST_RETURN") == "1", network.installed, guard); err != nil {
+		t.Fatal("trial", err)
+	}
+}
+
+// Only the legacy Go overlay invokes this injected stop path.
+var guestStops int
+
+func guestStopPath() string {
+	guestStops++
+	if guestStops == 1 {
+		return "/tmp/forced-stop/wellboard"
+	}
+	return "/etc/init.d/wellboard"
+}
+
+func armGuestMarker(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, errSetupConflict
+	}
+	return true, nil
+}
+
+func runARMGuestLAN(ctx context.Context) error {
+	cmd := trialCommand(ctx, "/bin/sh", "/mnt/check-lan.sh")
+	cmd.Dir = "/tmp"
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Let the shell execute its TERM/EXIT cleanup before forcing termination.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 12 * time.Second
+	err := cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return errors.Join(err, ctx.Err())
+}

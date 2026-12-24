@@ -51,16 +51,16 @@ func TestHomeLikeRules(t *testing.T) {
 			{ID: "proxy-vietnam", Name: "proxy-vietnam", Strategy: "fallback", ServerIDs: []string{"vn"}},
 			{ID: "proxy-auto", Name: "proxy-auto", Strategy: "fallback", ServerIDs: []string{"auto1"}},
 		},
-		WanBindings: []model.WanBinding{},
-		Devices: []model.Device{},
-		DeviceGroups: []model.DeviceGroup{},
-		Services: []model.Service{},
-		RuleSources: []model.RuleSource{},
-		Rules: []model.Rule{},
+		WanBindings:   []model.WanBinding{},
+		Devices:       []model.Device{},
+		DeviceGroups:  []model.DeviceGroup{},
+		Services:      []model.Service{},
+		RuleSources:   []model.RuleSource{},
+		Rules:         []model.Rule{},
 		Subscriptions: []model.Subscription{},
 	}
 	targets := map[string]model.RouteAction{
-	"proxy": {Kind: "GROUP", TargetID: "proxy-auto"},
+		"proxy":         {Kind: "GROUP", TargetID: "proxy-auto"},
 		"proxy-vietnam": {Kind: "GROUP", TargetID: "proxy-vietnam"},
 		"proxy-auto":    {Kind: "GROUP", TargetID: "proxy-auto"},
 	}

@@ -84,7 +84,14 @@ func parentPID104(pid int) int {
 }
 
 func runningServices104() (migration.ServicePIDs104, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return runningServicesContext104(context.Background())
+}
+
+func runningServicesContext104(parent context.Context) (migration.ServicePIDs104, error) {
+	if err := parent.Err(); err != nil {
+		return migration.ServicePIDs104{}, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	run := func(path string, args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, path, args...)
@@ -94,6 +101,9 @@ func runningServices104() (migration.ServicePIDs104, error) {
 	var result migration.ServicePIDs104
 	for _, name := range []string{"wellboard-core", "wellboard", "nikki"} {
 		raw, err := run("/bin/ubus", "-t", "2", "call", "service", "list", `{"name":"`+name+`"}`)
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 		if err != nil {
 			return result, errSetupConflict
 		}
@@ -106,6 +116,9 @@ func runningServices104() (migration.ServicePIDs104, error) {
 			names = []string{"mihomo", "nikki-mihomo"}
 		}
 		out, err := run("/bin/pidof", names...)
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 		if err != nil {
 			exit, ok := err.(*exec.ExitError)
 			if !ok || exit.ExitCode() != 1 || len(out) != 0 {
@@ -126,6 +139,9 @@ func runningServices104() (migration.ServicePIDs104, error) {
 			result.NikkiSupervisor = pid
 			if actual != 0 {
 				result.NikkiPolicy, err = inspectNikki104(run, &result.NikkiLAN)
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
 				if err != nil {
 					return result, err
 				}

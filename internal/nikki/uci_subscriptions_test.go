@@ -120,3 +120,27 @@ func TestSubscriptionEntriesDeduplicateExactURL(t *testing.T) {
 		t.Fatal("expected query variants in input order and the first label for an exact duplicate")
 	}
 }
+
+func TestOfflinePreferences(t *testing.T) {
+	const first = `{".type":"subscription","section":"first","url":"https://one.invalid/x","prefer":"local"}`
+	const second = `{".type":"subscription","section":"second","url":"https://two.invalid/x"}`
+	var count int
+	items, err := parseSubscriptionEntries([]byte(`{"values":{"a":`+first+`,"b":`+second+`}}`), &count)
+	if err != nil || count != 2 || len(items) != 2 || items[0].Prefer != "local" || items[1].Prefer != "remote" {
+		t.Fatal("wrong startup preferences")
+	}
+	for _, extra := range []string{`"remote"`, `"unknown"`, `[]`, `null`} {
+		raw := []byte(`{"values":{"a":` + first + `,"b":{".type":"subscription","section":"extra","url":"https://one.invalid/x","prefer":` + extra + `}}}`)
+		if got, err := parseSubscriptionEntries(raw, &count); err == nil || len(got) != 0 {
+			t.Fatal("ambiguous or invalid preference accepted")
+		}
+	}
+}
+
+func TestOfflineDuplicateRequiresSection(t *testing.T) {
+	raw := []byte(`{"values":{"a":{".type":"subscription","url":"https://one.invalid/x"},"b":{".type":"subscription","section":"second","url":"https://one.invalid/x"}}}`)
+	var count int
+	if got, err := parseSubscriptionEntries(raw, &count); err == nil || len(got) != 0 {
+		t.Fatal("unmapped section ignored")
+	}
+}

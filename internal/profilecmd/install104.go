@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wellboard/wellboard/internal/cli"
@@ -145,6 +146,9 @@ func trialCommand104(timeout time.Duration, path string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
+	// The rollback worker uses setsid and must survive cancellation of this trial.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = time.Second
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
 	return cmd.Run()
@@ -258,7 +262,7 @@ func (h helper) activate104(locks serviceLocks104, resume func() error, archive,
 			return err
 		},
 		start: func() error {
-			return locks.withTrialStop("/var/lock", func() error { return trialCommand104(90*time.Second, "/etc/init.d/wellboard", "vpn_on") })
+			return locks.withTrialStop("/var/lock", func() error { return trialCommand104(180*time.Second, "/etc/init.d/wellboard", "vpn_on") })
 		},
 		confirm: confirmActive104,
 		rollback: func() error {

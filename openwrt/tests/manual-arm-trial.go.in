@@ -1,0 +1,61 @@
+package migration
+
+import (
+	"context"
+	"github.com/wellboard/wellboard/internal/model"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func ARMGuestPublished(running bool) (string, error) {
+	if _, err := os.Stat("/mnt/wb-arm130"); err != nil {
+		return "", err
+	}
+	var sha string
+	err := verifyPublishedTrial("/", "/root/wb-guest-trial", strings.Repeat("a", 64), running, &sha)
+	return sha, err
+}
+
+func ARMGuestTrialSHA(retry bool) (string, error) {
+	if err := CheckTrialUCI(retry); err != nil {
+		return "", err
+	}
+	if _, err := os.Stat("/mnt/wb-arm130"); err != nil {
+		return "", err
+	}
+	var sha string
+	err := verifyRunningTrial("/", "/root/wb-guest-trial", strings.Repeat("a", 64), &sha)
+	return sha, err
+}
+
+func ARMGuestTrial(root string, rollback bool, prepare ManualProfileCheck, guard func() error) error {
+	if _, err := os.Stat("/mnt/wb-arm130"); err != nil || !privateDir(root) || filepath.Dir(filepath.Dir(root)) != "/tmp" || filepath.Base(root) != "restored" {
+		return ErrSnapshot
+	}
+	const key = "/root/wb-guest-trial"
+	pin := strings.Repeat("a", 64)
+	if rollback {
+		return exchangeManualTrial("/", key, pin, false, guard)
+	}
+	if err := os.Mkdir(key, 0700); err != nil {
+		return err
+	}
+	if err := write104(key+"/uci.key", []byte(strings.Repeat("d", 64))); err != nil {
+		return err
+	}
+	feeds, err := readManualSources(context.Background(), root)
+	if err != nil {
+		return err
+	}
+	err = compileManualRoutes(root, feeds, func(stage, geo string, profile model.Profile) error {
+		if err := prepare(stage, geo, profile); err != nil {
+			return err
+		}
+		return stageTrialProfile(stage, key, pin, guard)
+	}, guard)
+	if err != nil {
+		return err
+	}
+	return exchangeManualTrial("/", key, pin, true, guard)
+}

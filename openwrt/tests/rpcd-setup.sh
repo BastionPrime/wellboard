@@ -63,7 +63,12 @@ if [ "${1:-}" = changes ]; then
     if [ "${WB_PENDING:-0}" = 1 ]; then echo pending; fi
     exit 0
 fi
-if [ "${1:-}" = "get" ]; then shift; fi
+if [ "${1:-}" = "get" ]; then
+    if [ -n "${WB_TEST_SETUP_LOCK:-}" ]; then
+        [ -f "$WB_TEST_SETUP_LOCK" ] && ! flock -n "$WB_TEST_SETUP_LOCK" true || exit 1
+    fi
+    shift
+fi
 if [ "${1:-}" = "wellboard.main.enabled" ] && [ "${WB_UCI_ENABLED+set}" = "set" ]; then
     printf '%s\n' "$WB_UCI_ENABLED"
     exit 0
@@ -92,7 +97,7 @@ cat > "$bin/network" <<'EOF'
 EOF
 chmod 755 "$bin/network"
 mkdir "$tmp/run"
-sed -e "s|/var/run/wellboard|$tmp/run|g" -e "s|/etc/wellboard/.startup-pending|$tmp/pending-boot|g" "$root/openwrt/files/usr/share/wellboard/runtime.sh" >"$tmp/runtime.sh"
+sed -e "s|/var/run/wellboard|$tmp/run|g" -e "s|/etc/.wellboard-manual-startup-pending|$tmp/manual-boot|g" -e "s|/etc/wellboard/.startup-pending|$tmp/pending-boot|g" "$root/openwrt/files/usr/share/wellboard/runtime.sh" >"$tmp/runtime.sh"
 cat >"$bin/pidof" <<'EOF'
 #!/bin/sh
 case "${WB_PID:-none}" in
@@ -104,7 +109,7 @@ case "${WB_PID:-none}" in
 esac
 EOF
 chmod 755 "$bin/pidof"
-sed -e "s|/usr/share/wellboard/runtime.sh|$tmp/runtime.sh|" -e "s|^confdir=.*|confdir=$conf|" -e "s|/usr/share/wellboard/network|$bin/network|" "$plugin" > "$tmp/plugin"
+sed -e "s|/var/run/wellboard-setup|$tmp/jobs|g" -e "s|/usr/share/wellboard/runtime.sh|$tmp/runtime.sh|" -e "s|^confdir=.*|confdir=$conf|" -e "s|/usr/share/wellboard/network|$bin/network|" "$plugin" > "$tmp/plugin"
 chmod 755 "$tmp/plugin"
 
 reset_files() {
@@ -178,6 +183,18 @@ check_eq "absent service = not running" '{"enabled":false,"configured":true,"man
 
 run_plugin call status
 check_ok "absent service exits zero"
+rm -f "$tmp/jobs/lock"
+WB_TEST_SETUP_LOCK="$tmp/jobs/lock" run_plugin call status
+check_ok "first status holds the shared lock before UCI"
+check_eq "first status verifies idle state" true "$(printf '%s' "$out" | jq -c '.off_verified')"
+exec 8>>"$tmp/jobs/lock"
+flock -n 8
+run_plugin call status
+check_ok "status available while control runs"
+check_eq "in-flight startup prevents verified shutdown" false "$(printf '%s' "$out" | jq -c '.off_verified')"
+exec 8>&-
+run_plugin call status
+check_eq "off verified again after control exits" true "$(printf '%s' "$out" | jq -c '.off_verified')"
 WB_NET_FAIL=1 run_plugin call status
 check_eq "residual network state prevents off confirmation" 'false' "$(printf '%s' "$out" | jq -c '.off_verified')"
 check_ok "failed cleanup verification does not hide service status"

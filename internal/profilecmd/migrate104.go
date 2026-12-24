@@ -32,6 +32,10 @@ func (h helper) prepareInitial(geoDir string, inspect func(context.Context) (set
 }
 
 func (h helper) prepareCategories104(stageGeo func(string, model.Profile) error, inspect func(context.Context) (setupPreview, error), check func(context.Context, string) error) func(string, model.Profile) error {
+	return h.prepareProfileFiles(stageGeo, inspect, check, nil)
+}
+
+func (h helper) prepareProfileFiles(stageGeo func(string, model.Profile) error, inspect func(context.Context) (setupPreview, error), check func(context.Context, string) error, capture *trialCapture) func(string, model.Profile) error {
 	return func(stage string, p model.Profile) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -44,7 +48,7 @@ func (h helper) prepareCategories104(stageGeo func(string, model.Profile) error,
 		if err = stageGeo(h.current, p); err != nil {
 			return err
 		}
-		files, err := h.profileFiles(preview, p)
+		files, err := h.profileFiles(preview, p, capture)
 		if err != nil {
 			return err
 		}

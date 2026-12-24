@@ -1,18 +1,18 @@
 {
-  "_Condition.vue_vue_type_script_setup_true_lang-PmGY-gy1.js": {
-    "file": "assets/Condition.vue_vue_type_script_setup_true_lang-PmGY-gy1.js",
+  "_Condition.vue_vue_type_script_setup_true_lang-CHpKwRYY.js": {
+    "file": "assets/Condition.vue_vue_type_script_setup_true_lang-CHpKwRYY.js",
     "name": "Condition.vue_vue_type_script_setup_true_lang",
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js"
     ]
   },
-  "_EditorView-51O_msYK.js": {
-    "file": "assets/EditorView-51O_msYK.js",
+  "_EditorView-BK4uwpGk.js": {
+    "file": "assets/EditorView-BK4uwpGk.js",
     "name": "EditorView",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ],
     "dynamicImports": [
       "src/features/routes/RoutesView.vue",
@@ -22,43 +22,43 @@
       "src/features/changes/ChangesView.vue"
     ]
   },
-  "_Flows-s-bXlOz5.js": {
-    "file": "assets/Flows-s-bXlOz5.js",
+  "_Flows-BAQgJOGS.js": {
+    "file": "assets/Flows-BAQgJOGS.js",
     "name": "Flows",
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
-  "_Target.vue_vue_type_script_setup_true_lang-CW3vI0Yo.js": {
-    "file": "assets/Target.vue_vue_type_script_setup_true_lang-CW3vI0Yo.js",
+  "_Target.vue_vue_type_script_setup_true_lang-DtyEZAhc.js": {
+    "file": "assets/Target.vue_vue_type_script_setup_true_lang-DtyEZAhc.js",
     "name": "Target.vue_vue_type_script_setup_true_lang",
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js"
     ]
   },
-  "_data-DVA4EKyC.js": {
-    "file": "assets/data-DVA4EKyC.js",
+  "_data-D3luZFek.js": {
+    "file": "assets/data-D3luZFek.js",
     "name": "data",
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
-  "_diagnostics-uIq8D2x7.js": {
-    "file": "assets/diagnostics-uIq8D2x7.js",
+  "_diagnostics-c3CRs2MK.js": {
+    "file": "assets/diagnostics-c3CRs2MK.js",
     "name": "diagnostics",
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
-  "_mount-CEYMGVUJ.js": {
-    "file": "assets/mount-CEYMGVUJ.js",
+  "_mount-D-meeT7L.js": {
+    "file": "assets/mount-D-meeT7L.js",
     "name": "mount",
     "dynamicImports": [
       "src/views/infrastructure/Inventory.vue",
       "src/views/monitor/Monitor.vue",
       "src/views/admin/Admin.vue",
-      "_EditorView-51O_msYK.js",
+      "_EditorView-BK4uwpGk.js",
       "src/views/overview/Home.vue",
       "src/views/users/Users.vue"
     ],
@@ -70,12 +70,12 @@
     ]
   },
   "index.html": {
-    "file": "assets/index-juQE7xcG.js",
+    "file": "assets/index-BDLyJLSN.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
   "node_modules/@fontsource-variable/golos-text/files/golos-text-cyrillic-ext-wght-normal.woff2": {
@@ -95,131 +95,131 @@
     "src": "node_modules/@fontsource-variable/golos-text/files/golos-text-latin-wght-normal.woff2"
   },
   "src/features/catalog/ListsView.vue": {
-    "file": "assets/ListsView-Bqk0R5-I.js",
+    "file": "assets/ListsView-BSGksSqi.js",
     "name": "ListsView",
     "src": "src/features/catalog/ListsView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js",
-      "_data-DVA4EKyC.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js",
+      "_data-D3luZFek.js"
     ]
   },
   "src/features/catalog/ServicesView.vue": {
-    "file": "assets/ServicesView-CM18IlNn.js",
+    "file": "assets/ServicesView-Bk53i359.js",
     "name": "ServicesView",
     "src": "src/features/catalog/ServicesView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js",
-      "_Condition.vue_vue_type_script_setup_true_lang-PmGY-gy1.js",
-      "_Target.vue_vue_type_script_setup_true_lang-CW3vI0Yo.js",
-      "_data-DVA4EKyC.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js",
+      "_Condition.vue_vue_type_script_setup_true_lang-CHpKwRYY.js",
+      "_Target.vue_vue_type_script_setup_true_lang-DtyEZAhc.js",
+      "_data-D3luZFek.js"
     ]
   },
   "src/features/changes/ChangesView.vue": {
-    "file": "assets/ChangesView-CbB87UpA.js",
+    "file": "assets/ChangesView-B1xs3aAY.js",
     "name": "ChangesView",
     "src": "src/features/changes/ChangesView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js"
     ]
   },
   "src/features/geo/GeoView.vue": {
-    "file": "assets/GeoView-DL0oIClU.js",
+    "file": "assets/GeoView-CvyxXwUD.js",
     "name": "GeoView",
     "src": "src/features/geo/GeoView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_Target.vue_vue_type_script_setup_true_lang-CW3vI0Yo.js",
-      "_EditorView-51O_msYK.js"
+      "_mount-D-meeT7L.js",
+      "_Target.vue_vue_type_script_setup_true_lang-DtyEZAhc.js",
+      "_EditorView-BK4uwpGk.js"
     ]
   },
   "src/features/graph/GraphView.vue": {
-    "file": "assets/GraphView-RJDOR-wi.js",
+    "file": "assets/GraphView-B7E5hjLM.js",
     "name": "GraphView",
     "src": "src/features/graph/GraphView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_EditorView-51O_msYK.js",
-      "_mount-CEYMGVUJ.js"
+      "_EditorView-BK4uwpGk.js",
+      "_mount-D-meeT7L.js"
     ]
   },
   "src/features/routes/RoutesView.vue": {
-    "file": "assets/RoutesView-gjLWVcCM.js",
+    "file": "assets/RoutesView-CzvqE3Aa.js",
     "name": "RoutesView",
     "src": "src/features/routes/RoutesView.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_EditorView-51O_msYK.js",
-      "_Condition.vue_vue_type_script_setup_true_lang-PmGY-gy1.js",
-      "_Target.vue_vue_type_script_setup_true_lang-CW3vI0Yo.js"
+      "_mount-D-meeT7L.js",
+      "_EditorView-BK4uwpGk.js",
+      "_Condition.vue_vue_type_script_setup_true_lang-CHpKwRYY.js",
+      "_Target.vue_vue_type_script_setup_true_lang-DtyEZAhc.js"
     ],
     "dynamicImports": [
       "src/features/graph/GraphView.vue"
     ]
   },
   "src/mount.ts": {
-    "file": "assets/mount-DzT1wFsk.js",
+    "file": "assets/mount-35mMMyfn.js",
     "name": "mount",
     "src": "src/mount.ts",
     "isEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
   "src/views/admin/Admin.vue": {
-    "file": "assets/Admin-B_6gmj7Z.js",
+    "file": "assets/Admin-CVz3zPe3.js",
     "name": "Admin",
     "src": "src/views/admin/Admin.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_diagnostics-uIq8D2x7.js"
+      "_mount-D-meeT7L.js",
+      "_diagnostics-c3CRs2MK.js"
     ]
   },
   "src/views/infrastructure/Inventory.vue": {
-    "file": "assets/Inventory-CDwAAIop.js",
+    "file": "assets/Inventory-Dplles_D.js",
     "name": "Inventory",
     "src": "src/views/infrastructure/Inventory.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
   "src/views/monitor/Monitor.vue": {
-    "file": "assets/Monitor-Bv5xglLp.js",
+    "file": "assets/Monitor-BYiVhP6R.js",
     "name": "Monitor",
     "src": "src/views/monitor/Monitor.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_Flows-s-bXlOz5.js",
-      "_diagnostics-uIq8D2x7.js"
+      "_mount-D-meeT7L.js",
+      "_Flows-BAQgJOGS.js",
+      "_diagnostics-c3CRs2MK.js"
     ]
   },
   "src/views/overview/Home.vue": {
-    "file": "assets/Home-D1dBIN7_.js",
+    "file": "assets/Home-Bj0vIA-J.js",
     "name": "Home",
     "src": "src/views/overview/Home.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js",
-      "_Flows-s-bXlOz5.js"
+      "_mount-D-meeT7L.js",
+      "_Flows-BAQgJOGS.js"
     ]
   },
   "src/views/users/Users.vue": {
-    "file": "assets/Users-B6IJb5Uh.js",
+    "file": "assets/Users-BTvVhKS8.js",
     "name": "Users",
     "src": "src/views/users/Users.vue",
     "isDynamicEntry": true,
     "imports": [
-      "_mount-CEYMGVUJ.js"
+      "_mount-D-meeT7L.js"
     ]
   },
   "style.css": {

@@ -1,0 +1,385 @@
+set -eu
+stage=guest
+trap 'echo "stage=$stage status=$?"' EXIT
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ "$(ubus call system board | jsonfilter -e '@.release.target')" = armsr/armv8 ]
+[ -f /mnt/wb-arm130 ]
+[ ! -e /sys/class/net/eth0 ]
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+[ "$(cat /etc/apk/arch)" = aarch64_generic ]
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+apk_only=0
+if [ -f /mnt/apk-only ]; then
+ apk_only=1
+ for path in source-manager source-init source-setup source-runtime; do
+  [ ! -e "/mnt/$path" ]; [ ! -L "/mnt/$path" ]
+ done
+fi
+cd /mnt
+sha256sum -c SHA256SUMS
+for i in $(seq 1 25);do if nft list chain inet fw4 prerouting >/dev/null 2>&1;then break;fi;sleep 1;done
+nft list chain inet fw4 prerouting >/dev/null
+df -k /
+stage=dependencies
+printf '%s\n' aarch64_generic aarch64_cortex-a53 >/etc/apk/arch
+op(){ apk --no-progress --no-cache --repositories-file /dev/null --no-network --allow-untrusted --no-scripts --no-commit-hooks "$@"; }
+apk --no-progress --no-cache --repositories-file /dev/null --no-network --allow-untrusted add deps/lib*.apk deps/ip-*.apk deps/curl-*.apk deps/jq-*.apk deps/kmod-*.apk
+ip -j link show >/dev/null
+for module in nft_socket nft_tproxy; do [ -d /sys/module/$module ];done
+stage=netifd
+# Isolated bridges without NICs; the test gateway has no peer.
+uci -q delete network.wan6 || true
+uci -q delete network.wan || true
+uci -q delete network.lan || true
+for link in lan wan;do
+ uci set network.test_$link=device
+ uci set network.test_$link.name=wb-$link
+ uci set network.test_$link.type=bridge
+ uci set network.test_$link.bridge_empty=1
+ uci set network.$link=interface
+ uci set network.$link.device=wb-$link
+ uci set network.$link.proto=static
+ uci set network.$link.netmask=255.255.255.0
+ uci set network.$link.force_link=1
+done
+if [ -f /mnt/check-lan.sh ];then
+ uci -q delete network.globals.ula_prefix || true
+ uci -q delete network.lan.ip6assign || true
+ uci -q delete network.lan.ip6hint || true
+fi
+uci set network.lan.ipaddr=192.0.2.1
+uci set network.wan.ipaddr=198.51.100.2
+uci commit network
+/etc/init.d/network reload
+for i in $(seq 1 12);do sleep 1;[ "$(ifstatus wan | jsonfilter -e '@.up')" = true ] && [ "$(ifstatus lan | jsonfilter -e '@.up')" = true ] && break;done
+ubus call network.interface dump | jsonfilter -e '@.interface[*].interface' -e '@.interface[*].l3_device'
+ip route add default via 198.51.100.1 dev wb-wan
+fw_ready(){
+ nft -s list table inet fw4 >/tmp/before || return 1
+ grep -Fq 'iifname "wb-lan" jump input_lan' /tmp/before && grep -Fq 'iifname "wb-wan" jump input_wan' /tmp/before
+}
+for i in $(seq 1 25);do fw_ready && break;sleep 1;done
+fw_ready
+stage=packages
+op add ./*.apk deps/flock-*.apk
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+[ "$(readlink /usr/bin/wellboard)" = ../libexec/wellboard/profile ]
+[ -s /www/luci-static/resources/view/wellboard/redirect.js ]
+[ "$(uci get wellboard.main.enabled)" = 0 ]
+verify_installed(){
+ if [ "$apk_only" = 1 ]; then
+  while read -r sha path; do [ -f "$path" ] && [ ! -L "$path" ] || return 1; done </mnt/installed.sha
+  [ "$(readlink /usr/bin/wellboard)" = ../libexec/wellboard/profile ] || return 1
+ fi
+ sha256sum -c /mnt/installed.sha
+}
+verify_installed
+wellboard-core -v
+/usr/libexec/wellboard/profile version
+wellboard list | jq -e 'length==29' >/dev/null
+stage=flock
+f=/usr/bin/util-linux-flock
+$f --version
+( exec 9>/tmp/contention; $f -w 2 9
+  grep FLOCK /proc/locks
+  exec 8>/tmp/contention
+  rc=0; $f -w 1 -E 75 8 || rc=$?;echo contention=$rc;[ "$rc" = 75 ]
+  $f -u 9; $f -w 1 -E 75 8
+)
+echo ARM_FLOCK_OK
+stage=import
+umask 077
+scratch=$(mktemp -d /tmp/wb-restore-XXXXXX)
+old=$scratch/restored
+mkdir -p "$old/config" "$old/wellboard" "$old/nikki/run" "$old/nikki/subscriptions"
+printf '%s\n' '{"version":3,"sources":[]}' >"$old/wellboard/state.json"
+for section in north south;do
+ printf "config subscription '%s'\n option name '%s'\n option url 'https://%s.example.invalid/feed'\n" "$section" "$section" "$section" >>"$old/config/nikki"
+ port=19093;[ "$section" = north ] || port=19092
+ printf 'proxies:\n  - {name: test-exit, type: ss, server: 127.0.0.1, port: %s, cipher: aes-128-gcm, password: lab-only-%s}\n' "$port" "$port" >"$old/nikki/subscriptions/$section.yaml"
+done
+cp "$old/nikki/subscriptions/south.yaml" "$old/nikki/run/config.yaml"
+printf 'mode: rule\nrules:\n  - DST-PORT,19091,test-exit\n  - DST-PORT,19094,DIRECT\n  - MATCH,REJECT\n' >>"$old/nikki/run/config.yaml"
+stage=trial
+cp /mnt/trial /tmp/trial;chmod 700 /tmp/trial
+trial(){ WB_TEST_RESTORED="$old" WB_TEST_RETURN="$1" /tmp/trial -test.run '^TestARMGuestTrial$' -test.v; }
+nft -s list table inet fw4 >/tmp/pretrial
+ls -idn /etc/wellboard >/tmp/factory
+trial 0
+nft -s list table inet fw4 >/tmp/posttrial
+snapshot(){
+ (cd "$1"; find . -print >/tmp/treepaths; sort /tmp/treepaths >/tmp/ordered
+ while read -r item;do [ ! -L "$item" ];ls -ldn "$item" | awk '{print $1,$3,$4,$NF}';if [ -f "$item" ];then sha256sum "$item";else [ -d "$item" ];fi;done </tmp/ordered)
+}
+snapshot /etc/wellboard >/tmp/published
+cd "$scratch"
+[ ! -e /etc/wellboard/routes.json ]
+[ -f /etc/wellboard/baseline.json ]
+jq -e '(.subscriptions|length)==2 and (.servers|length)==2 and (.rules|length)==2' /etc/wellboard/baseline.json
+jq -e '(.subscriptions[]|select(.name=="south").id) as $s | (.servers[]|select(.subscription_id==$s).id) as $target | .rules[0].action.target_id==$target and .rules[1].action.kind=="DIRECT" and .default_action.kind=="BLOCK"' /etc/wellboard/baseline.json
+stage=compile
+helper=/usr/libexec/wellboard/profile
+$helper validate </etc/wellboard/baseline.json
+$helper resolve </etc/wellboard/baseline.json >pins.json
+snapshot /etc/wellboard >/tmp/resolved;cmp /tmp/published /tmp/resolved
+jq --slurpfile profile /etc/wellboard/baseline.json '. + {profile:$profile[0]}' pins.json >plan.json
+$helper probe <plan.json
+$helper compile <plan.json >artifacts.json
+mkdir -m 700 /tmp/net-check
+jq -e '.Network' artifacts.json >/tmp/net-check/plan.json
+jq -e '.Core' artifacts.json >manifest.json
+echo ARM_TWO_FEEDS_COMPILED
+stage=network
+jq -e --slurpfile live /etc/wellboard/network.json '.==$live[0]' /tmp/net-check/plan.json
+mkdir -m 700 /tmp/net-check/run
+check(){ WB_RUN=/tmp/net-check/run WB_SITE=/etc/wellboard/network-site.json /usr/share/wellboard/network check /tmp/net-check/plan.json; }
+( exec 8>/tmp/net-check/run/lock; $f -n 8; rc=0; check || rc=$?; echo "network contention=$rc"; [ "$rc" = 1 ]; [ ! -e /tmp/net-check/run/input ]; [ ! -e /tmp/net-check/run/batch ] )
+check
+[ -s /tmp/net-check/run/batch ]
+nft -s list table inet fw4 >/tmp/after
+cmp /tmp/before /tmp/pretrial
+cmp /tmp/pretrial /tmp/posttrial
+cmp /tmp/posttrial /tmp/after
+
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+echo ARM_INSTALLED_NETWORK_OK
+
+stage=core
+run=/var/run/wellboard
+trap 'rc=$?; echo "stage=$stage status=$rc"; if [ "$rc" != 0 ];then for file in /tmp/client.log /tmp/origin.log /tmp/exit.log;do if [ -f "$file" ];then tail -n 4 "$file";fi;done;fi' EXIT
+[ -d "$run/artifacts" ]
+mkdir /tmp/exit /tmp/origin
+printf 'wb-arm-r130' >/tmp/origin/index.html
+chmod 755 /tmp/origin;chmod 644 /tmp/origin/index.html
+nft add table inet wbtest
+nft 'add chain inet wbtest localin { type filter hook input priority -10; policy accept; }'
+for port in 19091 19092 19093 19094 19095;do
+ nft add counter inet wbtest p$port
+ nft "add rule inet wbtest localin iifname lo ip daddr 127.0.0.1 tcp dport $port tcp flags & (syn | ack) == syn counter name p$port"
+done
+hits(){ nft -j list counter inet wbtest p$1 | jq -er '.nftables[] | .counter.packets // empty'; }
+printf 'mixed-port: 17890\nallow-lan: false\nmode: rule\nexternal-controller-unix: /var/run/wellboard/core.sock\nrules: ["MATCH,REJECT"]\n' >"$run/config.yaml"
+printf 'mode: rule\nlisteners:\n  - {name: test-in, type: shadowsocks, listen: 127.0.0.1, port: 19092, cipher: aes-128-gcm, password: lab-only-19092, udp: false}\nrules: ["MATCH,DIRECT"]\n' >/tmp/exit/config.yaml
+/usr/sbin/uhttpd -f -h /tmp/origin -p 127.0.0.1:19091 -p 127.0.0.1:19094 -p 127.0.0.1:19095 >/tmp/origin.log 2>&1 & origin=$!
+wellboard-core -d /tmp/exit -f /tmp/exit/config.yaml >/tmp/exit.log 2>&1 & exitpid=$!
+wellboard-core -d "$run" -f "$run/config.yaml" >/tmp/client.log 2>&1 & client=$!
+stage=socket
+for i in $(seq 1 25);do sleep 1;kill -0 "$client";kill -0 "$exitpid";kill -0 "$origin";[ ! -S "$run/core.sock" ] || break;done
+[ -S "$run/core.sock" ]
+request(){ curl -fs --max-time 5 --noproxy '' --proxy http://127.0.0.1:17890 --proxytunnel "http://127.0.0.1:$1/index.html"; }
+stage=origin
+for port in 19091 19094 19095;do [ "$(curl -fsS --max-time 5 "http://127.0.0.1:$port/index.html")" = wb-arm-r130 ];done
+for port in 19091 19094 19095;do [ "$(hits $port)" -gt 0 ];done
+blocked=$(hits 19095);tunnel=$(hits 19091);direct=$(hits 19094)
+stage=initial-deny
+if request 19091 >/dev/null;then exit 1;fi
+[ "$(hits 19091)" = "$tunnel" ]
+stage=apply
+api(){ curl -sS --max-time 12 --unix-socket "$run/core.sock" -H 'Content-Type: application/json' "$@"; }
+for method in POST PUT;do
+ url=http://localhost/v0/config
+ [ "$method" != POST ] || url=$url/check
+ code=$(api -X "$method" --data-binary @manifest.json -o /tmp/result -w '%{http_code}' "$url")
+ echo "$method $code"; [ "$code" = 204 ]
+done
+api -f http://localhost/v0/config >current.json
+jq -e --slurpfile m manifest.json '.revision==$m[0].revision and .sha256==$m[0].sha256 and (.in_flight|length)==0' current.json
+stage=traffic
+[ "$(request 19091)" = wb-arm-r130 ];[ "$(request 19094)" = wb-arm-r130 ]
+if request 19095 >/dev/null;then exit 1;fi
+[ "$(hits 19091)" -gt "$tunnel" ];[ "$(hits 19094)" -gt "$direct" ];[ "$(hits 19092)" -gt 0 ];[ "$(hits 19093)" = 0 ];[ "$(hits 19095)" = "$blocked" ]
+echo ARM_TUNNEL_DIRECT_BLOCK_OK
+tunnel=$(hits 19091);direct=$(hits 19094)
+kill "$exitpid";wait "$exitpid" || true
+if request 19091 >/dev/null;then exit 1;fi
+[ "$(request 19094)" = wb-arm-r130 ]
+[ "$(hits 19091)" = "$tunnel" ];[ "$(hits 19094)" -gt "$direct" ];[ "$(hits 19093)" = 0 ];[ "$(hits 19095)" = "$blocked" ]
+echo ARM_NO_DIRECT_LEAK_ON_FAILURE
+nft delete table inet wbtest
+kill "$client" "$origin";wait "$client" || true;wait "$origin" || true
+echo ARM_IMPORTED_CORE_OK
+stage=procd
+manual_marker=/etc/.wellboard-manual-startup-pending
+startup_marker=/etc/wellboard/.startup-pending
+check_trial_marker(){
+ [ "$apk_only" = 1 ] || [ -f /mnt/source-manager ] || return 0
+ [ ! -L "$manual_marker" ]; [ -f "$manual_marker" ]; [ -s "$manual_marker" ]
+ [ ! -e "$startup_marker" ]; [ ! -L "$startup_marker" ]
+}
+if [ -f /mnt/source-manager ];then
+ cp /mnt/source-manager /usr/libexec/wellboard/profile.new
+ chmod 755 /usr/libexec/wellboard/profile.new
+ mv /usr/libexec/wellboard/profile.new /usr/libexec/wellboard/profile
+ cp /mnt/source-init /etc/init.d/wellboard;chmod 755 /etc/init.d/wellboard
+ cp /mnt/source-setup /usr/libexec/rpcd/wellboard.setup;chmod 755 /usr/libexec/rpcd/wellboard.setup
+ cp /mnt/source-runtime /usr/share/wellboard/runtime.sh;chmod 644 /usr/share/wellboard/runtime.sh
+ echo ARM_SOURCE_PROCD
+fi
+service_state(){ ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -c '[.["wellboard-core"].instances // {} | to_entries[] | {name:.key,pid:.value.pid,running:.value.running}]'; }
+service_state
+uci -q export wellboard >/tmp/original.uci
+command -v setsid
+uci_snapshot(){ sha256sum /etc/config/wellboard;ls -ldn /etc/config/wellboard | awk '{print $1,$3,$4}'; }
+uci_snapshot >/tmp/uci.before
+observe(){
+ while :;do
+  printf '%s ' "$(date +%s)";service_state
+  for path in /var/run/wellboard/core.sock /var/run/wellboard/manager.ready /etc/wellboard/profiles/journal.json;do if [ -e "$path" ];then echo "present ${path##*/}";fi;done
+  sleep 1
+ done
+}
+if [ -f /mnt/check-rpc.sh ];then
+ stage=rpc_register
+ /etc/init.d/rpcd restart
+ ubus -t 15 wait_for session wellboard.setup
+ ubus -v list wellboard.setup | grep -q 'vpn_on'
+ stage=rpc
+ sh /mnt/check-rpc.sh
+elif [ -e /mnt/kill-installer ]; then
+ stage=kill_installer
+ WB_TEST_RESTORED="$old" WB_TEST_RETURN=start /tmp/trial -test.run '^TestARMGuestTrial$' -test.v & installer=$!
+ for i in $(seq 1 100); do
+  kill -0 "$installer" || exit 1
+  if service_state | jq -e 'length==2 and all(.[];.running==true and .pid>1)' >/dev/null;then break;fi
+  sleep 1
+ done
+ service_state | jq -e 'length==2 and all(.[];.running==true and .pid>1)'
+ if [ -e /mnt/kill-after-commit ];then
+  signal=/tmp/after-commit
+  if [ -e /mnt/kill-after-ack ];then signal=/tmp/ack-ready;fi
+  for i in $(seq 1 125);do kill -0 "$installer" || exit 1;[ ! -f "$signal" ] || break;sleep 1;done
+  [ -f "$signal" ]
+  if [ -e /mnt/kill-after-ack ];then echo ARM_ACK_BEFORE_KILL;fi
+  [ "$(uci get wellboard.main.enabled)" = 1 ]
+  [ -f /var/run/wellboard/trial.??????/committing ]
+  check_trial_marker
+  echo ARM_COMMITTED_BEFORE_KILL
+ else
+  [ "$(uci get wellboard.main.enabled)" = 0 ]
+  [ -f /var/run/wellboard/trial.??????/armed ]
+ fi
+ kill -KILL "$installer"
+ rc=0;wait "$installer" || rc=$?;[ "$rc" = 137 ]
+ echo ARM_INSTALLER_KILLED
+ for i in $(seq 1 100);do
+  [ -e /mnt/kill-after-commit ] || [ "$(uci get wellboard.main.enabled)" = 0 ]
+  set -- /var/run/wellboard/trial.??????
+  if [ ! -e "$1" ] && service_state | jq -e 'length==0' >/dev/null;then break;fi
+  sleep 1
+ done
+ [ ! -e /var/run/wellboard/trial.?????? ]
+ [ "$(uci get wellboard.main.enabled)" = 0 ]
+ uci_snapshot >/tmp/uci.after
+ [ -e /mnt/kill-after-commit ] || cmp /tmp/uci.before /tmp/uci.after
+ echo ARM_PARENT_LOSS_OFF
+else
+observe >/tmp/procd-observe & observer=$!
+arm_lan=0
+if [ -f /mnt/check-lan.sh ];then
+ [ ! -L /mnt/check-lan.sh ]
+ for marker in /tmp/arm-lan-start /tmp/arm-lan-result;do [ ! -e "$marker" ]; [ ! -L "$marker" ];done
+ arm_lan=1
+fi
+WB_TEST_ARM_LAN="$arm_lan" WB_TEST_RESTORED="$old" WB_TEST_RETURN=start /tmp/trial -test.run '^TestARMGuestTrial$' -test.v & installer=$!
+rc=1
+for i in $(seq 1 195);do
+ if [ -f /tmp/ack-ready ];then rc=0;break;fi
+ kill -0 "$installer" 2>/dev/null || break
+ sleep 1
+done
+kill "$observer";wait "$observer" || true
+awk '/^[0-9]+ /{time=$1;$1=""} !seen[$0]++{print time,$0}' /tmp/procd-observe | tail -n 12
+echo "vpn_on=$rc enabled=$(uci get wellboard.main.enabled)"
+service_state
+snapshot /etc/wellboard >/tmp/started
+awk 'NR==FNR{seen[$0]=1;next} !($0 in seen){print "changed",$NF}' /tmp/published /tmp/started
+if [ "$rc" != 0 ];then
+ /usr/share/wellboard/network verify-off && echo ARM_FAILURE_VERIFIED_OFF
+ uci_snapshot >/tmp/uci.after;cmp /tmp/uci.before /tmp/uci.after && echo UCI_EXACT
+ cmp /tmp/published /tmp/started && echo PROFILE_EXACT
+ logread | grep -E 'wellboard|procd.*instance' | tail -n 12
+ exit 1
+fi
+[ "$(uci get wellboard.main.enabled)" = 1 ]
+service_state | jq -e 'length==2 and all(.[];.running==true and .pid>1) and ([.[].name]|sort)==["core","manager"]'
+api -f http://localhost/v0/config >supervised.json
+jq -e --slurpfile m manifest.json '.revision==$m[0].revision and .sha256==$m[0].sha256 and (.in_flight|length)==0' supervised.json
+/usr/share/wellboard/network status | jq -e '.guards_ready==true and .drift==false'
+check_trial_marker
+echo ARM_PROCD_READY
+stage=trial_stop
+if [ "$apk_only" = 0 ]; then
+ sha256sum /etc/init.d/wellboard >/tmp/init.sha
+ mkdir /tmp/forced-stop
+ sed '/^    if \[ "\${action:-}" = vpn_off \]; then$/i\    touch /tmp/stop-interrupted; kill -KILL $$; exit 97' /etc/init.d/wellboard >/tmp/forced-stop/wellboard
+ chmod 700 /tmp/forced-stop/wellboard
+ grep -q 'stop-interrupted' /tmp/forced-stop/wellboard
+fi
+[ -f /var/run/wellboard/trial.??????/committing ]
+if [ "$arm_lan" = 1 ];then
+ stage=lan
+ touch /tmp/arm-lan-start
+else
+ touch /tmp/stop-now
+fi
+installer_rc=0
+wait "$installer" || installer_rc=$?
+if [ "$arm_lan" = 1 ];then rm -f /tmp/arm-lan-start;fi
+stage=trial_stop
+if [ "$installer_rc" != 0 ];then
+ service_state
+ /usr/libexec/rpcd/wellboard.setup call status || true
+ [ ! -e /tmp/stop-interrupted ] || echo ARM_STOP_INJECTED
+ exit 1
+fi
+if [ "$apk_only" = 0 ]; then
+ [ -f /tmp/stop-interrupted ]
+ sha256sum -c /tmp/init.sha
+ echo ARM_RESUMED_INTERRUPTED_STOP
+else
+ [ ! -e /tmp/stop-interrupted ]; [ ! -e /tmp/forced-stop ]
+fi
+if [ "$arm_lan" = 1 ];then
+ lan_rc=1
+ if [ -f /tmp/arm-lan-result ] && [ ! -L /tmp/arm-lan-result ];then
+  if [ "$(cat /tmp/arm-lan-result)" = 0 ];then lan_rc=0;fi
+  rm -f /tmp/arm-lan-result
+ fi
+ echo "ARM_LAN_RESULT=$lan_rc"
+ if [ "$lan_rc" != 0 ];then
+  logread | grep -E 'wellboard|procd.*instance' | tail -n 12 || true
+ fi
+fi
+fi
+service_state | jq -e 'length==0'
+/usr/share/wellboard/network verify-off
+for marker in "$manual_marker" "$startup_marker";do
+ [ ! -e "$marker" ]; [ ! -L "$marker" ]
+done
+uci -q export wellboard >/tmp/stopped.uci;cmp /tmp/original.uci /tmp/stopped.uci
+uci_snapshot >/tmp/uci.after
+if cmp -s /tmp/uci.before /tmp/uci.after;then echo UCI_EXACT;else
+ echo UCI_SERIALIZED
+ cat /tmp/uci.after
+fi
+snapshot /etc/wellboard >/tmp/stopped
+awk 'NR==FNR{seen[$0]=1;next} !($0 in seen){print "remaining",$NF}' /tmp/published /tmp/stopped
+echo ARM_PROCD_STOPPED
+stage=return
+trial 1
+[ -d /etc/wellboard ];[ ! -L /etc/wellboard ]
+items=$(ls -A /etc/wellboard);[ -z "$items" ]
+ls -idn /etc/wellboard >/tmp/restored
+cmp /tmp/factory /tmp/restored
+snapshot /root/wb-guest-trial/trial-*/data >/tmp/parked;cmp /tmp/stopped /tmp/parked
+[ -e /mnt/kill-installer ] || [ -f /root/wb-guest-trial/trial-*/data/profiles/journal.json ]
+[ -f /root/wb-guest-trial/trial-*/data/baseline.json ]
+nft -s list table inet fw4 >/tmp/returned
+cmp /tmp/before /tmp/returned
+echo ARM_TRIAL_RETURN_OK
+[ "${lan_rc:-0}" = 0 ]
+if [ "$apk_only" = 1 ]; then
+ stage=installed_recheck
+ verify_installed
+ echo ARM_APK_ONLY_UNCHANGED
+fi

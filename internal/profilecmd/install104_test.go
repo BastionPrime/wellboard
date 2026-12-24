@@ -2,8 +2,11 @@ package profilecmd
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wellboard/wellboard/internal/migration"
 )
@@ -124,5 +127,27 @@ func TestActivationResult104(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func TestTrialCommandTimeout(t *testing.T) {
+	dir := t.TempDir()
+	err := trialCommand104(350*time.Millisecond, "/bin/sh", "-c", `setsid /bin/sh -c 'echo armed >"$1/armed";sleep 1;echo recovered >"$1/recovered"' rollback "$1" &
+ (echo ready >"$1/ready";sleep 1;echo late >"$1/late") & wait`, "trial", dir)
+	if err == nil {
+		t.Fatal("timeout not reported")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ready")); err != nil {
+		t.Fatal("child never started")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "armed")); err != nil {
+		t.Fatal("independent worker never started")
+	}
+	time.Sleep(time.Second)
+	if _, err := os.Stat(filepath.Join(dir, "recovered")); err != nil {
+		t.Fatal("independent worker lost")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "late")); !os.IsNotExist(err) {
+		t.Fatal("child continued after timeout")
 	}
 }

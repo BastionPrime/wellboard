@@ -1,0 +1,39 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+)
+
+func main() {
+	l, e := net.Listen("tcp4", "127.0.0.1:19091")
+	if e != nil {
+		panic(e)
+	}
+	go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, r.URL.Path) }))
+	u, _ := url.Parse("http://127.0.0.1:17890")
+	client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}, Timeout: 2 * time.Second}
+	i := 0
+	for {
+		i++
+		path := fmt.Sprintf("/challenge-%d", i)
+		res, e := client.Get("http://127.0.0.1:19091" + path)
+		ok := false
+		if e == nil {
+			b, er := io.ReadAll(io.LimitReader(res.Body, 100))
+			ok = er == nil && res.StatusCode == 200 && string(b) == path
+			res.Body.Close()
+		}
+		if ok {
+			fmt.Fprintln(os.Stdout, "ok")
+		} else {
+			fmt.Fprintln(os.Stdout, "failed")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

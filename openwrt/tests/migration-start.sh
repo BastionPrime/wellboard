@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 export WB_RUN="$tmp/net"
 mkdir "$WB_RUN"
 sed -e "s|/etc/.wellboard-uci104|$tmp/slot|g" -e "s|/etc/.wellboard-recovery104|$tmp/recovery|g" \
-    -e "s|/usr/libexec/wellboard/profile|$tmp/profile|g" -e "s|/etc/wellboard/.startup-pending|$tmp/marker|g" \
+    -e "s|/usr/libexec/wellboard/profile|$tmp/profile|g" -e "s|/etc/.wellboard-manual-startup-pending|$tmp/manual-boot|g" -e "s|/etc/wellboard/.startup-pending|$tmp/marker|g" \
     "$root/usr/share/wellboard/runtime.sh" >"$tmp/runtime.sh"
 for name in wellboard wellboard-core; do
     sed -e "s|/usr/share/wellboard/runtime.sh|$tmp/runtime.sh|g" -e "s|/usr/share/wellboard/network|$tmp/forbidden|g" \
@@ -35,6 +35,9 @@ uci() { touch "$tmp/unexpected"; return 1; }
 reject() { if "$@" >/dev/null 2>&1; then echo "unexpected activation: $*" >&2; exit 1; fi; }
 . "$tmp/wellboard"
 vpn_migration_allows_start boot
+touch "$tmp/manual-boot"
+( action=boot; . "$tmp/wellboard-core"; reject start_service )
+rm "$tmp/manual-boot"
 mkdir "$tmp/slot" "$tmp/recovery"
 touch "$tmp/allow"
 vpn_migration_allows_start vpn_on

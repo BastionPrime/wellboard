@@ -1,0 +1,189 @@
+set -eu
+trap 'echo stage=$stage status=$?' EXIT
+stage=setup
+[ "$(ubus call system board | jsonfilter -e '@.release.version')" = 25.12.6 ]
+[ "$(uname -m)" = x86_64 ]
+[ ! -e /sys/class/net/eth0 ]
+[ -f /mnt/wb-guest ]
+[ "$(cat /sys/class/dmi/id/product_name)" = wb-swap ]
+awk '$1=="/dev/vdb" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+df -k / /tmp
+ls -ln /usr/bin/flock /bin/busybox
+[ "$(df -k / | awk 'END{print $4}')" -ge 160000 ]
+stage=network-deps
+apk --no-network --repositories-file /dev/null --allow-untrusted --no-scripts --no-commit-hooks --no-progress --no-logfile add /mnt/network-deps/*.apk
+jq --version
+ls -l /sbin/ip* /usr/libexec/ip* || true
+if [ -x /usr/libexec/ip-full ]; then ln -sf /usr/libexec/ip-full /sbin/ip;fi
+ip -j link show >/dev/null
+for module in nf_socket_ipv4 nf_socket_ipv6 nf_tproxy_ipv4 nf_tproxy_ipv6 nft_socket nft_tproxy; do
+ [ -d /sys/module/$module ] || insmod "$module"
+done
+stage=network-source
+[ ! -e /usr/bin/util-linux-flock ]
+mkdir -m 700 /tmp/native-flock /tmp/net-check
+(cd /tmp/native-flock; apk extract --allow-untrusted /mnt/native-flock.apk)
+[ -x /tmp/native-flock/usr/bin/util-linux-flock ]
+cp /tmp/native-flock/usr/bin/util-linux-flock /usr/bin/util-linux-flock
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+printf '%s' '{"standalone":true,"profile_id":"initial","revision":1,"mesh_mode":"legacy_exact","owned_mask":983040,"mwan_mask":16128,"mesh_mask":255,"fail_closed":true,"wan_binding_ids":[],"bypass_rule_ids":[]}' >/tmp/net-check/plan.json
+printf '%s' '{"version":1,"lan":["wb-lan"],"mesh":[],"meshFailClosedApproved":true,"wan1":{"network":"wan","table":11},"wan2":null,"port":7893,"dns":0,"ipv6":true,"bypass":{}}' >/tmp/net-check/site.json
+WB_RUN=/tmp/net-check/run WB_SITE=/tmp/net-check/site.json /mnt/network-source/network check /tmp/net-check/plan.json
+[ -s /tmp/net-check/run/batch ]
+rm /usr/bin/util-linux-flock
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+echo SOURCE_NETWORK_OK
+stage=setup
+mkdir -m 700 /tmp/arm
+op(){ apk --root /tmp/arm --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null --allow-untrusted --no-scripts --no-commit-hooks --no-progress --no-logfile "$@"; }
+op add --initdb /mnt/platform.apk /mnt/dummy.apk
+op -X /mnt/kit/packages.adb add nikki luci-app-nikki luci-i18n-nikki-ru mihomo-alpha
+mount -o bind /tmp/arm/etc/apk /etc/apk
+mount -o bind /tmp/arm/lib/apk/db /lib/apk/db
+awk '$2=="/etc/apk" || $2=="/lib/apk/db" {if ($4~/^rw,/)n++}END{exit n!=2}' /proc/mounts
+awk '
+ $5=="/tmp" {tmp=$3}
+ $5=="/etc/apk" && $4=="/arm/etc/apk" {etc=$3; e++}
+ $5=="/lib/apk/db" && $4=="/arm/lib/apk/db" {db=$3; b++}
+ END {exit !(e==1 && b==1 && tmp!="" && tmp==etc && tmp==db)}
+' /proc/self/mountinfo
+echo VERIFIED_RW_TEST_DB
+(cd /tmp/arm; find etc usr www -type f ! -path 'etc/apk/*' ! -path usr/bin/mihomo ! -path usr/libexec/mihomo >/tmp/copy-list)
+while read -r item; do
+ [ ! -e "/$item" ];[ ! -L "/$item" ];mkdir -p "/$(dirname "$item")";cp -p "/tmp/arm/$item" "/$item"
+done </tmp/copy-list
+mkdir -p /etc/nikki/run /etc/nikki/subscriptions /etc/nikki/profiles
+mkdir -m 700 /etc/wellboard
+[ -x /etc/init.d/nikki ]; [ -f /etc/nikki/scripts/include.sh ]
+sed 's/19092/19093/g; s/lab-only-251/lab-only-252/g' /mnt/client.yaml >/etc/nikki/subscriptions/first.yaml
+printf '{"version":3}\n' >/etc/wellboard/state.json
+printf "config subscription 'first'\n option name 'north'\n option url 'https://north.example.invalid/feed'\n" >/etc/config/nikki
+cp /mnt/client.yaml /etc/nikki/subscriptions/second.yaml
+printf "config subscription 'second'\n option name 'south'\n option url 'https://south.example.invalid/feed'\n" >>/etc/config/nikki
+cp /etc/config/nikki /etc/config/nikki.apk-new
+printf "config wellboard 'main'\n option enabled '0'\n" >/etc/config/wellboard
+chmod 600 /etc/config/nikki /etc/config/nikki.apk-new
+chmod 750 /root
+mkdir -m 700 /root/wb-old /root/wb-new /root/wb-program
+mount -o bind /mnt/kit /root/wb-old
+mount -o bind /mnt/new /root/wb-new
+cp /mnt/*.tar /root/wb-program/; chmod 600 /root/wb-program/*.tar
+tar -xf /mnt/program.tar -C /;tar -xf /mnt/controller.tar -C /
+psha=$(sha256sum /mnt/program.tar | cut -d' ' -f1);csha=$(sha256sum /mnt/controller.tar | cut -d' ' -f1)
+printf "config nikki 'config'\n option enabled '1'\n option profile 'file:trial.yaml'\n option core_only '1'\nconfig proxy 'proxy'\n option enabled '0'\n" >>/etc/config/nikki
+cp /mnt/client.yaml /etc/nikki/profiles/trial.yaml
+cp /mnt/client.yaml /etc/nikki/run/config.yaml
+chmod 600 /etc/nikki/run/config.yaml
+mkdir /tmp/exit
+cp /mnt/exit.yaml /tmp/exit/config.yaml
+for name in mihomo;do
+ [ ! -e /usr/bin/$name ] || exit 1
+ touch /usr/bin/$name; mount -o bind /mnt/$name /usr/bin/$name
+done
+/etc/init.d/wellboard start
+stage=start
+mkdir -p /etc/crontabs; touch /etc/crontabs/root
+/etc/init.d/nikki start
+sleep 2
+pids(){ pidof wellboard; pidof mihomo; ubus call service list '{"name":"nikki"}' | jsonfilter -e '@.nikki.instances.nikki.pid'; }
+initial=$(pids); echo "running: $initial"; [ -S /var/run/wellboard/manager.sock ] || exit 1
+[ "$(echo "$initial" | wc -l)" = 3 ] || exit 1
+base=/root/wb-recovery
+[ ! -e "$base" ]
+stage=backup
+backup(){ /mnt/profile migrate-manual-backup; }
+( exec 9>/var/lock/procd_nikki.lock; flock -n 9; rc=0; reply=$(backup) || rc=$?; echo "locked $rc $reply"; [ "$rc" = 1 ]; [ "$(echo "$reply" | jsonfilter -e '@.error')" = busy ] )
+[ ! -e "$base" ]
+sha256sum /lib/apk/db/installed /etc/apk/world /etc/apk/arch >/tmp/before
+nft -s -j list table inet fw4 >/tmp/fw
+check(){ /mnt/profile migrate-manual-install-preflight "$id" /root/wb-program "$psha" "$csha" /root/wb-old /root/wb-new; }
+stage=negative
+sed -i 's/DOMAIN,example.org,test-exit/DOMAIN,example.org,missing-server/' /etc/nikki/run/config.yaml
+bad=$(backup);id=$(echo "$bad" | jsonfilter -e '@.backup_id');[ ${#id} = 32 ]
+rc=0;reply=$(check) || rc=$?; echo "negative $rc $reply";[ "$rc" = 1 ]
+[ "$(echo "$reply" | jsonfilter -e '@.error')" = invalid_import_routes ]
+WB_BAD_ROUTES=1 WB_ID="$id" WB_PROG="$psha" WB_CTRL="$csha" /mnt/combined -test.run '^TestCombinedGuest$' -test.v
+[ "$(pids)" = "$initial" ];[ ! -e "$base/control/stopping.json" ];[ ! -e "$base/wb-keys-$id/journal.wbk" ]
+[ -z "$(ls -d /tmp/wb-restore-* 2>/dev/null || true)" ]
+sha256sum /lib/apk/db/installed /etc/apk/world /etc/apk/arch >/tmp/negative;cmp /tmp/before /tmp/negative
+mv "$base" /root/rejected-fixture
+cp /mnt/client.yaml /etc/nikki/run/config.yaml
+chmod 600 /etc/nikki/run/config.yaml
+stage=backup
+rc=0;first=$(backup) || rc=$?; echo "first $rc $first"; [ "$rc" = 0 ]
+[ "$(echo "$first" | jsonfilter -e '@.restore_verified')" = true ]
+[ "$(echo "$first" | jsonfilter -e '@.install_authorized')" = false ]
+[ "$(echo "$first" | jsonfilter -e '@.uci_files')" = 3 ]
+[ "$(echo "$first" | jsonfilter -e '@.data_files')" -ge 3 ]
+id=$(echo "$first" | jsonfilter -e '@.backup_id'); [ ${#id} = 32 ]
+[ -f "$base/wb-archive-$id/data.wbk" ] && [ -f "$base/wb-archive-$id/uci.wbk" ] && [ -f "$base/wb-keys-$id/services.wbk" ] || exit 1
+[ -d "$base/wb-scratch-$id" ];[ -d "$base/wb-slot-$id" ]
+stage=offline
+rc=0;reply=$(check) || rc=$?;echo "offline $rc $reply";[ "$rc" = 1 ]
+[ "$(echo "$reply" | jsonfilter -e '@.error')" = network_unavailable_or_changed ]
+[ "$(pids)" = "$initial" ];[ ! -e "$base/control/stopping.json" ]
+stage=netifd
+# Isolated bridges without NICs; the test gateway has no peer.
+uci -q delete network.wan6 || true
+uci -q delete network.wan || true
+uci -q delete network.lan || true
+for link in lan wan;do
+ uci set network.test_$link=device
+ uci set network.test_$link.name=wb-$link
+ uci set network.test_$link.type=bridge
+ uci set network.test_$link.bridge_empty=1
+ uci set network.$link=interface
+ uci set network.$link.device=wb-$link
+ uci set network.$link.proto=static
+ uci set network.$link.netmask=255.255.255.0
+ uci set network.$link.force_link=1
+done
+uci set network.lan.ipaddr=192.0.2.1
+uci set network.wan.ipaddr=198.51.100.2
+uci commit network
+/etc/init.d/network reload
+for i in $(seq 1 12);do sleep 1;[ "$(ifstatus wan | jsonfilter -e '@.up')" = true ] && [ "$(ifstatus lan | jsonfilter -e '@.up')" = true ] && break;done
+ubus call network.interface dump | jsonfilter -e '@.interface[*].interface' -e '@.interface[*].l3_device'
+[ "$(pids)" = "$initial" ]
+sleep 2
+rc=0;reply=$(check) || rc=$?;echo "no default $rc $reply";[ "$rc" = 1 ]
+[ "$(echo "$reply" | jsonfilter -e '@.error')" = network_unavailable_or_changed ]
+[ "$(pids)" = "$initial" ];[ ! -e "$base/control/stopping.json" ]
+ip route add default via 198.51.100.1 dev wb-wan
+nft -s -j list table inet fw4 >/tmp/fw
+stage=preflight
+rc=0;reply=$(check) || rc=$?; echo "preflight $rc $reply"; [ "$rc" = 0 ]
+[ "$(echo "$reply" | jsonfilter -e '@.install_authorized')" = false ];[ "$(echo "$reply" | jsonfilter -e '@.inventory_only')" = true ]
+( exec 9>/var/lock/procd_nikki.lock; flock -n 9; rc=0; reply=$(check) || rc=$?; echo "locked preflight $rc $reply"; [ "$rc" = 1 ]; [ "$(echo "$reply" | jsonfilter -e '@.error')" = busy ] )
+sha256sum /usr/bin/wellboard /etc/init.d/wellboard /etc/init.d/nikki /etc/config/nikki /etc/config/wellboard /etc/config/nikki.apk-new /etc/nikki/subscriptions/first.yaml /etc/nikki/subscriptions/second.yaml >/tmp/park-before
+[ -z "$(ls -d /tmp/wb-restore-* 2>/dev/null || true)" ]
+stage=swap
+touch /tmp/fail-once
+rc=0;WB_ID="$id" WB_PROG="$psha" WB_CTRL="$csha" /mnt/combined -test.run '^TestCombinedGuest$' -test.v || rc=$?
+echo exit-code=$rc
+if [ -f /mnt/reject-network ]; then [ "$rc" = 0 ];else [ "$rc" = 137 ];fi
+[ -z "$(ls -d /tmp/wb-restore-* /tmp/wb-preflight-* 2>/dev/null || true)" ]
+[ -s "$base/wb-keys-$id/journal.wbk" ]
+for i in $(seq 1 80);do [ ! -s "$base/control/checking.json" ] || break;sleep 1;done
+ls "$base/control"; echo "after crash: $(pids || true)"; [ -s "$base/control/checking.json" ]; [ ! -e "$base/control/stopping.json" ]
+new=$(pids); [ "$new" != "$initial" ] && [ "$(echo "$new" | wc -l)" = 3 ] || exit 1
+[ -S /var/run/wellboard/manager.sock ];[ -z "$(ls "$base/control" | awk '/^closed-/')" ]
+sleep 2;[ "$(pids)" = "$new" ];[ ! -e /tmp/fail-once ]; [ -s /tmp/first-core-pid ]; read firstpid </tmp/first-core-pid; [ "$firstpid" = "$(pidof mihomo)" ]; echo "WATCH_RECOVERED same core PID $firstpid"
+stage=compare
+sha256sum /lib/apk/db/installed /etc/apk/world /etc/apk/arch >/tmp/after;cmp /tmp/before /tmp/after
+nft -s -j list table inet fw4 >/tmp/fwafter;cmp /tmp/fw /tmp/fwafter
+[ ! -e "$base/control/active.json" ]
+sha256sum /usr/bin/wellboard /etc/init.d/wellboard /etc/init.d/nikki /etc/config/nikki /etc/config/wellboard /etc/config/nikki.apk-new /etc/nikki/subscriptions/first.yaml /etc/nikki/subscriptions/second.yaml >/tmp/park-after
+cmp /tmp/park-before /tmp/park-after
+[ "$(readlink /etc/rc.d/S99wellboard)" = ../init.d/wellboard ];[ "$(readlink /etc/rc.d/K10wellboard)" = ../init.d/wellboard ]
+[ -d "$base/wb-slot-$id" ];[ -z "$(ls -A "$base/wb-slot-$id")" ]
+[ -d "$base/wb-scratch-$id" ];[ -z "$(ls -A "$base/wb-scratch-$id")" ]
+stage=traffic
+cp /mnt/mihomo /tmp/wbexit
+/tmp/wbexit -d /tmp/exit -f /tmp/exit/config.yaml >/tmp/exit.log 2>&1 & exitpid=$!
+/mnt/load >/tmp/requests 2>/tmp/load.err & load=$!
+counts(){ awk '$1=="ok"{s++}$1=="failed"{f++}END{print s+0,f+0}' /tmp/requests; }
+for i in $(seq 1 12);do sleep 1;kill -0 $load;kill -0 $exitpid;set -- $(counts);[ "$1" -lt 5 ] || break;done
+[ "$1" -ge 5 ];start=$1;errors=$2;sleep 3;set -- $(counts);echo "POST_ROLLBACK successes=$(( $1-start )) failures=$(( $2-errors ))";[ "$1" -gt "$start" ];[ "$2" = "$errors" ]
+kill "$load" "$exitpid"
+echo PASS_PACKAGE_ROLLBACK

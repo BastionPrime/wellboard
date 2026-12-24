@@ -12,6 +12,7 @@ extra_command() { :; }
 EXTRA_COMMANDS=''
 . "$tmp/init"
 WB_START_MARKER=$tmp/pending-boot
+WB_TRIAL_MARKER=$tmp/manual-boot
 sync() { :; }
 NET=network_cmd
 action=recover_trial
@@ -105,6 +106,105 @@ echo 'PASS: interrupted activation, ownership, failed cleanup, retry and idempot
     rm -rf "$dir"
 )
 echo 'PASS: no autostart commit before readiness and snapshot checks'
+
+# Use a real inherited pipe, but only fixture UCI and service state.
+manual_commit() (
+    WELLBOARD_INHERIT_CORE_LOCK=1
+    WELLBOARD_HANDOFF=0123456789abcdef0123456789abcdef
+    read -r owner <&9
+    WELLBOARD_INSTALL_PIPE=/proc/$owner/fd/1
+    trap 'kill "$owner" 2>/dev/null || :' EXIT
+    vpn_installer_alive
+    if [ "$1" = lost ]; then
+        # Interrupt after marker publication, before the final pre-commit check.
+        sync() {
+            kill "$owner" || return 1
+            if read -r extra <&9; then return 1; fi
+            ! vpn_installer_alive
+        }
+    fi
+    vpn_ready() { return 0; }
+    uci() {
+        case "$1:$2" in
+            -q:changes) :;;
+            -q:export) cat "$tmp/enabled" "$tmp/profile";;
+            -q:-t) cat "$dir/expected";;
+            -q:get) cat "$tmp/enabled";;
+            -t:*) test "$3" = commit && test -s "$WB_TRIAL_MARKER" && test ! -e "$WB_START_MARKER" || return 1
+                echo 1 >"$tmp/enabled";;
+            *) unexpected;;
+        esac
+    }
+    if vpn_commit_trial "$dir" "$$"; then exit 1; fi
+    vpn_start_confirmed
+    printf '%s' "$WELLBOARD_HANDOFF" >"$dir/committing"
+    if [ "$1" = lost ]; then
+        if vpn_commit_trial "$dir" "$$"; then exit 1; fi
+        test ! -e "$WELLBOARD_INSTALL_PIPE"
+        test -s "$WB_TRIAL_MARKER"
+        test "$(cat "$tmp/enabled")" = 0
+        exit 0
+    fi
+    vpn_commit_trial "$dir" "$$" || exit 1
+    test -s "$WB_TRIAL_MARKER"; test ! -e "$WB_START_MARKER"
+    test "$(cat "$tmp/enabled")" = 1
+    if vpn_finish_pending 1; then exit 1; fi
+)
+with_owner() {
+    # exec keeps the writer PID and fd 1 without a second writer.
+    sh -c 'echo "$$"; exec sleep 15' | manual_commit "$1" 9<&0 </dev/null
+}
+(
+    begin committing 0
+    with_owner lost
+    rm -rf "$dir"
+    action=boot
+    start_service; vpn_no_trial; test ! -s "$tmp/actions"
+
+    begin committing 0
+    with_owner live
+    action=vpn_off
+    cp "$WB_TRIAL_MARKER" "$tmp/saved-marker"
+    echo other >"$tmp/profile"
+    if vpn_off; then exit 1; fi
+    test ! -s "$tmp/actions"; test "$(cat "$tmp/enabled")" = 1
+    test "$(cat "$tmp/profile")" = other; test -f "$dir/committing"
+    cmp "$WB_TRIAL_MARKER" "$tmp/saved-marker"
+    echo original >"$tmp/profile"
+    touch "$tmp/fail"
+    if vpn_off; then exit 1; fi
+    test -s "$WB_TRIAL_MARKER"; test -f "$dir/committing"
+    rm "$tmp/fail"
+    vpn_off; vpn_no_trial; test "$(cat "$tmp/enabled")" = 0
+
+    begin committing 0
+    with_owner live
+    rm -rf "$dir"
+    action=boot
+    cp "$WB_TRIAL_MARKER" "$WB_START_MARKER"
+    if start_service; then exit 1; fi
+    test -s "$WB_START_MARKER"; test -s "$WB_TRIAL_MARKER"
+    rm "$WB_START_MARKER"
+    echo other >"$tmp/profile"
+    if start_service; then exit 1; fi
+    test ! -s "$tmp/actions"; test "$(cat "$tmp/enabled")" = 1
+    echo original >"$tmp/profile"
+    start_service; vpn_no_trial
+    test "$(cat "$tmp/actions")" = disable; test "$(cat "$tmp/enabled")" = 0
+
+    begin committing 0
+    (cd "$dir" && sha256sum original expected) >"$WB_TRIAL_MARKER"
+    rm -rf "$dir"
+    start_service; vpn_no_trial; test ! -s "$tmp/actions"
+    echo corrupt >"$WB_TRIAL_MARKER"
+    if start_service || vpn_start_confirmed; then exit 1; fi
+    test -s "$WB_TRIAL_MARKER"; rm "$WB_TRIAL_MARKER"
+    ln -s missing "$WB_TRIAL_MARKER"
+    if start_service || vpn_start_confirmed; then exit 1; fi
+    test -L "$WB_TRIAL_MARKER"; rm "$WB_TRIAL_MARKER"
+)
+echo 'PASS: manual handoff, writer loss, foreign UCI, verified stop and retry, reboot before/after commit, double, changed, corrupt and symlink blocked'
+
 
 (
     begin committing 0
