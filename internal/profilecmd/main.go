@@ -45,10 +45,10 @@ func Main(version string) {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == watchStopCommand {
-		if len(os.Args) != 3 || runManualStopWatch(os.Args[2]) != nil {
+		if len(os.Args) != 3 {
 			os.Exit(1)
 		}
-		return
+		os.Exit(manualWatchExit(runManualStopWatch(os.Args[2])))
 	}
 	if len(os.Args) == 2 && os.Args[1] == "version" {
 		fmt.Println(version)

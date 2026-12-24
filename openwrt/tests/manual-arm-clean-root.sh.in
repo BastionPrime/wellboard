@@ -1,0 +1,191 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+stage=identity
+http_pid=
+finish() {
+    rc=$?
+    trap - EXIT
+    if [ -n "$http_pid" ]; then
+        kill "$http_pid" 2>/dev/null || :
+        wait "$http_pid" 2>/dev/null || :
+    fi
+    echo "ARM_SWAP_STAGE=bpi_$stage status=$rc"
+    exit "$rc"
+}
+trap finish EXIT
+step() { stage=$1; echo "ARM_SWAP_STAGE=bpi_$stage uptime=$(cut -d. -f1 /proc/uptime)"; }
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ "$(ls /sys/class/net)" = lo ]
+[ -f /mnt/wb-arm-clean ] && [ ! -e /mnt/combined ] && [ ! -e /mnt/kit ] || exit 1
+[ "$(cat /sys/block/vda/ro)" = 1 ] && [ "$(cat /sys/block/vdc/ro)" = 1 ] || exit 1
+awk '$2=="/" && $3=="overlay" && $4~/^rw,/{n++}END{exit n!=1}' /proc/mounts
+awk '$2=="/mnt" && $3=="ext4" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+. /etc/openwrt_release
+[ "$DISTRIB_TARGET:$DISTRIB_ARCH:$DISTRIB_RELEASE" = mediatek/filogic:aarch64_cortex-a53:25.12.6 ]
+[ "$(cat /etc/apk/arch)" = aarch64_cortex-a53 ]
+case "$(apk --print-arch)" in aarch64|aarch64_cortex-a53) ;; *) exit 1;; esac
+for name in inet_diag nft_socket nft_tproxy; do [ -d /sys/module/$name ]; done
+case "$#:$1" in 1:prepare|3:install) ;; *) exit 1;; esac
+ops() {
+    apk --no-progress --no-cache --repositories-file /dev/null --no-network \
+        -X /mnt/target/packages.adb -X /mnt/filogic/packages.adb \
+        -X /mnt/base/packages.adb -X /mnt/packages/packages.adb "$@"
+}
+packages() {
+    awk '/^P:/{p=substr($0,3)} /^V:/{v=substr($0,3)} /^A:/{print p,v,substr($0,3)}' /lib/apk/db/installed | sort
+}
+absent() {
+    for path in /usr/bin/wellboard /usr/bin/wellboard-core /usr/libexec/wellboard/profile \
+        /etc/init.d/wellboard /etc/init.d/wellboard-core /usr/share/wellboard/network \
+        /etc/rc.d/S18wellboard /etc/rc.d/K89wellboard /etc/rc.d/S99wellboard-core /etc/rc.d/K88wellboard-core \
+        /usr/libexec/rpcd/wellboard /usr/libexec/rpcd/wellboard.setup /usr/share/rpcd/acl.d/wellboard.json \
+        /usr/share/rpcd/acl.d/luci-app-wellboard.json /usr/share/luci/menu.d/luci-app-wellboard.json \
+        /www/luci-static/resources/view/wellboard/redirect.js /www/wellboard/wellboard.json \
+        /usr/share/nftables.d/chain-pre/input/95-wellboard.nft; do
+        if [ -e "$path" ] || [ -L "$path" ]; then echo "ARM clean unexpected path $path"; exit 1; fi
+    done
+}
+if [ "$1" = prepare ]; then
+    step factory
+    packages >/tmp/factory
+    [ "$(wc -l </tmp/factory)" -eq 191 ]
+    if grep -Eq '^(wellboard|wellboard-core|luci-app-wellboard|nikki|luci-app-nikki|nikki-mihomo|mihomo-alpha|flock) ' /tmp/factory; then exit 1; fi
+    [ ! -e /etc/config/nikki ] && [ ! -e /etc/config/wellboard ] && [ ! -e /etc/wellboard ] || exit 1
+    absent
+    echo ARM_CLEAN_ROOT_OK
+    step filogic_db
+    # Only the armsr kernel loads modules. Never run filogic module hooks in this guest.
+    ops --no-scripts --no-commit-hooks add kmod-inet-diag kmod-nft-socket kmod-nft-tproxy
+    step tools
+    ops add curl ip-full jq flock
+    packages >/tmp/with-deps
+    [ "$(wc -l </tmp/with-deps)" -eq 204 ]
+    [ "$(readlink -f /usr/bin/flock)" = /usr/bin/util-linux-flock ]
+    [ "$(readlink -f /sbin/ip)" = /usr/libexec/ip-full ]
+    ip -j link show | jq -e 'map(.ifname)==["lo"]' >/dev/null
+    nft list chain inet fw4 prerouting >/dev/null
+    echo ARM_CLEAN_DEPS_OK
+    exit 0
+fi
+[ "$1" = install ]
+step baseline
+[ -s /tmp/with-deps ]
+absent
+rpc_pid=$2
+rpc_start=$3
+case "$rpc_pid" in ''|0|1|*[!0-9]*) exit 1;; esac
+case "$rpc_start" in ''|*[!0-9]*) exit 1;; esac
+rpcd_ready() {
+    local attempt actual
+    for attempt in 1 2 3 4 5; do
+        [ "$(awk '{print $22}' "/proc/$rpc_pid/stat")" = "$rpc_start" ] || return 1
+        [ "$(readlink "/proc/$rpc_pid/exe")" = /sbin/rpcd ] || return 1
+        [ "$(readlink "/proc/$rpc_pid/root")" = / ] || return 1
+        actual=$(pidof rpcd) || return 1
+        if [ "$actual" = "$rpc_pid" ]; then
+            ubus -t 3 call service list '{"name":"rpcd"}' | jq -e --argjson pid "$rpc_pid" '
+                .rpcd.instances.bpi | .running==true and .pid==$pid' >/dev/null || return 1
+            echo "ARM clean rpcd pid=$rpc_pid attempt=$attempt"
+            return 0
+        fi
+        # session can appear while rpcd still has short-lived children named rpcd.
+        case " $actual " in *" $rpc_pid "*) ;; *) return 1;; esac
+        [ "$attempt" != 5 ] || return 1
+        sleep 1
+    done
+}
+ubus -t 5 wait_for service session
+rpcd_ready
+objects=$(ubus list)
+if printf '%s\n' "$objects" | grep -Eq '^wellboard(\.|$)'; then exit 1; fi
+cd /mnt/release
+sha256sum -c SHA256SUMS >/dev/null
+installer=./install-wellboard-1.0.5-r131-aarch64_cortex-a53.sh
+[ -f "$installer" ] && [ ! -L "$installer" ] || exit 1
+sha256sum /etc/apk/arch /etc/apk/world /lib/apk/db/installed >/tmp/precheck.sha
+nft -s list table inet fw4 >/tmp/fw.before
+step check
+sh "$installer" --check
+sha256sum -c /tmp/precheck.sha >/dev/null
+nft -s list table inet fw4 >/tmp/fw.check; cmp /tmp/fw.before /tmp/fw.check
+absent
+[ ! -e /etc/config/wellboard ]
+echo ARM_CLEAN_CHECK_OK
+step install
+sh "$installer" --install
+step packages
+packages >/tmp/installed
+{
+    cat /tmp/with-deps
+    for name in wellboard wellboard-core luci-app-wellboard; do echo "$name 1.0.5-r131 aarch64_cortex-a53"; done
+} | sort >/tmp/expected
+cmp /tmp/expected /tmp/installed
+sha256sum -c /mnt/installed.sha >/dev/null
+[ "$(readlink /usr/bin/wellboard)" = ../libexec/wellboard/profile ]
+for link in S18wellboard K89wellboard S99wellboard-core K88wellboard-core; do
+    [ "$(readlink "/etc/rc.d/$link")" = "../init.d/${link#???}" ]
+done
+/etc/init.d/wellboard enabled
+/etc/init.d/wellboard-core enabled
+echo ARM_CLEAN_INSTALL_OK
+step setup
+rpcd_ready
+ubus -t 15 wait_for wellboard wellboard.setup
+[ "$(uci -q get wellboard.main.enabled)" = 0 ]
+[ "$(uci -q get wellboard.core.enabled)" = 1 ]
+[ ! -e /etc/wellboard/network.json ] && [ ! -e /etc/wellboard/baseline.json ] || exit 1
+status() {
+    ubus -t 10 call wellboard.setup status '{}' | jq -se '.==[{"enabled":false,"configured":false,"manager_running":false,"core_running":false,"off_verified":true}]' >/dev/null
+}
+status
+/usr/share/wellboard/network verify-off
+nft -s list table inet fw4 >/tmp/fw.installed; cmp /tmp/fw.before /tmp/fw.installed
+echo ARM_CLEAN_OFF_OK
+step registration
+ubus -v list wellboard.setup >/tmp/methods
+for method in create preview status vpn_on vpn_off; do grep -Fq "\"$method\"" /tmp/methods; done
+[ "$(grep -c '"' /tmp/methods)" -eq 5 ]
+jq -e '.["admin/services/wellboard"].depends.acl==["luci-app-wellboard"] and .["admin/services/wellboard/board"].action.path=="wellboard/redirect"' /usr/share/luci/menu.d/luci-app-wellboard.json >/dev/null
+jq -e '.["luci-app-wellboard"].read.ubus["wellboard.setup"]|index("status")!=null' /usr/share/rpcd/acl.d/luci-app-wellboard.json >/dev/null
+step http
+/usr/sbin/uhttpd -f -h /www -p 127.0.0.1:18080 -x /cgi-bin -u /ubus >/tmp/http.log 2>&1 & http_pid=$!
+http() { curl -q --noproxy '*' -fsS --max-time 10 --connect-timeout 2 "$@"; }
+for i in 1 2 3 4 5; do
+    kill -0 "$http_pid"
+    if http http://127.0.0.1:18080/wellboard/wellboard.json -o /tmp/web.json 2>/dev/null; then break; fi
+    sleep 1
+done
+cmp /www/wellboard/wellboard.json /tmp/web.json
+jq -e 'length==25 and .["src/mount.ts"].file!=null and .["style.css"].file!=null' /tmp/web.json >/dev/null
+jq -er '.[].file' /tmp/web.json >/tmp/web.files
+[ "$(wc -l </tmp/web.files)" -eq 25 ]
+while read -r asset; do
+    case "$asset" in *..*|*[!a-zA-Z0-9_./-]*|/*|'') exit 1;; esac
+    http "http://127.0.0.1:18080/wellboard/$asset" -o /tmp/asset
+    [ -s /tmp/asset ]; cmp "/www/wellboard/$asset" /tmp/asset
+done </tmp/web.files
+path=/luci-static/resources/view/wellboard/redirect.js
+http "http://127.0.0.1:18080$path" -o /tmp/loader
+cmp "/www$path" /tmp/loader
+step access
+http -H 'Content-Type: application/json' --data-binary '{"jsonrpc":"2.0","id":1,"method":"call","params":["00000000000000000000000000000000","wellboard.setup","status",{}]}' http://127.0.0.1:18080/ubus | jq -e '.id==1 and (.result==[6] or .error.code==-32002)' >/dev/null
+status
+echo ARM_CLEAN_LUCI_OK
+step remove
+apk --no-progress --no-network --repositories-file /dev/null del luci-app-wellboard wellboard wellboard-core
+packages >/tmp/removed; cmp /tmp/with-deps /tmp/removed
+absent
+nft -s list table inet fw4 >/tmp/fw.removed; cmp /tmp/fw.before /tmp/fw.removed
+/etc/init.d/rpcd reload
+for i in $(seq 1 15); do
+    objects=$(ubus list)
+    if ! printf '%s\n' "$objects" | grep -Eq '^wellboard(\.|$)'; then break; fi
+    sleep 1
+done
+ubus -t 5 wait_for session
+objects=$(ubus list)
+if printf '%s\n' "$objects" | grep -Eq '^wellboard(\.|$)'; then exit 1; fi
+rpcd_ready
+echo ARM_CLEAN_REMOVE_OK

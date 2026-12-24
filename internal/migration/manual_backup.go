@@ -99,6 +99,74 @@ func preparedManualPaths(control, expected string) (string, string, error) {
 	return archive, key, nil
 }
 
+// A closed operation keeps its archive and journal. Retire only its own
+// preparation under the control directory lock, before allocating a new ID.
+func retireClosedPreparation(control, id string, lock *os.File, check func() error) (bool, error) {
+	if !validManualBackupID(id) || lock == nil || lock.Name() != control || check == nil {
+		return false, ErrSnapshot
+	}
+	base := filepath.Dir(control)
+	key := filepath.Join(base, "wb-keys-"+id)
+	closed := manualClosedPath(control, key)
+	if keepMissing(closed) {
+		return false, nil
+	}
+	marker, err := keepFile(closed)
+	if err != nil {
+		return false, err
+	}
+	defer marker.Close()
+	prepared, err := keepFile(filepath.Join(control, "prepared"))
+	if err != nil {
+		return false, err
+	}
+	defer prepared.Close()
+	record, err := readManualMarker(control, filepath.Base(closed))
+	if err != nil || record.KeyDir != key {
+		return false, ErrSnapshot
+	}
+	journal, err := readManualJournal(key)
+	slot, scratch := manualInstallDirs(control, id)
+	if err != nil || journal.Slot != slot || journal.Scratch != scratch || journal.Archive != filepath.Join(base, "wb-archive-"+id) || journal.Receipt != filepath.Join(base, "wb-receipt-"+id) {
+		return false, ErrSnapshot
+	}
+	if err := check(); err != nil {
+		return false, err
+	}
+	if !keepBootSameDir(lock, true) || !keepSameFile(marker, closed) || !keepSameFile(prepared, prepared.Name()) {
+		return false, ErrSnapshot
+	}
+	for _, name := range []string{manualInstalled, "stopping.json", "active.json", "restored.json", "starting.json", "resuming.json", "checking.json"} {
+		if !keepMissing(filepath.Join(control, name)) {
+			return false, ErrRollbackExists
+		}
+	}
+	for _, dir := range []string{slot, scratch} {
+		if !privateDir(dir) {
+			return false, ErrSnapshot
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			return false, ErrRollbackExists
+		}
+	}
+	if got, err := manualBackupID(control); err != nil || got != id {
+		return false, ErrSnapshot
+	}
+	if cur, err := readManualMarker(control, filepath.Base(closed)); err != nil || cur != record {
+		return false, ErrSnapshot
+	}
+	fd := int(lock.Fd())
+	retired := "retired-" + id
+	if unix.Renameat2(fd, "prepared", fd, retired, unix.RENAME_NOREPLACE) != nil {
+		return false, ErrRollbackExists
+	}
+	if lock.Sync() != nil || !keepSameFile(prepared, filepath.Join(control, retired)) || !keepSameFile(marker, closed) || !keepMissing(prepared.Name()) {
+		return false, ErrSnapshotPublished
+	}
+	return true, nil
+}
+
 func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
 	var empty ManualBackupReport
 	if guard == nil || read == nil || guard() != nil || !manualUCIDir(etc) {
@@ -129,6 +197,24 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	if err != nil {
 		return empty, err
 	}
+	if current != "" {
+		retired, err := retireClosedPreparation(control, current, lock, func() error {
+			if err := guard(); err != nil {
+				return err
+			}
+			now, err := read()
+			if err != nil || now != before {
+				return ErrSnapshot
+			}
+			return nil
+		})
+		if err != nil {
+			return empty, err
+		}
+		if retired {
+			current = ""
+		}
+	}
 	id := current
 	if id == "" {
 		var token [16]byte
@@ -154,7 +240,7 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 		if e != nil || !os.SameFile(a, b) {
 			return ErrSnapshot
 		}
-		for _, path := range []string{filepath.Join(control, "stopping.json"), filepath.Join(control, "active.json"), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, key), filepath.Join(key, "journal.wbk")} {
+		for _, path := range []string{filepath.Join(control, manualInstalled), filepath.Join(control, "stopping.json"), filepath.Join(control, "active.json"), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, key), filepath.Join(key, "journal.wbk")} {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				return ErrRollbackExists
 			}

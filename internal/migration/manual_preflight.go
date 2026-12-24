@@ -82,6 +82,9 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 					return ErrRollbackExists
 				}
 			}
+			if !manualFactorySlotsFree(filepath.Join(req.root, "etc"), archive) {
+				return ErrAPKConfigConflict
+			}
 			entries, err := os.ReadDir(req.scratch)
 			if err != nil || len(entries) != 0 {
 				return ErrSnapshot

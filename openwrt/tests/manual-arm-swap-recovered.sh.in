@@ -1,0 +1,182 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+exec 3>&1 1>&2
+stage=guest
+work= origin_pid= exit_pid= client_ns= origin_ns= lan_link= wan_link= proof=
+
+finish() {
+    rc=$1
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    for pid in "$exit_pid" "$origin_pid"; do
+        [ -n "$pid" ] || continue
+        if [ "$(awk '$1=="PPid:" {print $2}' "/proc/$pid/status" 2>/dev/null)" = "$$" ]; then
+            kill -KILL "$pid" 2>/dev/null || :
+        fi
+        wait "$pid" 2>/dev/null || :
+    done
+    [ -z "$proof" ] || nft delete table inet "$proof" || rc=1
+    for link in "$lan_link" "$wan_link"; do
+        [ -z "$link" ] || ip link del "$link" || rc=1
+    done
+    for ns in "$client_ns" "$origin_ns"; do
+        [ -z "$ns" ] || ip netns del "$ns" || rc=1
+    done
+    [ -z "$work" ] || rm -rf "$work" || rc=1
+    if [ "$rc" = 0 ]; then
+        printf '%s\n' "$success" >&3
+    else
+        printf 'ARM recovered mode=%s stage=%s status=%s\n' "${mode:-invalid}" "$stage" "$rc" >&2
+    fi
+    exit "$rc"
+}
+trap 'finish $?' EXIT
+trap 'exit 1' HUP INT TERM
+[ "$#" = 1 ]
+mode=$1
+case "$mode" in
+    router) success=ARM_RECOVERED_ROUTER_OK;;
+    lan) success=ARM_RECOVERED_LAN_OK;;
+    *) exit 2;;
+esac
+
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+ubus -t 2 call system board | jq -e '.release.target=="armsr/armv8" and .release.version=="25.12.6"' >/dev/null
+for marker in /mnt/wb-arm-swap /mnt/wb-arm130; do [ -f "$marker" ] && [ ! -L "$marker" ] || exit 1; done
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+[ "$(cat /etc/apk/arch)" = aarch64_cortex-a53 ]
+awk '$5=="/etc/apk" && $4=="/arm/etc/apk" {n++}END{exit n!=1}' /proc/self/mountinfo
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro(,|$)/{n++}END{exit n!=1}' /proc/mounts
+stage=topology
+ip -j link show | jq -e 'map(.ifname)|sort==["lo","wb-lan","wb-wan"]' >/dev/null
+ip -j addr show | jq -e '
+    ([.[] | .ifname as $dev | .addr_info[] | select(.family=="inet") | [$dev,.local,.prefixlen]] | sort) ==
+    [["lo","127.0.0.1",8],["wb-lan","192.0.2.1",24],["wb-wan","198.51.100.2",24]] and
+    all(.[].addr_info[] | select(.family=="inet6"); .scope=="host" or .scope=="link")' >/dev/null
+ip -4 -j route show table all default | jq -e 'length==1 and .[0].gateway=="198.51.100.1" and .[0].dev=="wb-wan"' >/dev/null
+routes6=$(ip -6 route show table all default)
+[ -z "$routes6" ]
+for link in wb-lan wb-wan; do
+    [ -d "/sys/class/net/$link/bridge" ]
+    [ -z "$(ls -A "/sys/class/net/$link/brif")" ]
+done
+namespaces=$(ip netns list)
+[ -z "$namespaces" ]
+
+firewall_ok() {
+    tables=$(nft -j list tables) || return 1
+    printf '%s\n' "$tables" | jq -e 'all(.nftables[].table // empty; (.name | ascii_downcase | startswith("wellboard") | not))' >/dev/null || return 1
+    fw4=$(nft -j list table inet fw4) || return 1
+    printf '%s\n' "$fw4" | jq -e '
+        any(.nftables[].chain // empty; .name=="forward" and .type=="filter" and .hook=="forward" and .prio==0) and
+        all(.nftables[] | (.rule // .chain // empty); ([.comment // "", .name // "", .chain // ""] | all(ascii_downcase | contains("wellboard") | not)) and
+            all(.expr[]?; ((.jump.target // .goto.target // "") | ascii_downcase | contains("wellboard") | not)))' >/dev/null
+}
+firewall_ok
+
+socket_inode() {
+    awk -v port="$1" '$2=="0100007F:" port && $4=="0A" {inode=$10; n++} END{if(n!=1 || inode==0)exit 1; print inode}' /proc/net/tcp
+}
+port_unused() {
+    awk -v port="$1" '$2 ~ (":" port "$") && $4=="0A" {found=1} END{exit found}' /proc/net/tcp /proc/net/tcp6
+}
+proxy_owner() {
+    pid=$(pidof mihomo) || return 1
+    case "$pid" in ''|*[!0-9]*) return 1;; esac
+    inode=$(socket_inode 45E2) || return 1
+    for fd in /proc/"$pid"/fd/*; do
+        [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] || continue
+        started=$(awk '{print $22}' "/proc/$pid/stat") || return 1
+        [ -n "$started" ] || return 1
+        printf '%s:%s:%s\n' "$pid" "$started" "$inode"
+        return 0
+    done
+    return 1
+}
+stage=proxy-owner
+owner=$(proxy_owner)
+if [ "$mode" = router ]; then
+    [ -x /tmp/wbexit ] && [ -f /tmp/wbexit ] && [ ! -L /tmp/wbexit ]
+    [ -d /tmp/exit ] && [ ! -L /tmp/exit ]
+    [ -s /tmp/exit/config.yaml ] && [ ! -L /tmp/exit/config.yaml ]
+    port_unused 4A93
+    port_unused 4A94
+else
+    [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
+    nft list chain inet fw4 forward | grep -Fq 'iifname "wb-lan" jump forward_lan'
+fi
+
+stage=fixture
+work=$(mktemp -d /tmp/wb-recovered.XXXXXX)
+mkdir "$work/www"
+chmod 755 "$work" "$work/www"
+body=${work##*/}
+printf '%s' "$body" >"$work/www/index.html"
+chmod 644 "$work/www/index.html"
+http() { curl -q -4 -fsS --noproxy '*' --connect-timeout 3 --max-time 4 "$@"; }
+ready() {
+    for i in 1 2 3; do
+        kill -0 "$1" 2>/dev/null || return 1
+        socket_inode "$2" >/dev/null && return 0
+        sleep 1
+    done
+    return 1
+}
+if [ "$mode" = router ]; then
+    stage=router-origin
+    /usr/sbin/uhttpd -f -h "$work/www" -p 127.0.0.1:19091 3>&- & origin_pid=$!
+    ready "$origin_pid" 4A93
+    url=http://127.0.0.1:19091/index.html
+    http "$url" >"$work/direct"
+    cmp -s "$work/www/index.html" "$work/direct"
+    proxy_http() { curl -q -4 -fsS --noproxy '' --proxy http://127.0.0.1:17890 --proxytunnel --connect-timeout 3 --max-time 4 "$url"; }
+    stage=router-negative
+    if proxy_http >/dev/null; then exit 1; fi
+    stage=router-exit
+    /tmp/wbexit -d /tmp/exit -f /tmp/exit/config.yaml 3>&- & exit_pid=$!
+    ready "$exit_pid" 4A94
+    stage=router-proxy
+    proxy_http >"$work/proxied"
+    cmp -s "$work/www/index.html" "$work/proxied"
+else
+    stage=lan-netns
+    ip netns add wbr-client-$$; client_ns=wbr-client-$$
+    ip netns add wbr-origin-$$; origin_ns=wbr-origin-$$
+    ip link add wbrl$$ type veth peer name lan0 netns "$client_ns"; lan_link=wbrl$$
+    ip link add wbrw$$ type veth peer name wan0 netns "$origin_ns"; wan_link=wbrw$$
+    ip link set "$lan_link" master wb-lan up
+    ip link set "$wan_link" master wb-wan up
+    ip -n "$client_ns" link set lo up
+    ip -n "$origin_ns" link set lo up
+    ip -n "$client_ns" addr add 192.0.2.22/24 dev lan0
+    ip -n "$origin_ns" addr add 198.51.100.10/24 dev wan0
+    ip -n "$client_ns" link set lan0 up
+    ip -n "$origin_ns" link set wan0 up
+    ip -n "$client_ns" route add 198.51.100.10/32 via 192.0.2.1 dev lan0
+    ip -n "$origin_ns" route add 192.0.2.22/32 via 198.51.100.2 dev wan0
+    stage=lan-counter
+    nft add table inet "wbr$$"; proof=wbr$$
+    nft "add chain inet $proof forwarded { type filter hook forward priority 100; policy accept; }"
+    nft "add counter inet $proof request"
+    nft "add rule inet $proof forwarded iifname wb-lan oifname wb-wan ip saddr 192.0.2.22 ip daddr 198.51.100.10 tcp dport 19091 tcp flags & (syn | ack) == syn counter name request"
+    stage=lan-origin
+    ip netns exec "$origin_ns" /usr/sbin/uhttpd -f -h "$work/www" -p 198.51.100.10:19091 3>&- & origin_pid=$!
+    url=http://198.51.100.10:19091/index.html
+    for i in 1 2 3; do
+        kill -0 "$origin_pid"
+        if ip netns exec "$origin_ns" curl -q -4 -fsS --noproxy '*' --connect-timeout 3 --max-time 4 "$url" >"$work/origin" 2>/dev/null && cmp -s "$work/www/index.html" "$work/origin"; then break; fi
+        [ "$i" != 3 ]
+        sleep 1
+    done
+    stage=lan-client
+    ip netns exec "$client_ns" curl -q -4 -fsS --noproxy '*' --interface 192.0.2.22 --connect-timeout 3 --max-time 4 "$url" >"$work/lan"
+    cmp -s "$work/www/index.html" "$work/lan"
+    nft -j list counter inet "$proof" request | jq -e 'any(.nftables[].counter // empty; .packets>0)' >/dev/null
+fi
+stage=postcheck
+[ "$(proxy_owner)" = "$owner" ]
+firewall_ok

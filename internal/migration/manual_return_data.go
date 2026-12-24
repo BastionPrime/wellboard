@@ -43,8 +43,7 @@ func manualReturnRoot(parent *os.File, name string) (string, error) {
 	return manualReturnDigest(tree), nil
 }
 
-func manualReturnSlot(etc string) (bool, error) {
-	slot := filepath.Join(etc, ".wb-return-data-factory")
+func manualReturnSlot(slot string) (bool, error) {
 	if _, err := os.Lstat(slot); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -73,12 +72,14 @@ func manualReturnSlot(etc string) (bool, error) {
 	return true, nil
 }
 
-func parkManualFactory(root *os.File, etc string) error {
-	slot := filepath.Join(etc, ".wb-return-data-factory")
+func parkManualFactory(root *os.File, slot string, guard func() bool) error {
+	if guard == nil || !guard() {
+		return ErrSnapshot
+	}
 	if err := os.Mkdir(slot, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return ErrSnapshot
 	}
-	if parked, err := manualReturnSlot(etc); err != nil || parked {
+	if parked, err := manualReturnSlot(slot); err != nil || parked {
 		return ErrManualTreeChanged
 	}
 	f, err := os.OpenFile(slot, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
@@ -86,7 +87,7 @@ func parkManualFactory(root *os.File, etc string) error {
 		return ErrSnapshot
 	}
 	defer f.Close()
-	if root.Sync() != nil {
+	if root.Sync() != nil || !guard() || !keepBootSameDir(f, true) || !keepBootSameFS(root, f) {
 		return ErrSnapshot
 	}
 	src, dst := int(root.Fd()), int(f.Fd())
@@ -100,6 +101,9 @@ func parkManualFactory(root *os.File, etc string) error {
 		return nil
 	}
 	syncErr := syncBoth()
+	if !keepBootSameDir(f, true) || !keepBootSameDir(root, false) {
+		return ErrSnapshotPublished
+	}
 	if digest, err := manualReturnRoot(f, "nikki"); err != nil || digest != manualFactoryNikkiTree {
 		// Preserve a racing edit even if the directory sync failed.
 		if unix.Renameat2(dst, "nikki", src, "nikki", unix.RENAME_NOREPLACE) == nil {
@@ -180,7 +184,8 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 	if !guard() {
 		return ErrSnapshot
 	}
-	parked, err := manualReturnSlot(etc)
+	_, slot := manualFactorySlots(etc, archiveDir)
+	parked, err := manualReturnSlot(slot)
 	if err != nil {
 		return err
 	}
@@ -251,7 +256,7 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 			return ErrManualTreeChanged
 		}
 		if cur != "" {
-			if err := parkManualFactory(root, etc); err != nil {
+			if err := parkManualFactory(root, slot, guard); err != nil {
 				return err
 			}
 			parked = true
@@ -259,7 +264,7 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 		if !guard() {
 			return ErrSnapshot
 		}
-		if ok, err := manualReturnSlot(etc); err != nil || ok != parked {
+		if ok, err := manualReturnSlot(slot); err != nil || ok != parked {
 			return errors.Join(err, ErrManualTreeChanged)
 		}
 		if unix.Renameat2(int(staged.Fd()), name, int(root.Fd()), name, unix.RENAME_NOREPLACE) != nil {
@@ -276,7 +281,7 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 	if err != nil || !maps.Equal(got, want) || !sameManualPair(archiveDir, keyDir, dataKey) {
 		return ErrManualTreeChanged
 	}
-	if ok, err := manualReturnSlot(etc); err != nil || ok != parked {
+	if ok, err := manualReturnSlot(slot); err != nil || ok != parked {
 		return errors.Join(err, ErrManualTreeChanged)
 	}
 	if root.Sync() != nil || staged.Sync() != nil {

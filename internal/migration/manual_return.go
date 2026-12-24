@@ -32,6 +32,23 @@ func manualReturnState(path string) (uciState104, error) {
 	return uciState104{Digest: store.Digest(data), Mode: st.Mode()}, nil
 }
 
+// The journal pins a different private archive directory for every backup ID.
+// Keep the displaced APK defaults on the same filesystem as the live paths.
+func manualFactorySlots(etc, archiveDir string) (string, string) {
+	suffix := store.Digest([]byte(archiveDir))
+	return filepath.Join(etc, ".wb-return-factory-"+suffix), filepath.Join(etc, ".wb-return-data-factory-"+suffix)
+}
+
+func manualFactorySlotsFree(etc, archiveDir string) bool {
+	uci, data := manualFactorySlots(etc, archiveDir)
+	for _, path := range []string{uci, data, filepath.Join(etc, ".wb-return-factory"), filepath.Join(etc, ".wb-return-data-factory")} {
+		if !keepMissing(path) {
+			return false
+		}
+	}
+	return true
+}
+
 // The caller must keep services stopped and hold the migration lock. A retry
 // accepts only missing files, exact originals, or the pinned Nikki default.
 func returnManualUCI(etc, archive string, password []byte, stopped func() error) error {
@@ -65,7 +82,7 @@ func manualUCIPhase(etc, archive string, password []byte, stopped func() error, 
 		return err
 	}
 	factory := uciState104{Digest: factoryOld104["nikki"], Mode: 0600}
-	slot := filepath.Join(etc, ".wb-return-factory")
+	slot, _ := manualFactorySlots(etc, filepath.Dir(archive))
 	parked := filepath.Join(slot, "nikki")
 	checkSlot := func() error {
 		if _, err := os.Lstat(slot); errors.Is(err, os.ErrNotExist) {
@@ -169,15 +186,26 @@ func manualUCIPhase(etc, archive string, password []byte, stopped func() error, 
 				if checkSlot() != nil || syncDir(etc) != nil {
 					return ErrSnapshot
 				}
-				if unix.Renameat2(int(lock.Fd()), name, unix.AT_FDCWD, parked, unix.RENAME_NOREPLACE) != nil {
+				dst, err := keepBootOpen(slot, true)
+				if err != nil {
+					return err
+				}
+				defer dst.Close()
+				if stopped() != nil || !sameDir() || !keepBootSameDir(dst, true) || !keepBootSameFS(lock, dst) {
+					return ErrSnapshot
+				}
+				if unix.Renameat2(int(lock.Fd()), name, int(dst.Fd()), name, unix.RENAME_NOREPLACE) != nil {
 					return ErrAPKConfigConflict
 				}
-				syncErr := errors.Join(lock.Sync(), syncDir(slot))
+				syncErr := errors.Join(lock.Sync(), dst.Sync(), syncDir(slot))
+				if !keepBootSameDir(dst, true) || !sameDir() {
+					return ErrSnapshotPublished
+				}
 				// A failed sync does not undo the rename. Return an unexpected
 				// edit only if its original path is still free.
 				state, e := manualReturnState(parked)
 				if e != nil || state != factory {
-					if e == nil && state.Digest != "" && sameDir() && privateDir(slot) && unix.Renameat2(unix.AT_FDCWD, parked, int(lock.Fd()), name, unix.RENAME_NOREPLACE) == nil {
+					if e == nil && state.Digest != "" && sameDir() && keepBootSameDir(dst, true) && unix.Renameat2(int(dst.Fd()), name, int(lock.Fd()), name, unix.RENAME_NOREPLACE) == nil {
 						syncErr = errors.Join(syncErr, lock.Sync(), syncDir(slot))
 					}
 					if syncErr != nil {
@@ -188,7 +216,7 @@ func manualUCIPhase(etc, archive string, password []byte, stopped func() error, 
 				if syncErr != nil {
 					return ErrSnapshotPublished
 				}
-				if stopped() != nil || !sameDir() || checkSlot() != nil {
+				if stopped() != nil || !sameDir() || !keepBootSameDir(dst, true) || checkSlot() != nil {
 					return ErrSnapshot
 				}
 			}

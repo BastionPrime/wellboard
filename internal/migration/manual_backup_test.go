@@ -122,6 +122,67 @@ func TestPrepareManualBackupRejectsUnsafeState(t *testing.T) {
 	}
 }
 
+func TestManualBackupAfterClosedReturn(t *testing.T) {
+	_, control, id, key, _ := manualConfirmFixture(t, "")
+	home := filepath.Dir(filepath.Dir(control))
+	etc, _ := manualTreeFixture(t)
+	read := func() (ServicePIDs104, error) { return ServicePIDs104{WellBoard: 44}, nil }
+	guard := func() error { return nil }
+	prepared := filepath.Join(control, "prepared")
+	manualUCIMust(t, write104(prepared, []byte(id)))
+	if _, err := prepareManualBackup(home, etc, read, guard); err == nil {
+		t.Fatal("rotated before confirmation")
+	}
+	manualUCIMust(t, finishManualJournal(control, key))
+	before, err := os.Lstat(manualClosedPath(control, key))
+	manualUCIMust(t, err)
+	fresh, err := prepareManualBackup(home, etc, read, guard)
+	if err != nil || fresh.ID == id || !validManualBackupID(fresh.ID) || !fresh.RestoreVerified || fresh.InstallAuthorized {
+		t.Fatalf("fresh backup refused after closed return: %v", err)
+	}
+	if got, err := manualBackupID(control); err != nil || got != fresh.ID {
+		t.Fatal("wrong new preparation")
+	}
+	after, err := os.Lstat(manualClosedPath(control, key))
+	manualUCIMust(t, err)
+	if !os.SameFile(before, after) || armManualJournal(control, key) == nil {
+		t.Fatal("previous operation changed or reusable")
+	}
+	if next, err := prepareManualBackup(home, etc, read, guard); err != nil || next != fresh {
+		t.Fatal("new preparation not reusable")
+	}
+}
+
+func TestManualBackupKeepClosedEvidence(t *testing.T) {
+	_, control, id, key, j := manualConfirmFixture(t, "")
+	prepared := filepath.Join(control, "prepared")
+	manualUCIMust(t, write104(prepared, []byte(id)))
+	manualUCIMust(t, finishManualJournal(control, key))
+	lock, err := os.Open(control)
+	manualUCIMust(t, err)
+	defer lock.Close()
+	for _, path := range []string{filepath.Join(control, "active.json"), filepath.Join(control, manualInstalled), filepath.Join(control, "retired-"+id), filepath.Join(j.Scratch, "occupied"), filepath.Join(j.Slot, "occupied")} {
+		manualUCIMust(t, write104(path, []byte("occupied")))
+		if ok, err := retireClosedPreparation(control, id, lock, func() error { return nil }); err == nil || ok {
+			t.Fatal("ignored conflict", filepath.Base(path))
+		}
+		if got, e := manualBackupID(control); e != nil || got != id {
+			t.Fatal("changed preparation")
+		}
+		manualUCIMust(t, os.Remove(path))
+	}
+	if ok, err := retireClosedPreparation(control, id, lock, func() error { return ErrSnapshot }); err == nil || ok {
+		t.Fatal("ignored guard")
+	}
+	if got, e := manualBackupID(control); e != nil || got != id {
+		t.Fatal("retired preparation after refusal")
+	}
+	manualUCIMust(t, os.WriteFile(manualClosedPath(control, key), []byte("{}"), 0600))
+	if ok, err := retireClosedPreparation(control, id, lock, func() error { return nil }); err == nil || ok {
+		t.Fatal("accepted foreign marker")
+	}
+}
+
 func TestManualBackupLostConfirmation(t *testing.T) {
 	home := manualWorkspaceTestHome(t, 0750)
 	etc, _ := manualTreeFixture(t)

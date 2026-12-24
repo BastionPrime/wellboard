@@ -3,15 +3,21 @@
 set -eu
 umask 077
 stage=guest
+fail_vpn=0
+exit_start=
 client_ip=192.0.2.22
 origin_ip=198.51.100.10
 ports='19091 19092 19093 19094 19095'
-work= origin_pid= exit_pid= client_ns= origin_ns= lan_link= wan_link= proof=
+work='' origin_pid='' exit_pid='' client_ns='' origin_ns='' lan_link='' wan_link='' proof=''
 
 finish() {
     rc=$1
     trap - EXIT
     set +e
+    if [ "$fail_vpn" = 1 ] && [ -n "$exit_pid" ]; then
+        stop_vpn_exit || rc=1
+        exit_pid=
+    fi
     for pid in "$exit_pid" "$origin_pid"; do
         [ -n "$pid" ] || continue
         kill -KILL "$pid" 2>/dev/null
@@ -42,8 +48,23 @@ ubus call system board | jq -e '.release.target=="armsr/armv8" and .release.vers
 stage=guest-fixture
 [ -f /mnt/wb-arm130 ]
 [ "$(cat /sys/block/vda/ro)" = 1 ]
-[ "$(sed -n "1p" /etc/apk/arch)" = aarch64_generic ]
+if [ -f /mnt/wb-arm-swap ] && [ ! -L /mnt/wb-arm-swap ]; then
+    [ "$(cat /etc/apk/arch)" = aarch64_cortex-a53 ]
+    awk '$5=="/etc/apk" && $4=="/arm/etc/apk" {n++}END{exit n!=1}' /proc/self/mountinfo
+else
+    [ "$(sed -n "1p" /etc/apk/arch)" = aarch64_generic ]
+fi
 awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+if [ -e /mnt/fail-vpn-exit ] || [ -L /mnt/fail-vpn-exit ]; then
+    [ -f /mnt/fail-vpn-exit ] && [ ! -L /mnt/fail-vpn-exit ] && [ ! -s /mnt/fail-vpn-exit ] || exit 1
+    [ -f /mnt/wb-arm-swap ] && [ -x /mnt/combined ] && [ -x /mnt/confirm-profile ] && [ -f /mnt/watch-process ] || exit 1
+    for flag in wb-arm-internet trial-cli keep-cli return-installed kill-active fail-active-lan; do
+        [ ! -e "/mnt/$flag" ] && [ ! -L "/mnt/$flag" ] || exit 1
+    done
+    [ -f /tmp/wbexit ] && [ ! -L /tmp/wbexit ] && [ -x /tmp/wbexit ] || exit 1
+    [ "$(sha256sum /tmp/wbexit | cut -d' ' -f1)" = d64c8634a9fcc6630a5216cb9509a73b33ac286ade97a2c3f6a681e1800aab60 ]
+    fail_vpn=1
+fi
 stage=guest-ack
 [ -f /tmp/ack-ready ]
 [ "$(uci get wellboard.main.enabled)" = 1 ]
@@ -81,6 +102,58 @@ if printf '%s\n' "$tables" | grep -Fxq 'table inet wbproof'; then exit 1; fi
 listening() {
     hex=$(printf '%04X' "$1")
     awk -v port=":$hex" '$2 ~ (port "$") && $4=="0A" {found=1} END{exit !found}' /proc/net/tcp /proc/net/tcp6
+}
+process_start() {
+    awk -v parent="$$" '$4==parent && $22 ~ /^[0-9]+$/ {print $22}' "/proc/$1/stat" 2>/dev/null
+}
+same_vpn_exit() {
+    [ -n "$exit_start" ] && [ "$(process_start "$exit_pid")" = "$exit_start" ] &&
+        [ "/proc/$exit_pid/exe" -ef /tmp/wbexit ]
+}
+exit_ready() {
+    local hex inode fd
+    same_vpn_exit || return 1
+    hex=$(printf '%04X' 19092)
+    inode=$(awk -v addr="0100007F:$hex" '$2==addr && $4=="0A" {print $10}' /proc/net/tcp)
+    [ -n "$inode" ] || return 1
+    for fd in /proc/"$exit_pid"/fd/*; do
+        [ "$(readlink "$fd" 2>/dev/null || :)" != "socket:[$inode]" ] || return 0
+    done
+    return 1
+}
+start_vpn_exit() {
+    if listening 19092 || listening 19093; then return 1; fi
+    /tmp/wbexit -d "$work/exit" -f /tmp/exit/config.yaml </dev/null >"$work/exit.log" 2>&1 &
+    exit_pid=$!
+    [ "$exit_pid" -gt 1 ] || return 1
+    exit_start=$(process_start "$exit_pid") || return 1
+    [ -n "$exit_start" ] || return 1
+    for _ in 1 2 3 4 5; do
+        if exit_ready; then return 0; fi
+        sleep 1
+    done
+    exit_ready
+}
+stop_vpn_exit() {
+    same_vpn_exit || return 1
+    kill -TERM "$exit_pid" || return 1
+    for _ in 1 2 3; do
+        [ -d "/proc/$exit_pid" ] || break
+        sleep 1
+    done
+    if [ -d "/proc/$exit_pid" ]; then
+        same_vpn_exit && kill -KILL "$exit_pid" || return 1
+    fi
+    wait "$exit_pid" 2>/dev/null || :
+    exit_pid='' exit_start=''
+    ! listening 19092 && ! listening 19093
+}
+active_stamp() {
+    [ "$(cat /var/run/wellboard-net/phase)" = active ] || return 1
+    ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -ce '
+        .["wellboard-core"].instances | select(keys==["core","manager"] and all(.[]; .running==true and .pid>1)) |
+        [.core.pid,.manager.pid]' || return 1
+    nft -t -s -nn list table inet wellboard || return 1
 }
 stage=guest-ports
 if listening 19092 || listening 19093; then exit 1; fi
@@ -146,18 +219,28 @@ stage=counters
         echo "add counter inet wbproof managed_$port"
         echo "add rule inet wbproof out ip daddr $addr tcp dport $port tcp flags & (syn | ack) == syn meta mark & 0xf0000 == 0x20000 counter name managed_$port"
     done
+    if [ "$fail_vpn" = 1 ]; then
+        echo 'add chain inet wbproof wan { type filter hook postrouting priority 310; policy accept; }'
+        echo 'add counter inet wbproof wan_server'
+        echo "add rule inet wbproof wan oifname \"wb-wan\" ip daddr $origin_ip tcp dport 19091 tcp flags & (syn | ack) == syn counter name wan_server"
+    fi
 } | nft -f -
 proof=1
 
 stage=servers
 ip netns exec origin /usr/sbin/uhttpd -f -h "$work/www" -p "$origin_ip:19091" -p "$origin_ip:19094" -p "$origin_ip:19095" >/dev/null 2>&1 & origin_pid=$!
-wellboard-core -d "$work/exit" -f /tmp/exit/config.yaml >/dev/null 2>&1 & exit_pid=$!
-for i in $(seq 1 10); do
-    kill -0 "$origin_pid"; kill -0 "$exit_pid"
-    listening 19092 && break
-    sleep 1
-done
-listening 19092
+if [ "$fail_vpn" = 1 ]; then
+    start_vpn_exit
+    active_stamp >"$work/active"
+else
+    wellboard-core -d "$work/exit" -f /tmp/exit/config.yaml >/dev/null 2>&1 & exit_pid=$!
+    for _ in $(seq 1 10); do
+        kill -0 "$origin_pid"; kill -0 "$exit_pid"
+        listening 19092 && break
+        sleep 1
+    done
+    listening 19092
+fi
 if listening 19093; then exit 1; fi
 http() { curl --disable --noproxy '*' -4 -fsS --connect-timeout 3 --max-time 5 "$@"; }
 origin_ready() {
@@ -167,11 +250,11 @@ origin_ready() {
     done
 }
 # Positive control: all three destinations really serve the fixture.
-for i in $(seq 1 5); do origin_ready 2>/dev/null && break; sleep 1; done
+for _ in $(seq 1 5); do origin_ready 2>/dev/null && break; sleep 1; done
 origin_ready
 
 snapshot() {
-    nft -j list table inet wbproof | jq -e '[.nftables[].counter // empty | {key:.name,value:.packets}] | from_entries | select(length==22 and all(.[]; type=="number" and .>=0))' >"$1"
+    nft -j list table inet wbproof | jq -e --argjson vpn "$fail_vpn" '[.nftables[].counter // empty | {key:.name,value:.packets}] | from_entries | select(length==(22+$vpn) and has("wan_server")==($vpn==1) and all(.[]; type=="number" and .>=0))' >"$1"
 }
 # Only the named positive deltas are allowed; every other counter must stay flat.
 check_delta() {
@@ -201,10 +284,22 @@ denied() {
     [ ! -s "$work/body" ]
 }
 
+vpn_evidence() {
+    jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" --arg phase "$1" '
+        $b[0] as $before | $a[0] as $after |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) as $d |
+        "ARM_VPN_EXIT_\($phase) ingress=\($d.pre_19091) intercepted=\($d.intercepted_19091) exit=\($d.out_19092) origin=\($d.out_19091) wan=\($d.wan_server) managed=\($d.managed_19091) forwarded=\($d.fwd_lan)"'
+}
+
 stage=proxy
 snapshot "$work/before"
 allowed 19091
-check_delta pre_19091 intercepted_19091 out_19092 out_19091
+if [ "$fail_vpn" = 1 ]; then
+    check_delta pre_19091 intercepted_19091 out_19092 out_19091 wan_server
+    vpn_evidence READY
+else
+    check_delta pre_19091 intercepted_19091 out_19092 out_19091
+fi
 stage=direct
 snapshot "$work/before"
 allowed 19094
@@ -215,14 +310,21 @@ denied 19095
 check_delta pre_19095 intercepted_19095
 
 stage=stop_exit
-kill "$exit_pid"
-for i in $(seq 1 5); do
-    kill -0 "$exit_pid" 2>/dev/null || break
-    sleep 1
-done
-if kill -0 "$exit_pid" 2>/dev/null; then kill -KILL "$exit_pid"; fi
-wait "$exit_pid" || true
-exit_pid=
+if [ "$fail_vpn" = 1 ]; then
+    snapshot "$work/outage_start"
+    exit_ready
+    stopped_pid=$exit_pid
+    stop_vpn_exit
+else
+    kill "$exit_pid"
+    for _ in $(seq 1 5); do
+        kill -0 "$exit_pid" 2>/dev/null || break
+        sleep 1
+    done
+    if kill -0 "$exit_pid" 2>/dev/null; then kill -KILL "$exit_pid"; fi
+    wait "$exit_pid" || true
+    exit_pid=
+fi
 if listening 19092 || listening 19093; then exit 1; fi
 stage=exit_failure
 snapshot "$work/before"
@@ -230,6 +332,12 @@ denied 19091
 # Cover late dial attempts within the core's five-second connection budget.
 sleep 6
 check_delta pre_19091 intercepted_19091 out_19092
+if [ "$fail_vpn" = 1 ]; then
+    active_stamp >"$work/stamp"
+    cmp "$work/active" "$work/stamp"
+    cp "$work/before" "$work/denied_before"
+    cp "$work/after" "$work/denied_after"
+fi
 stage=direct_after_failure
 snapshot "$work/before"
 allowed 19094
@@ -239,5 +347,28 @@ snapshot "$work/before"
 denied 19095
 check_delta pre_19095 intercepted_19095
 stage=final_control
-origin_ready
+if [ "$fail_vpn" = 0 ]; then origin_ready; fi
+if [ "$fail_vpn" = 1 ]; then
+    stage=exit_outage_window
+    snapshot "$work/outage_end"
+    jq -ne --slurpfile b "$work/outage_start" --slurpfile a "$work/outage_end" '
+        $b[0] as $before | $a[0] as $after |
+        ($before|keys)==($after|keys) and all($after|keys[]; . as $k | $after[$k]>=$before[$k]) and
+        all(["out_19091","wan_server","managed_19091","forward_probe_19091","fwd_lan","out_19093"][];
+            . as $k | ($before|has($k)) and $after[$k]==$before[$k])' >/dev/null
+    cp "$work/denied_before" "$work/before"
+    cp "$work/denied_after" "$work/after"
+    vpn_evidence DENIED
+    stage=exit_recovery
+    start_vpn_exit
+    [ "$exit_pid" != "$stopped_pid" ]
+    snapshot "$work/before"
+    allowed 19091
+    check_delta pre_19091 intercepted_19091 out_19092 out_19091 wan_server
+    exit_ready
+    if listening 19093; then exit 1; fi
+    active_stamp >"$work/stamp"
+    cmp "$work/active" "$work/stamp"
+    vpn_evidence RESTORED
+fi
 stage=cleanup

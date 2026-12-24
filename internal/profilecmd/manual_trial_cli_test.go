@@ -1,0 +1,117 @@
+package profilecmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/wellboard/wellboard/internal/migration"
+)
+
+func TestManualTrialCLI(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	args := []string{id, "/root/wb-program", strings.Repeat("b", 64), strings.Repeat("c", 64), "/root/wb-old", "/root/wb-new", "192.168.1.1", manualTrialConsent + id}
+	invalid := [][]string{nil, args[:7], append(slices.Clone(args), "--install")}
+	for i, bad := range map[int][]string{
+		0: {strings.ToUpper(id), "../" + id, id[:31]}, 1: {"/tmp/wb-program", "/root/wb-old", "/root/wb-recovery", "/root/wb-x/../wb-program"},
+		2: {args[2][:63], strings.ToUpper(args[2])}, 3: {strings.Repeat("z", 64)}, 4: {"/root/wb-new"}, 5: {"/root/new"},
+		6: {"127.0.0.1", "::ffff:192.168.1.1", "192.168.1.1/24", "8.8.8.8"}, 7: {"", "--force", "--install", manualTrialConsent + strings.Repeat("d", 32)},
+	} {
+		for _, v := range bad {
+			changed := slices.Clone(args)
+			changed[i] = v
+			invalid = append(invalid, changed)
+		}
+	}
+	for _, bad := range invalid {
+		var out bytes.Buffer
+		rc := manualTrialCLI(bad, &out, func(migration.ManualInstallInput, netip.Addr) manualTrialResult {
+			t.Fatal("started without valid inputs and matching consent")
+			return manualTrialResult{}
+		})
+		var got manualTrialResult
+		if rc != 1 || json.Unmarshal(out.Bytes(), &got) != nil || got != (manualTrialResult{Error: "invalid"}) || strings.Contains(out.String(), id) {
+			t.Fatalf("bad rejection: %d %q", rc, out.String())
+		}
+	}
+	for _, result := range []manualTrialResult{
+		{BeforeVerified: true, TrialVerified: true, ReturnVerified: true}, {}, {ReturnVerified: true},
+		{BeforeVerified: true, TrialVerified: true}, {BeforeVerified: true, TrialVerified: true, ReturnVerified: true, InstallAuthorized: true},
+		{BeforeVerified: true, ReturnVerified: true, Error: "trial_unverified"},
+	} {
+		var out bytes.Buffer
+		calls := 0
+		rc := manualTrialCLI(args, &out, func(in migration.ManualInstallInput, gateway netip.Addr) manualTrialResult {
+			calls++
+			want := migration.ManualInstallInput{ID: id, Backup: args[1], ProgramSHA: args[2], ControllerSHA: args[3], Kit: args[4], Candidate: args[5]}
+			if in != want || gateway.String() != args[6] {
+				t.Fatal("wrong request")
+			}
+			return result
+		})
+		var got manualTrialResult
+		ok := result.BeforeVerified && result.TrialVerified && result.ReturnVerified && !result.InstallAuthorized
+		if calls != 1 || (rc == 0) != ok || json.Unmarshal(out.Bytes(), &got) != nil || (got.ID == id) != ok || (got.Error == "") != ok || got.InstallAuthorized || !strings.Contains(out.String(), `"install_authorized":false`) || strings.Contains(out.String(), args[2]) {
+			t.Fatalf("unexpected result %d %q", rc, out.String())
+		}
+	}
+	var out bytes.Buffer
+	if rc, handled := ManualRecoveryCommand([]string{manualTrialCommand}, &out); !handled || rc != 1 || !strings.Contains(out.String(), `"error":"invalid"`) {
+		t.Fatal("trial not dispatched safely")
+	}
+}
+
+func TestFinishManualTrial(t *testing.T) {
+	pending := errManualRollbackPending
+	ready := errManualAwaitingProbes
+	failure := errors.New("private-path")
+	for _, tc := range []struct {
+		name                       string
+		before                     bool
+		trial, watch, confirmation error
+		code                       string
+		verified                   bool
+	}{
+		{"blocked before", false, errManualInternet, errSetupConflict, nil, "before_connectivity_unverified", false},
+		{"busy", false, errManualBusy, errSetupConflict, nil, "busy", false},
+		{"invalid input", false, failure, errSetupConflict, nil, "preflight_failed", false},
+		{"unexpected ready", false, errManualInternet, ready, nil, "before_connectivity_unverified", false},
+		{"watch failed", true, pending, failure, nil, "return_unverified", false},
+		{"unknown exit", true, pending, nil, nil, "return_unverified", false},
+		{"timeout", true, pending, errors.Join(ready, context.DeadlineExceeded), nil, "return_unverified", false},
+		{"failed active", true, errManualInternet, ready, nil, "trial_connectivity_unverified", true},
+		{"active changed", true, errManualNetwork, ready, nil, "trial_network_changed", true},
+		{"partial start", true, failure, ready, nil, "trial_unverified", true},
+		{"joined error", true, errors.Join(pending, failure), ready, nil, "trial_unverified", true},
+		{"failed return", true, pending, ready, errManualInternet, "return_connectivity_unverified", false},
+		{"uncertain", true, pending, ready, migration.ErrSnapshotPublished, "return_state_uncertain", false},
+		{"confirmation failed", true, pending, ready, failure, "return_unverified", false},
+		{"success", true, pending, ready, nil, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			waits, confirmations := 0, 0
+			result := manualTrialResult{BeforeVerified: tc.before, TrialVerified: tc.before && tc.trial == pending}
+			got := finishManualTrial(result, tc.trial, func(c context.Context) error {
+				if _, ok := c.Deadline(); !ok || c.Err() != nil {
+					t.Fatal("missing recovery deadline")
+				}
+				waits++
+				return tc.watch
+			}, func(c context.Context) error {
+				if _, ok := c.Deadline(); !ok || c.Err() != nil || waits != 1 {
+					t.Fatal("bad confirmation order or deadline")
+				}
+				confirmations++
+				return tc.confirmation
+			})
+			if waits != 1 || (confirmations == 1) != (tc.before && tc.watch == ready) || got.Error != tc.code || got.ReturnVerified != tc.verified || got.TrialVerified != result.TrialVerified || got.InstallAuthorized {
+				t.Fatalf("waits=%d confirms=%d result=%+v", waits, confirmations, got)
+			}
+		})
+	}
+}

@@ -52,7 +52,7 @@ func withManualBinding(req manualBindRequest, check func() error, action func(ar
 		if err != nil || a != archive || k != key {
 			return ErrSnapshot
 		}
-		for _, path := range []string{filepath.Join(req.control, "stopping.json"), filepath.Join(req.control, "active.json"), filepath.Join(req.control, "restored.json"), filepath.Join(req.control, "starting.json"), filepath.Join(req.control, "resuming.json"), filepath.Join(req.control, "checking.json"), manualClosedPath(req.control, key)} {
+		for _, path := range []string{filepath.Join(req.control, manualInstalled), filepath.Join(req.control, "stopping.json"), filepath.Join(req.control, "active.json"), filepath.Join(req.control, "restored.json"), filepath.Join(req.control, "starting.json"), filepath.Join(req.control, "resuming.json"), filepath.Join(req.control, "checking.json"), manualClosedPath(req.control, key)} {
 			if _, e := os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
 				return ErrRollbackExists
 			}

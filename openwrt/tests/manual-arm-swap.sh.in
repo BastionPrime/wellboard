@@ -1,0 +1,1021 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+stage=guest
+base=/root/wb-recovery
+trap 'rc=$?; echo "ARM_SWAP_STAGE=$stage status=$rc"; if [ "$rc" != 0 ] && [ -d "$base/control" ]; then for path in "$base"/control/*.json; do [ ! -f "$path" ] || echo "journal ${path##*/}"; done; fi' EXIT
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ "$(ubus call system board | jsonfilter -e '@.release.target')" = armsr/armv8 ]
+[ "$(ubus call system board | jsonfilter -e '@.release.version')" = 25.12.6 ]
+[ -f /mnt/wb-arm-swap ] && [ -f /mnt/wb-arm130 ] || exit 1
+online=0
+if [ -f /mnt/wb-arm-internet ]; then
+ [ -x /mnt/internet.sh ]
+ if [ -f /mnt/internet-swap ]; then
+  [ ! -e /mnt/internet-preflight-only ]
+ else
+  [ -f /mnt/internet-preflight-only ] && [ ! -e /mnt/kill-active ] || exit 1
+ fi
+ [ "$(cat /sys/class/net/eth0/address)" = 52:54:00:13:10:01 ]
+ online=1
+else
+ [ ! -e /sys/class/net/eth0 ]
+fi
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/ && $4!~/noexec/{n++}END{exit n!=1}' /proc/mounts
+keep=0
+saved=/root/wb-keep-qa
+if [ -e /mnt/keep-cli ] || [ -L /mnt/keep-cli ]; then
+ [ -f /mnt/keep-cli ] && [ ! -L /mnt/keep-cli ] && [ "$online" = 1 ] && [ -f /mnt/internet-swap ] && [ -f /mnt/trial-cli ] && [ -x /mnt/confirm-profile ] || exit 1
+ for flag in kill-active fail-active-lan combined installer-preflight-only watch-process; do [ ! -e "/mnt/$flag" ] && [ ! -L "/mnt/$flag" ] || exit 1; done
+ keep=1
+fi
+return_installed=0
+if [ -e /mnt/return-installed ] || [ -L /mnt/return-installed ]; then
+ [ -f /mnt/return-installed ] && [ ! -L /mnt/return-installed ] && [ "$keep" = 1 ] || exit 1
+ return_installed=1
+fi
+step(){ stage=$1; echo "ARM_SWAP_STAGE=$stage uptime=$(cut -d. -f1 /proc/uptime)"; }
+pids(){ pidof wellboard; pidof mihomo; ubus -t 3 call service list '{"name":"nikki"}' | jsonfilter -e '@.nikki.instances.nikki.pid'; }
+snapshot(){
+ sha256sum /lib/apk/db/installed /etc/apk/world /etc/apk/arch /usr/bin/wellboard /usr/libexec/mihomo /etc/init.d/wellboard /etc/init.d/nikki /etc/config/nikki /etc/config/wellboard /etc/config/nikki.apk-new /etc/nikki/subscriptions/north.yaml /etc/nikki/subscriptions/south.yaml /etc/nikki/profiles/trial.yaml
+ readlink /etc/rc.d/S99wellboard; readlink /etc/rc.d/K10wellboard; readlink /usr/bin/mihomo; readlink /usr/bin/flock
+}
+sequence=0
+if [ -e /mnt/trial-then-keep ] || [ -L /mnt/trial-then-keep ]; then
+ [ -f /mnt/trial-then-keep ] && [ ! -L /mnt/trial-then-keep ] && [ "$return_installed" = 1 ] || exit 1
+ sequence=1
+fi
+previous_key(){
+ prior=$(cat "$saved/prior")
+ [ "${#prior}" = 32 ] && [ "$prior" != "$id" ] || exit 1
+ case "$prior" in *[!0-9a-f]*) exit 1;; esac
+ prior_hash=$(printf '%s' "$base/wb-keys-$prior" | sha256sum | cut -d' ' -f1)
+ prior_closed=$base/control/closed-$prior_hash
+}
+factory_snapshot(){
+ local tag cfg tree entry
+ tag=$(printf '%s' "$base/wb-archive-$1" | sha256sum | cut -d' ' -f1)
+ cfg=/etc/.wb-return-factory-$tag
+ tree=/etc/.wb-return-data-factory-$tag
+ private_dir "$cfg" && private_dir "$tree" || exit 1
+ [ "$(ls -A "$cfg")" = nikki ] && [ "$(ls -A "$tree")" = nikki ] || exit 1
+ [ -f "$cfg/nikki" ] && [ ! -L "$cfg/nikki" ] && [ -d "$tree/nikki" ] && [ ! -L "$tree/nikki" ] || exit 1
+ [ "$(sha256sum "$cfg/nikki" | cut -d' ' -f1)" = 7d67418d19142423553c01f782fe2fdf1a88c1ce79a6cf6f97587c5a8ee659a9 ] || exit 1
+ find "$tree/nikki" -print >"$saved/parked.paths"
+ [ "$(wc -l <"$saved/parked.paths")" -eq 19 ] || exit 1
+ sort "$saved/parked.paths" >"$saved/parked.sorted"
+ ls -idn "$cfg/nikki" "$tree/nikki"
+ while IFS= read -r entry; do
+  [ ! -L "$entry" ] || exit 1
+  if [ -f "$entry" ]; then sha256sum "$entry"; else [ -d "$entry" ] || exit 1; fi
+ done <"$saved/parked.sorted"
+}
+prior_stable(){
+ local stored expected
+ previous_key
+ [ -s "$prior_closed" ] && [ ! -L "$prior_closed" ] || exit 1
+ [ "$(ls -idn "$prior_closed" | awk '{print $1}')" = "$(cat "$saved/prior.inode")" ] || exit 1
+ [ -s "$base/control/retired-$prior" ] && [ ! -L "$base/control/retired-$prior" ] || exit 1
+ [ "$(cat "$base/control/retired-$prior")" = "$prior" ] && [ "$(cat "$base/control/prepared")" = "$id" ] || exit 1
+ [ "$(ls -idn "$base/control/retired-$prior" | awk '{print $1}')" = "$(cat "$saved/retired.inode")" ] || exit 1
+ sha256sum -c "$saved/prior.sha" >/dev/null
+ factory_snapshot "$prior" >"$saved/parked.now"
+ cmp "$saved/parked.before" "$saved/parked.now"
+ stored=$(ls -d "$base"/control/closed-* | sort)
+ expected=$prior_closed
+ if [ "${1:-}" = returned ]; then
+  [ -s "$base/control/closed-$keyhash" ] && [ ! -L "$base/control/closed-$keyhash" ] && [ "$keyhash" != "$prior_hash" ] || exit 1
+  expected=$(printf '%s\n' "$prior_closed" "$base/control/closed-$keyhash" | sort)
+ fi
+ [ "$stored" = "$expected" ]
+}
+keep_journal(){
+ key=$base/wb-keys-$id
+ [ -s "$key/journal.wbk" ] && [ ! -L "$key/journal.wbk" ] || exit 1
+ [ -s "$key/keep-approved" ] && [ ! -L "$key/keep-approved" ] || exit 1
+ [ -s "$base/control/installed.json" ] && [ ! -L "$base/control/installed.json" ] || exit 1
+ jq -se --arg key "$key" --arg sha "$(sha256sum "$key/journal.wbk" | cut -d' ' -f1)" '.==[{key_dir:$key,journal_sha256:$sha}]' "$base/control/installed.json" >/dev/null
+ for marker in active stopping restored starting resuming checking; do
+  [ ! -e "$base/control/$marker.json" ] && [ ! -L "$base/control/$marker.json" ] || exit 1
+ done
+ if [ "$sequence" = 1 ]; then prior_stable; else [ -z "$(ls -d "$base"/control/closed-* 2>/dev/null || true)" ]; fi
+}
+private_dir(){
+ [ -d "$1" ] && [ ! -L "$1" ] && ls -ldn "$1" | awk 'NR==1 && $1=="drwx------" && $3==0 {ok=1} END{exit !ok}'
+}
+link_inode(){
+ ls -ildn "$1" | awk 'NR==1 && $1~/^[1-9][0-9]*$/ && $2~/^l/ && $3==2 && $4==0 {print $1; ok=1} END{exit !ok}'
+}
+keep_boot_links(){
+ held=$base/wb-keys-$id/keep-boot
+ private_dir "$held" || exit 1
+ [ -d "$held/ready" ] && [ ! -L "$held/ready" ] && [ -z "$(ls -A "$held/ready")" ] || exit 1
+ [ "$(ls -A "$held" | sort)" = "$(printf '%s\n' K88wellboard-core K89wellboard S18wellboard S99wellboard-core ready | sort)" ]
+ for link in S18wellboard K89wellboard S99wellboard-core K88wellboard-core; do
+  [ "$(readlink "/etc/rc.d/$link")" = "../init.d/${link#???}" ]
+  [ "$(readlink "$held/$link")" = "../init.d/${link#???}" ]
+  anchor=$(link_inode "$held/$link")
+  [ -n "$anchor" ] && [ "$(link_inode "/etc/rc.d/$link")" = "$anchor" ] || exit 1
+ done
+ if [ "$return_installed" = 1 ]; then
+  [ ! -e /etc/init.d/nikki ] && [ ! -L /etc/init.d/nikki ] || exit 1
+  for name in S99nikki K10nikki; do
+   [ -L "/etc/rc.d/$name" ] && [ "$(readlink "/etc/rc.d/$name")" = ../init.d/nikki ] || exit 1
+  done
+ fi
+ for link in /etc/rc.d/*; do
+  case "${link##*/}" in
+   S18wellboard|K89wellboard|S99wellboard-core|K88wellboard-core) continue;;
+   S99nikki|K10nikki) [ "$return_installed" = 1 ] || exit 1; continue;;
+  esac
+  case "${link##*/}:$(readlink "$link" || :)" in *wellboard*|*nikki*) exit 1;; esac
+ done
+}
+boot_state(){
+ local phase enabled core manager ready cfg loaded wan wan_status rules fw
+ phase=$(cat /var/run/wellboard-net/phase 2>/dev/null || :)
+ case "$phase" in active|pending|guard|rebind) ;; *) phase=absent;; esac
+ enabled=0; core=0; manager=0; ready=0; cfg=0; loaded=0; wan=0; rules=0; fw=0
+ [ "$(uci -q get wellboard.main.enabled)" != 1 ] || enabled=1
+ [ ! -S /var/run/wellboard/core.sock ] || core=1
+ [ ! -S /var/run/wellboard/manager.sock ] || manager=1
+ [ ! -s /var/run/wellboard/manager.ready ] || ready=1
+ [ ! -s /var/run/wellboard/config.yaml ] || cfg=1
+ if [ "$core" = 1 ] && curl -fsS -m 2 --unix-socket /var/run/wellboard/core.sock http://localhost/v0/config 2>/dev/null | jq -e '.revision==1 and .in_flight==[]' >/dev/null; then loaded=1; fi
+ if wan_status=$(ifstatus wan 2>/dev/null) && printf '%s\n' "$wan_status" | jq -e '.up==true' >/dev/null; then wan=1; fi
+ if nft list table inet wellboard >/dev/null 2>&1; then rules=1; fi
+ if nft list chain inet fw4 input 2>/dev/null | grep -Fq 'wellboard:tproxy'; then fw=1; fi
+ echo "ARM WAN boot uptime=$(cut -d. -f1 /proc/uptime) phase=$phase enabled=$enabled core=$core manager=$manager ready=$ready cfg=$cfg loaded=$loaded wan=$wan rules=$rules fw=$fw"
+ ubus -t 3 call service list '{"name":"wellboard-core"}' 2>/dev/null | jq -r '
+  .["wellboard-core"].instances as $s | ["core","manager"][] as $k | $s[$k] as $v |
+  "ARM WAN procd " + $k + " running=" + (($v.running==true)|tostring) + " pid=" + (($v.pid // 0)|numbers|tostring) + " exit=" + (($v.exit_code // -1)|numbers|tostring)' || :
+ logread 2>/dev/null | awk '
+ /manager unavailable: stage=/ {s=$0; sub(/^.*manager unavailable: /,"",s); if(s~/^stage=[a-z-]+ network=[a-z-]+ reason=[a-z0-9-]+( safe-mode=failed)?$/) last=s}
+ /wellboard-core.*crash loop/ {crash++}
+ /wellboard: .*Nikki/ {nikki++}
+ /wellboard: .*plan/ {plan++}
+ /wellboard: .*rule|wellboard: .*route/ {route++}
+ /wellboard: .*mark|wellboard: .*offloading/ {env++}
+ /wellboard: .*migration|unconfirmed startup/ {guard++}
+ /[Oo]ut of memory|oom-kill/ {oom++}
+ END{if(last!="")print "ARM WAN startup " last; print "ARM WAN bootlog crash="crash+0,"nikki="nikki+0,"plan="plan+0,"route="route+0,"env="env+0,"guard="guard+0,"oom="oom+0}' || :
+}
+keep_runtime(){
+ [ -S /var/run/wellboard/manager.sock ] && [ -S /var/run/wellboard/core.sock ] && [ -s /var/run/wellboard/manager.ready ] || return 1
+ [ "$(cat /var/run/wellboard-net/phase)" = active ] || return 1
+ ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -e '
+  .["wellboard-core"].instances | keys==["core","manager"]' >/dev/null || return 1
+ ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -er '
+  .["wellboard-core"].instances | select(.core.running==true and .manager.running==true and .core.pid>1 and .manager.pid>1 and .core.pid!=.manager.pid and
+    .core.command==["/usr/bin/wellboard-core","-d","/var/run/wellboard","-f","/var/run/wellboard/config.yaml"] and .manager.command==["/usr/bin/wellboard","serve"]) | .core.pid,.manager.pid' || return 1
+}
+keep_processes(){
+ set -- $running
+ [ "$#" = 2 ]
+ [ "$(cat /var/run/wellboard/manager.ready)" = "$2" ]
+ [ "/proc/$1/exe" -ef /usr/bin/wellboard-core ] && [ "/proc/$2/exe" -ef /usr/bin/wellboard ] || exit 1
+ [ "/proc/$1/ns/net" -ef /proc/self/ns/net ] && [ "/proc/$2/ns/net" -ef /proc/self/ns/net ] || exit 1
+}
+keep_profile(){
+ step keep_files
+ [ "$(uci get wellboard.main.enabled)" = 1 ] && [ "$(uci get wellboard.core.enabled)" = 1 ] || exit 1
+ [ -z "$(uci -q changes)" ]
+ for pending in /etc/.wellboard-manual-startup-pending /etc/wellboard/.startup-pending; do [ ! -e "$pending" ] && [ ! -L "$pending" ] || exit 1; done
+ [ "$(readlink /usr/bin/wellboard)" = ../libexec/wellboard/profile ]
+ sha256sum -c /mnt/installed.sha >/dev/null
+ [ -x /usr/bin/util-linux-flock ] && [ -x /usr/bin/wellboard-core ] && [ ! -e /etc/init.d/nikki ] || exit 1
+ if pidof mihomo nikki-mihomo >/dev/null; then exit 1; fi
+ for service in nikki wellboard; do
+  ubus -t 3 call service list "{\"name\":\"$service\"}" | jq -e 'all(.[]|.instances[]?; .running!=true)' >/dev/null
+ done
+ step keep_rpc
+ ubus -t 10 wait_for wellboard wellboard.setup
+ ubus -t 5 call wellboard.setup status '{}' | jq -se '.==[{enabled:true,configured:true,manager_running:true,core_running:true,off_verified:false}]' >/dev/null
+ step keep_subscriptions
+ profile=/etc/wellboard/baseline.json
+ jq -e '(.subscriptions[]|select(.name=="south").id) as $s | (.servers[]|select(.subscription_id==$s).id) as $target |
+  (.subscriptions|length)==2 and ([.subscriptions[].name]|sort)==["north","south"] and (.servers|length)==2 and
+  ([.servers[].subscription_id]|sort)==([.subscriptions[].id]|sort) and .rules[0].action.target_id==$target and [.rules[].condition]==[{op:"port",value:"19091"},{op:"port",value:"19094"},{op:"port",value:"443"}] and
+  [.rules[].action.kind]==["SERVER","DIRECT","DIRECT"] and [.rules[].priority]==[1,2,3] and all(.rules[]; .enabled==true) and .default_action.kind=="BLOCK"' "$profile" >/dev/null
+ step keep_private_sources
+ jq -er '.servers[].secret_ref' "$profile" >"$saved/server-refs"
+ [ "$(sort -u "$saved/server-refs" | wc -l)" -eq 2 ]
+ while read -r ref; do
+  case "$ref" in *[!0-9a-f]*|'') exit 1;; esac
+  [ "${#ref}" = 32 ] && [ -s "/etc/wellboard/sources/proxies/$ref" ] && [ ! -L "/etc/wellboard/sources/proxies/$ref" ] || exit 1
+ done <"$saved/server-refs"
+ step keep_profile_journal
+ journal=/etc/wellboard/profiles/journal.json
+ digest=$(jq -er 'select(.Result=="COMMITTED" and .Pending==false and (.History|length)==1 and .History[0].Revision==1)|.History[0].Digest' "$journal")
+ case "$digest" in *[!0-9a-f]*|'') exit 1;; esac
+ [ "${#digest}" = 64 ]
+ [ "$(sha256sum "/etc/wellboard/profiles/$digest" | cut -d' ' -f1)" = "$digest" ]
+ jq -se 'length==2 and .[0]==.[1]' "$profile" "/etc/wellboard/profiles/$digest" >/dev/null
+ # The committed profile object and the compiled Core manifest have different digests.
+ curl -fsS -m 5 --unix-socket /var/run/wellboard/core.sock http://localhost/v0/config | jq -e --arg sha "$(cat /etc/wellboard/trial-core.sha256)" '.revision==1 and .sha256==$sha and .in_flight==[]' >/dev/null
+ step keep_pins
+ jq -e --slurpfile pins /etc/wellboard/trial-sources.json --slurpfile p "$profile" '
+  ($pins|length)==1 and ($p|length)==1 and .History[0].Sources==$pins[0] and
+  ($pins[0]|keys)==[$p[0].rules[0].action.target_id]' "$journal" >/dev/null
+ jq -er '.[]' /etc/wellboard/trial-sources.json >"$saved/source-digests"
+ while read -r hash; do
+  case "$hash" in *[!0-9a-f]*|'') exit 1;; esac
+  [ "${#hash}" = 64 ] && [ "$(sha256sum "/etc/wellboard/profiles/$hash" | cut -d' ' -f1)" = "$hash" ] || exit 1
+ done <"$saved/source-digests"
+}
+keep_fingerprints(){
+ sha256sum /usr/bin/wellboard /usr/bin/wellboard-core /usr/bin/util-linux-flock /etc/init.d/wellboard /etc/init.d/wellboard-core /etc/config/wellboard /etc/config/network /etc/config/dhcp /etc/config/firewall "$base/control/installed.json" "$base/wb-keys-$id/journal.wbk" "$base/wb-keys-$id/keep-approved"
+ find /etc/wellboard -type f | sort | while read -r item; do sha256sum "$item"; done
+}
+apk_manifest(){
+ (
+  cd "$1"
+  find etc/apk lib/apk/db -print >"$saved/apk.paths"
+  sort "$saved/apk.paths" >"$saved/apk.sorted"
+  while IFS= read -r item; do
+   [ ! -L "$item" ] || exit 1
+   ls -ldn "$item" | awk 'NR==1 {print $1, $3, $4, $NF} END{exit NR!=1}'
+   if [ -f "$item" ]; then sha256sum "$item"; else [ -d "$item" ] || exit 1; fi
+  done <"$saved/apk.sorted"
+ )
+}
+return_mounts(){
+ awk -v saved="$saved/apk" '
+ function has(opt, flag) {return index("," opt ",", "," flag ",")!=0}
+ $5=="/" && $(NF-2)=="ext4" {root=$3}
+ $5=="/mnt" && $(NF-2)=="ext4" && $(NF-1)=="/dev/vda" && has($6,"ro") && has($NF,"ro") {kit=$3}
+ $5=="/etc/apk" {e++; if ($4==saved "/etc/apk" && has($6,"rw")) etc=$3}
+ $5=="/lib/apk/db" {d++; if ($4==saved "/lib/apk/db" && has($6,"rw")) db=$3}
+ $5=="/root/wb-old" {o++; if ($4=="/kit" && has($6,"ro")) old=$3}
+ $5=="/root/wb-new" {n++; if ($4=="/new" && has($6,"ro")) new=$3}
+ END {exit !(e==1 && d==1 && o==1 && n==1 && root!="" && kit!="" && root==etc && root==db && kit==old && kit==new)}
+ ' /proc/self/mountinfo
+}
+legacy_snapshot(){
+ local item target
+ snapshot
+ sha256sum /usr/bin/wellboard-core /etc/init.d/wellboard-core /etc/wellboard/state.json /etc/config/network /etc/config/dhcp /etc/config/firewall
+ for item in /etc/rc.d/*; do
+  target=$(readlink "$item" || :)
+  case "${item##*/}:$target" in *wellboard*|*nikki*) [ -n "$target" ] || exit 1; printf '%s %s\n' "$item" "$target";; esac
+ done
+}
+legacy_services(){
+ local wb nk mihomo path
+ step legacy_manager >&2
+ wb=$(ubus -t 3 call service list '{"name":"wellboard"}' | jq -er '
+  .wellboard.instances | select(keys==["wellboard"]) | .wellboard |
+  select(.running and .pid>1 and .command==["/usr/bin/wellboard","serve"]) | .pid')
+ step legacy_nikki >&2
+ nk=$(ubus -t 3 call service list '{"name":"nikki"}' | jq -er '
+  .nikki.instances | select(keys==["nikki"]) | .nikki |
+  select(.running and .pid>1 and .command[0:2]==["/bin/sh","-c"] and (.command[2]|startswith("/usr/bin/mihomo -d "))) | .pid')
+ step legacy_pids >&2
+ mihomo=$(pidof mihomo)
+ [ "$(pidof wellboard)" = "$wb" ] && [ "/proc/$wb/exe" -ef /usr/bin/wellboard ] && [ "/proc/$mihomo/exe" -ef /usr/libexec/mihomo ] || exit 1
+ [ "$nk" = "$mihomo" ] || [ "$(awk '$1=="PPid:" {print $2}' "/proc/$mihomo/status")" = "$nk" ] || exit 1
+ step legacy_core_off >&2
+ ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -e 'all(.[]|.instances[]?; .running!=true)' >/dev/null
+ if pidof wellboard-core >/dev/null; then exit 1; fi
+ step legacy_sockets >&2
+ [ -S /var/run/wellboard/manager.sock ] && [ ! -L /var/run/wellboard/manager.sock ] || exit 1
+ for path in /var/run/wellboard/core.sock /var/run/wellboard/manager.ready; do
+  [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "ARM WAN residual runtime entry ${path##*/}" >&2; exit 1; }
+ done
+ awk '$8=="/var/run/wellboard/core.sock" || $8=="/tmp/run/wellboard/core.sock" {bad=1} END{exit bad+0}' /proc/net/unix
+ step legacy_policy >&2
+ [ "$(uci get nikki.config.enabled)" = 1 ] && [ "$(uci get nikki.config.core_only)" = 1 ] && [ "$(uci get nikki.config.profile)" = file:trial.yaml ] || exit 1
+ printf '%s\n' 'wellboard:wellboard' 'nikki:nikki:core-only' 'wellboard-core:inactive'
+}
+return_compare(){
+ if ! cmp -s "$1" "$2"; then
+  awk 'NR==FNR {before[NR]=$0; n=NR; next}
+       {if ((FNR>n || before[FNR]!=$0) && !first) first=FNR; m=FNR}
+       END{if (!first && n>m) first=m+1; print "ARM WAN return mismatch first=" first+0,"before=" n+0,"after=" m+0}' "$1" "$2" >&2
+  exit 1
+ fi
+}
+keep_apk_matches(){
+ apk_manifest "$saved/apk" >"$saved/apk.saved"
+ cmp "$saved/apk.sha" "$saved/apk.saved"
+ apk_manifest / >"$saved/apk.bound"
+ cmp "$saved/apk.sha" "$saved/apk.bound"
+ cmp "$saved/candidate.db" /lib/apk/db/installed
+ cmp "$saved/candidate.world" /etc/apk/world
+ cmp "$saved/candidate.arch" /etc/apk/arch
+}
+return_guard_snapshot(){
+ nft -t -s list ruleset
+ ip -j rule show
+ ip -4 -j route show table all
+ ip -6 -j route show table all
+ find "$base" /etc/wellboard /etc/rc.d -print >"$saved/guard.paths"
+ sort "$saved/guard.paths" >"$saved/guard.sorted"
+ while IFS= read -r item; do
+  ls -ildn "$item"
+  if [ -L "$item" ]; then readlink "$item"; elif [ -f "$item" ]; then sha256sum "$item"; fi
+ done <"$saved/guard.sorted"
+}
+if [ "${1:-}" = return-installed ]; then
+ [ "$#" = 1 ] && [ "$return_installed" = 1 ] && private_dir "$saved" && private_dir "$saved/apk" || exit 1
+ umask 077
+ step return_fixtures
+ id=$(cat "$saved/id"); [ "${#id}" = 32 ]; case "$id" in *[!0-9a-f]*) exit 1;; esac
+ boot_id=$(cat /proc/sys/kernel/random/boot_id)
+ [ "$boot_id" != "$(cat "$saved/boot_id")" ] && [ "$boot_id" = "$(cat "$saved/verified-boot")" ] || exit 1
+ awk '$5=="/etc/apk" || $5=="/lib/apk/db" || $5=="/root/wb-old" || $5=="/root/wb-new" {bad=1} END{exit bad}' /proc/self/mountinfo
+ [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] || exit 1
+ running=$(keep_runtime)
+ keep_processes
+ keep_journal
+ keep_boot_links
+ keep_fingerprints >"$saved/return-candidate.sha"
+ cmp "$saved/live.sha" "$saved/return-candidate.sha"
+ apk_manifest "$saved/apk" >"$saved/apk.saved"
+ cmp "$saved/apk.sha" "$saved/apk.saved"
+ for dir in /root/wb-old /root/wb-new; do
+  private_dir "$dir" && [ -z "$(ls -A "$dir")" ] || exit 1
+ done
+ mount -o bind "$saved/apk/etc/apk" /etc/apk
+ mount -o bind "$saved/apk/lib/apk/db" /lib/apk/db
+ mount -o bind /mnt/kit /root/wb-old
+ mount -o bind /mnt/new /root/wb-new
+ return_mounts
+ keep_apk_matches
+ [ "$(keep_runtime)" = "$running" ]
+ keep_processes
+ echo ARM_RETURN_FIXTURES_OK
+ step return_consent
+ installed=$base/control/installed.json
+ cp "$installed" "$saved/installed-marker"
+ exec 8<"$installed"
+ return_guard_snapshot >"$saved/guard.before"
+ candidate_start=$(for pid in $running; do awk '$22~/^[1-9][0-9]*$/ {print $22; ok=1} END{exit !ok}' "/proc/$pid/stat" || exit 1; done)
+ other=00000000000000000000000000000000
+ if [ "$id" = "$other" ]; then other=11111111111111111111111111111111; fi
+ status=0
+ /mnt/confirm-profile migrate-manual-return-installed "$id" 192.168.1.1 "--confirm-return-to-nikki=$other" >"$saved/refused.json" 2>"$saved/refused.err" || status=$?
+ [ "$status" = 1 ] && [ ! -s "$saved/refused.err" ] || exit 1
+ jq -se '.==[{error:"invalid",return_verified:false,install_authorized:false}]' "$saved/refused.json" >/dev/null
+ [ "$installed" -ef "/proc/$$/fd/8" ] && cmp "$installed" "$saved/installed-marker" || exit 1
+ [ "$(keep_runtime)" = "$running" ]
+ keep_processes
+ [ "$(for pid in $running; do awk '{print $22}' "/proc/$pid/stat"; done)" = "$candidate_start" ]
+ keep_profile
+ keep_journal
+ keep_boot_links
+ keep_fingerprints >"$saved/return-candidate.sha"
+ cmp "$saved/live.sha" "$saved/return-candidate.sha"
+ keep_apk_matches
+ return_mounts
+ return_guard_snapshot >"$saved/guard.after"
+ cmp "$saved/guard.before" "$saved/guard.after"
+ echo ARM_RETURN_CONSENT_REFUSED
+ step return_command
+ if ! sh /mnt/internet.sh return-installed "$id"; then
+  for path in /var/run/wellboard /var/run/wellboard/core.sock /var/run/wellboard/manager.ready; do
+   if [ -e "$path" ] || [ -L "$path" ]; then
+    ls -ldn "$path" | awk -v name="${path##*/}" 'NR==1 {print "ARM WAN return runtime " name,"mode=" $1,"links=" $2,"owner=" $3}'
+   fi
+  done
+  exit 1
+ fi
+ step return_snapshot
+ legacy_snapshot >"$saved/returned.sha"
+ step return_file_hashes
+ return_compare "$saved/before.sha" "$saved/returned.sha"
+ step return_fw4
+ nft -s list table inet fw4 >"$saved/fw.returned"
+ return_compare "$saved/fw.before" "$saved/fw.returned"
+ step return_egress
+ nft -s list table inet wbqa_egress >"$saved/egress.returned"
+ return_compare "$saved/egress" "$saved/egress.returned"
+ step return_services
+ legacy_services >"$saved/services.returned"
+ step return_service_plan
+ return_compare "$saved/services.before" "$saved/services.returned"
+ step return_uci
+ uci -q changes >"$saved/uci.pending"
+ [ ! -s "$saved/uci.pending" ]
+ step return_pending
+ for pending in /usr/bin/util-linux-flock /etc/wellboard/baseline.json /etc/.wellboard-manual-startup-pending /etc/wellboard/.startup-pending; do
+  [ ! -e "$pending" ] && [ ! -L "$pending" ] || { echo "ARM WAN residual file ${pending##*/}"; exit 1; }
+ done
+ step return_bridges
+ [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] && [ "$(ls -A /sys/class/net/wb-wan/brif)" = eth0 ] || exit 1
+ step return_interfaces
+ ip -j link show | jq -e 'map(.ifname)|sort==["eth0","lo","wb-lan","wb-wan"]' >/dev/null
+ step return_mounts
+ return_mounts
+ echo ARM_RETURN_RESTORED
+ step return_markers
+ for marker in installed active stopping restored starting resuming checking; do
+  [ ! -e "$base/control/$marker.json" ] && [ ! -L "$base/control/$marker.json" ] || exit 1
+ done
+ step return_directories
+ for dir in "$base/wb-slot-$id" "$base/wb-scratch-$id"; do
+  private_dir "$dir" && [ -z "$(ls -A "$dir")" ] || exit 1
+ done
+ step return_closed
+ keyhash=$(printf '%s' "$base/wb-keys-$id" | sha256sum | cut -d' ' -f1)
+ if [ "$sequence" = 1 ]; then
+  step return_factories
+  prior_stable returned
+  factory_snapshot "$id" >"$saved/parked.second"
+  [ ! -e /etc/.wb-return-factory ] && [ ! -L /etc/.wb-return-factory ] && [ ! -e /etc/.wb-return-data-factory ] && [ ! -L /etc/.wb-return-data-factory ] || exit 1
+  set -- "$base/control/closed-$keyhash"
+ else
+  set -- "$base"/control/closed-*
+  [ "$#" = 1 ] && [ "$1" = "$base/control/closed-$keyhash" ] && [ -s "$1" ] && [ ! -L "$1" ] || exit 1
+ fi
+ step return_closed_inode
+ [ "$1" -ef "/proc/$$/fd/8" ]
+ return_compare "$1" "$saved/installed-marker"
+ exec 8<&-
+ echo ARM_RETURN_CLOSED
+ echo ARM_RETURN_PASS
+ exit 0
+fi
+if [ "${1:-}" = verify-boot ]; then
+ [ "$#" = 1 ] && [ "$keep" = 1 ] && private_dir "$saved" || exit 1
+ umask 077
+ step keep_reboot
+ id=$(cat "$saved/id"); [ "${#id}" = 32 ]; case "$id" in *[!0-9a-f]*) exit 1;; esac
+ [ -s "$saved/boot_id" ] && [ "$(cat /proc/sys/kernel/random/boot_id)" != "$(cat "$saved/boot_id")" ] || exit 1
+ awk '$5=="/etc/apk" || $5=="/lib/apk/db" || $5=="/root/wb-old" || $5=="/root/wb-new" {exit 1}' /proc/self/mountinfo
+ echo ARM_KEEP_REBOOTED
+ sh /mnt/internet.sh boot-egress
+ nft -s list table inet wbqa_egress >"$saved/egress.reboot"
+ cmp "$saved/egress" "$saved/egress.reboot"
+ step keep_services
+ for i in $(seq 1 150); do
+  if running=$(keep_runtime 2>/dev/null); then break; fi
+  case "$i" in 1|20|45|90|120) boot_state;; esac
+  sleep 1
+ done
+ if ! running=$(keep_runtime); then
+  boot_state
+  step keep_startup_failure
+  for path in /etc/rc.d/S18wellboard /etc/rc.d/S99wellboard-core /var/run/wellboard-net/current /var/run/wellboard/config.yaml.new /tmp/dhcp.leases /usr/bin/util-linux-flock /sbin/ip /sys/module/nft_tproxy /sys/module/nft_socket; do
+   if [ -e "$path" ]; then found=1; else found=0; fi
+   echo "ARM WAN boot-file ${path##*/} present=$found"
+  done
+  scratch=$(mktemp -d /tmp/wb-net-check.XXXXXX)
+  rc=0
+  WB_RUN="$scratch" /usr/share/wellboard/network check /etc/wellboard/network.json >"$saved/check-out" 2>"$saved/check-err" || rc=$?
+  echo "ARM WAN network-check rc=$rc"
+  awk '/^wellboard: / {print "ARM WAN check-code " $2}' "$saved/check-err" | awk '$4~/^(internal|listener|foreign|WAN|unexpected|shared|offloading|migration|Nikki|unknown|unreviewed|missing|disable|conflict|cannot|mesh|invalid)$/ {print}'
+  exit 1
+ fi
+ step keep_procd_identity
+ [ "$(echo "$running" | wc -l)" -eq 2 ]
+ keep_processes
+ keep_profile
+ keep_journal
+ keep_boot_links
+ keep_fingerprints >"$saved/reboot.sha"
+ cmp "$saved/live.sha" "$saved/reboot.sha"
+ echo ARM_KEEP_SERVICES_OK
+ step keep_boot_paths
+ sh /mnt/internet.sh verify-boot "$id"
+ [ "$(keep_runtime)" = "$running" ]
+ keep_profile
+ keep_journal
+ keep_boot_links
+ keep_fingerprints >"$saved/reboot.sha"
+ cmp "$saved/live.sha" "$saved/reboot.sha"
+ nft -s list table inet wbqa_egress >"$saved/egress.reboot"
+ cmp "$saved/egress" "$saved/egress.reboot"
+ if [ "$return_installed" = 1 ]; then
+  cat /proc/sys/kernel/random/boot_id >"$saved/verified-boot"
+ fi
+ echo ARM_KEEP_BOOT_PASS
+ exit 0
+fi
+[ "$#" = 0 ]
+[ "$(cat /etc/apk/arch)" = aarch64_generic ]
+[ ! -e "$base" ]
+[ "$(df -k / | awk 'END{print $4}')" -ge 260000 ]
+[ -x /mnt/profile ]
+helper=/mnt/profile
+fail_vpn=0
+if [ -e /mnt/fail-vpn-exit ] || [ -L /mnt/fail-vpn-exit ]; then
+ [ "$online" = 0 ] && [ -f /mnt/fail-vpn-exit ] && [ ! -s /mnt/fail-vpn-exit ] && [ ! -L /mnt/fail-vpn-exit ] || exit 1
+ [ -f /mnt/watch-process ] && [ ! -L /mnt/watch-process ] && [ -x /mnt/confirm-profile ] && [ -x /mnt/combined ] || exit 1
+ for flag in kill-active trial-cli keep-cli return-installed fail-active-lan installer-preflight-only; do
+  [ ! -e "/mnt/$flag" ] && [ ! -L "/mnt/$flag" ] || exit 1
+ done
+ helper=/mnt/confirm-profile
+ fail_vpn=1
+fi
+if [ -e /mnt/fail-active-lan ] || [ -L /mnt/fail-active-lan ]; then
+ [ -f /mnt/fail-active-lan ] && [ ! -L /mnt/fail-active-lan ] && [ -f /mnt/trial-cli ] && [ ! -e /mnt/kill-active ] || exit 1
+fi
+if [ -f /mnt/trial-cli ]; then
+ [ "$online" = 1 ] && [ -f /mnt/internet-swap ] && [ ! -e /mnt/combined ] && [ -x /mnt/confirm-profile ] || exit 1
+ [ ! -e /mnt/installer-preflight-only ] && [ ! -e /mnt/watch-process ] || exit 1
+ [ ! -e /mnt/kill-active ] || { [ -f /mnt/kill-active ] && [ ! -L /mnt/kill-active ]; } || exit 1
+ helper=/mnt/confirm-profile
+elif [ -f /mnt/installer-preflight-only ]; then
+ [ "$online" = 0 ] && [ ! -e /mnt/kill-active ] && [ ! -e /mnt/combined ] || exit 1
+ [ -x /mnt/check-installer.sh ]
+else
+ [ -x /mnt/combined ]
+fi
+[ ! -e /usr/bin/util-linux-flock ]
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+step dependencies
+cd /mnt
+printf '%s\n' aarch64_generic aarch64_cortex-a53 >/etc/apk/arch
+apk --no-progress --no-cache --repositories-file /dev/null --no-network --allow-untrusted add deps/lib*.apk deps/ip-*.apk deps/curl-*.apk deps/jq-*.apk deps/kmod-*.apk
+if [ "$online" = 1 ]; then
+ step wan_prepare
+ sh /mnt/internet.sh prepare
+else
+ ip -j link show | jq -e 'map(.ifname)==["lo"]' >/dev/null
+fi
+for module in nft_socket nft_tproxy; do [ -d /sys/module/$module ];done
+step wait_netifd
+ubus -t 45 wait_for network network.interface
+for i in $(seq 1 32); do
+ if nft list chain inet fw4 prerouting >/dev/null 2>&1; then break; fi
+ sleep 1
+done
+nft list chain inet fw4 prerouting >/dev/null
+step topology
+uci -q delete network.wan6 || :
+uci -q delete network.wan || :
+uci -q delete network.lan || :
+uci -q delete network.globals.ula_prefix || :
+if [ "$online" = 1 ]; then
+ while uci -q get 'network.@device[0]' >/dev/null; do uci delete 'network.@device[0]'; done
+fi
+for link in lan wan;do
+ step "configure_$link"
+ uci set network.test_$link=device
+ uci set network.test_$link.name=wb-$link
+ uci set network.test_$link.type=bridge
+ uci set network.test_$link.bridge_empty=1
+ uci set network.$link=interface
+ uci set network.$link.device=wb-$link
+ uci set network.$link.proto=static
+ uci set network.$link.netmask=255.255.255.0
+ uci set network.$link.force_link=1
+done
+if [ "$online" = 1 ]; then
+ uci set network.lan.ipaddr=192.168.1.1
+ uci add_list network.test_wan.ports=eth0
+ uci set network.wan.gateway=198.51.100.1
+ uci add_list network.wan.dns=198.51.100.3
+ uci set dhcp.lan.ignore=1
+ uci commit dhcp
+else
+ uci set network.lan.ipaddr=192.0.2.1
+fi
+uci set network.wan.ipaddr=198.51.100.2
+step network_commit
+uci commit network
+step network_reload
+/etc/init.d/network reload
+step network_up
+ready(){
+ [ "$(ifstatus wan | jsonfilter -e '@.up')" = true ] && [ "$(ifstatus lan | jsonfilter -e '@.up')" = true ] || return 1
+ nft -s list table inet fw4 >/tmp/fw.check || return 1
+ grep -Fq 'iifname "wb-lan" jump input_lan' /tmp/fw.check && grep -Fq 'iifname "wb-wan" jump input_wan' /tmp/fw.check
+}
+for i in $(seq 1 25);do ready && break;sleep 1;done
+if ! ready; then
+ echo "ARM_SWAP_ERROR=network_ready lan=$(ifstatus lan | jsonfilter -e '@.up') wan=$(ifstatus wan | jsonfilter -e '@.up')"
+ exit 1
+fi
+step default_route
+if [ "$online" = 1 ]; then
+ step wan_dns
+ /etc/init.d/dnsmasq restart
+ if [ -f /mnt/internet-preflight-only ]; then
+  step wan_preflight
+  sh /mnt/internet.sh preflight
+  echo ARM_WAN_PREFLIGHT_PASS
+  exit 0
+ fi
+else
+ ip route add default via 198.51.100.1 dev wb-wan
+fi
+step indexed_apk
+mkdir -m 700 /tmp/arm
+op(){ apk --root /tmp/arm --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null --allow-untrusted --no-scripts --no-commit-hooks --no-progress --no-logfile "$@"; }
+op add --initdb /mnt/platform.apk /mnt/dummy.apk
+op -X /mnt/kit/packages.adb add nikki luci-app-nikki luci-i18n-nikki-ru mihomo-alpha
+mount -o bind /tmp/arm/etc/apk /etc/apk
+mount -o bind /tmp/arm/lib/apk/db /lib/apk/db
+awk '$2=="/etc/apk" || $2=="/lib/apk/db" {if ($4~/^rw,/)n++}END{exit n!=2}' /proc/mounts
+awk '
+ $5=="/tmp" {tmp=$3}
+ $5=="/etc/apk" && $4=="/arm/etc/apk" {etc=$3; e++}
+ $5=="/lib/apk/db" && $4=="/arm/lib/apk/db" {db=$3; b++}
+ END {exit !(e==1 && b==1 && tmp!="" && tmp==etc && tmp==db)}
+' /proc/self/mountinfo
+[ "$(cat /etc/apk/arch)" = aarch64_cortex-a53 ]
+(cd /tmp/arm; find etc usr www -type f ! -path 'etc/apk/*' ! -path usr/bin/mihomo >/tmp/copy-list)
+while read -r item; do
+ [ ! -e "/$item" ] && [ ! -L "/$item" ] || { echo "collision $item"; exit 1; }
+ mkdir -p "/$(dirname "$item")"; cp -p "/tmp/arm/$item" "/$item"
+done </tmp/copy-list
+[ ! -e /usr/bin/mihomo ] && [ ! -L /usr/bin/mihomo ] || exit 1
+[ -x /usr/libexec/mihomo ]
+ln -s ../libexec/mihomo /usr/bin/mihomo
+[ "$(readlink -f /usr/bin/mihomo)" = /usr/libexec/mihomo ]
+[ "$(sha256sum /usr/libexec/mihomo | cut -d' ' -f1)" = d64c8634a9fcc6630a5216cb9509a73b33ac286ade97a2c3f6a681e1800aab60 ]
+step legacy
+cd /
+mkdir -p /etc/nikki/run /etc/nikki/subscriptions /etc/nikki/profiles /etc/crontabs
+mkdir -m 700 /etc/wellboard /tmp/exit
+touch /etc/crontabs/root
+chmod 750 /root
+mkdir -m 700 /root/wb-old /root/wb-new /root/wb-program
+mount -o bind /mnt/kit /root/wb-old
+mount -o bind /mnt/new /root/wb-new
+cp /mnt/program.tar /mnt/controller.tar /root/wb-program/
+chmod 600 /root/wb-program/*.tar
+tar -xf /mnt/program.tar -C /;tar -xf /mnt/controller.tar -C /
+psha=$(sha256sum /mnt/program.tar | cut -d' ' -f1);csha=$(sha256sum /mnt/controller.tar | cut -d' ' -f1)
+printf '%s\n' '{"version":3,"sources":[]}' >/etc/wellboard/state.json
+printf "config wellboard 'main'\n option enabled '0'\n" >/etc/config/wellboard
+printf "config nikki 'config'\n option enabled '1'\n option profile 'file:trial.yaml'\n option core_only '1'\nconfig proxy 'proxy'\n option enabled '0'\n" >/etc/config/nikki
+for section in north south;do
+ printf "config subscription '%s'\n option name '%s'\n option url 'https://%s.example.invalid/feed'\n" "$section" "$section" "$section" >>/etc/config/nikki
+ port=19093;[ "$section" = north ] || port=19092
+ printf 'proxies:\n  - {name: test-exit, type: ss, server: 127.0.0.1, port: %s, cipher: aes-128-gcm, password: lab-only-%s}\n' "$port" "$port" >"/etc/nikki/subscriptions/$section.yaml"
+done
+cp /etc/config/nikki /etc/config/nikki.apk-new
+chmod 600 /etc/config/nikki /etc/config/nikki.apk-new
+profile=/etc/nikki/profiles/trial.yaml
+cp /etc/nikki/subscriptions/south.yaml "$profile"
+printf 'mixed-port: 17890\nallow-lan: false\nmode: rule\nlog-level: warning\nrules:\n  - DST-PORT,19091,test-exit\n  - DST-PORT,19094,DIRECT\n' >>"$profile"
+if [ "$online" = 1 ]; then printf '  - DST-PORT,443,DIRECT\n' >>"$profile"; fi
+printf '  - MATCH,REJECT\n' >>"$profile"
+cp "$profile" /etc/nikki/run/config.yaml
+chmod 600 /etc/nikki/run/config.yaml
+printf 'mode: rule\nlog-level: warning\nlisteners:\n  - {name: test-in, type: shadowsocks, listen: 127.0.0.1, port: 19092, cipher: aes-128-gcm, password: lab-only-19092, udp: false}\nrules: ["MATCH,DIRECT"]\n' >/tmp/exit/config.yaml
+cp /usr/libexec/mihomo /tmp/wbexit;chmod 700 /tmp/wbexit
+if [ "$keep" = 1 ]; then
+ printf 'dns:\n  enable: true\n  ipv6: false\n  nameserver: [198.51.100.3]\n' >>/tmp/exit/config.yaml
+fi
+if [ "$return_installed" = 1 ]; then
+ step legacy_boot_links
+ for name in S99nikki K10nikki; do [ ! -e "/etc/rc.d/$name" ] && [ ! -L "/etc/rc.d/$name" ] || exit 1; done
+ /etc/init.d/nikki enable
+ for name in S99nikki K10nikki; do [ "$(readlink "/etc/rc.d/$name")" = ../init.d/nikki ] || exit 1; done
+fi
+/etc/init.d/wellboard start
+/etc/init.d/nikki start
+for i in $(seq 1 35); do
+ if [ -S /var/run/wellboard/manager.sock ] && [ "$(pids | wc -l)" = 3 ]; then break; fi
+ sleep 1
+done
+[ -S /var/run/wellboard/manager.sock ]
+initial=$(pids); [ "$(echo "$initial" | wc -l)" = 3 ]
+sleep 2
+[ "$(pids)" = "$initial" ]
+[ ! -e /usr/bin/util-linux-flock ]
+[ "$(readlink /usr/bin/flock)" = ../../bin/busybox ]
+step before
+if [ -f /mnt/trial-cli ]; then
+ [ ! -e /mnt/combined ]
+elif [ "$online" = 1 ]; then
+ sh /mnt/internet.sh legacy
+else
+ sh /mnt/check-recovered.sh router
+ sh /mnt/check-recovered.sh lan
+fi
+[ "$(pids)" = "$initial" ]
+echo ARM_SWAP_LEGACY_READY
+snapshot >/tmp/arm-before
+nft -s list table inet fw4 >/tmp/fw-before
+if [ -f /mnt/installer-preflight-only ]; then
+ step installer_guard
+ sh /mnt/check-installer.sh
+ [ "$(pids)" = "$initial" ]
+ [ ! -e "$base" ]
+ snapshot >/tmp/arm-guarded; cmp /tmp/arm-before /tmp/arm-guarded
+ nft -s list table inet fw4 >/tmp/fw-guarded; cmp /tmp/fw-before /tmp/fw-guarded
+fi
+step backup
+first=$("$helper" migrate-manual-backup) || { echo "backup failed";exit 1; }
+id=$(echo "$first" | jsonfilter -e '@.backup_id'); [ ${#id} = 32 ]
+printf '%s' "$first" | jq -e '.restore_verified==true and .install_authorized==false and .uci_files==3 and .data_files>=3' >/dev/null
+[ -s "$base/wb-archive-$id/data.wbk" ] && [ -s "$base/wb-archive-$id/uci.wbk" ] && [ -s "$base/wb-keys-$id/services.wbk" ] || exit 1
+[ "$(pids)" = "$initial" ]
+step preflight
+reply=$("$helper" migrate-manual-install-preflight "$id" /root/wb-program "$psha" "$csha" /root/wb-old /root/wb-new) || { echo "$reply" | jsonfilter -e '@.error'; exit 1; }
+printf '%s' "$reply" | jq -e '.inventory_only==true and .install_authorized==false' >/dev/null
+[ "$(pids)" = "$initial" ]; [ ! -e "$base/control/active.json" ]
+if [ -f /mnt/trial-cli ]; then
+ step trial_prepared
+ printf '%s' "$reply" | jq -e --arg id "$id" '.backup_id==$id' >/dev/null
+ prepared(){
+  [ "$(pids)" = "$initial" ]
+  [ "$(cat "$base/control/prepared")" = "$id" ]
+  [ "$(ls -A "$base/control")" = prepared ]
+  for item in "$base/wb-keys-$id/journal.wbk" "$base/wb-receipt-$id";do [ ! -e "$item" ] && [ ! -L "$item" ] || exit 1;done
+  for dir in "$base/wb-slot-$id" "$base/wb-scratch-$id";do
+   [ -d "$dir" ] && [ ! -L "$dir" ] && [ -z "$(ls -A "$dir")" ] || exit 1
+  done
+  snapshot >/tmp/arm-guarded;cmp /tmp/arm-before /tmp/arm-guarded
+  nft -s list table inet fw4 >/tmp/fw-guarded;cmp /tmp/fw-before /tmp/fw-guarded
+  [ -z "$(ip netns list)" ]
+ }
+ prepared
+ echo ARM_TRIAL_PREPARED
+ step trial_consent
+ status=0
+ if [ "$keep" = 1 ]; then command=migrate-manual-install; else command=migrate-manual-trial; fi
+ "$helper" "$command" "$id" /root/wb-program "$psha" "$csha" /root/wb-old /root/wb-new 192.168.1.1 >/tmp/arm-refused 2>/tmp/arm-err || status=$?
+ [ "$status" = 1 ] && [ ! -s /tmp/arm-err ] || exit 1
+ jq -se --argjson keep "$keep" '.[0] as $got | {error:"invalid",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false} | if $keep==1 then .+{installed:false} else . end | .==$got' /tmp/arm-refused >/dev/null
+ jq -se 'length==1' /tmp/arm-refused >/dev/null
+ prepared
+ echo ARM_TRIAL_CONSENT_REFUSED
+ step trial_blocked
+ sh /mnt/internet.sh trial-blocked "$id" "$psha" "$csha"
+ prepared
+ echo ARM_TRIAL_UNTOUCHED
+ step trial_run
+ if [ "$keep" = 1 ]; then
+  umask 077
+  mkdir -m 700 "$saved"
+  if [ "$sequence" = 1 ]; then
+   step prior_snapshot
+   legacy_snapshot >"$saved/first-before"
+   legacy_services >"$saved/services.before"
+   ls -idn "$base/control/prepared" | awk '{print $1}' >"$saved/retired.inode"
+   step prior_trial
+   sh /mnt/internet.sh trial-first "$id" "$psha" "$csha"
+   step prior_restored
+   new=$(pids); [ "$new" != "$initial" ] && [ "$(echo "$new" | wc -l)" = 3 ] || exit 1
+   [ -S /var/run/wellboard/manager.sock ] && [ ! -e /usr/bin/util-linux-flock ] && [ ! -e /etc/wellboard/baseline.json ] || exit 1
+   [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] || exit 1
+   if pidof wellboard-core >/dev/null; then exit 1; fi
+   for item in /var/run/wellboard/core.sock /var/run/wellboard/manager.ready; do
+    if [ -e "$item" ] || [ -L "$item" ]; then
+     ls -ldn "$item" | awk -v file="${item##*/}" '{print "ARM WAN trial residual "file,"mode="$1,"links="$2,"owner="$3}'
+    fi
+   done
+   legacy_snapshot >"$saved/first-after"
+   return_compare "$saved/first-before" "$saved/first-after"
+   nft -s list table inet fw4 >"$saved/first-fw"
+   return_compare /tmp/fw-before "$saved/first-fw"
+   for marker in active stopping restored starting resuming checking installed; do
+    [ ! -e "$base/control/$marker.json" ] && [ ! -L "$base/control/$marker.json" ] || exit 1
+   done
+   for dir in "$base/wb-slot-$id" "$base/wb-scratch-$id"; do private_dir "$dir" && [ -z "$(ls -A "$dir")" ] || exit 1; done
+   prior=$id
+   printf '%s\n' "$prior" >"$saved/prior"
+   oldkey=$base/wb-keys-$prior
+   prior_hash=$(printf '%s' "$oldkey" | sha256sum | cut -d' ' -f1)
+   prior_closed=$base/control/closed-$prior_hash
+   [ "$(ls -d "$base"/control/closed-*)" = "$prior_closed" ] && [ -s "$prior_closed" ] && [ ! -L "$prior_closed" ] || exit 1
+   jq -se --arg key "$oldkey" --arg sha "$(sha256sum "$oldkey/journal.wbk" | cut -d' ' -f1)" '.==[{key_dir:$key,journal_sha256:$sha}]' "$prior_closed" >/dev/null
+   ls -idn "$prior_closed" | awk '{print $1}' >"$saved/prior.inode"
+   sha256sum "$prior_closed" "$oldkey/journal.wbk" "$oldkey/services.wbk" "$base/wb-archive-$prior/data.wbk" "$base/wb-archive-$prior/uci.wbk" >"$saved/prior.sha"
+   [ "$(pids)" = "$new" ]
+   step prior_factory
+   factory_snapshot "$prior" >"$saved/parked.before"
+   echo ARM_PRIOR_CLOSED
+   step next_backup
+   initial=$new
+   second=$("$helper" migrate-manual-backup) || { echo 'backup failed after return'; exit 1; }
+   id=$(echo "$second" | jsonfilter -e '@.backup_id'); [ "${#id}" = 32 ] && [ "$id" != "$prior" ] || exit 1
+   case "$id" in *[!0-9a-f]*) exit 1;; esac
+   printf '%s' "$second" | jq -e '.restore_verified==true and .install_authorized==false and .uci_files==3 and .data_files>=3' >/dev/null
+   prior_stable
+   [ "$(pids)" = "$initial" ]
+   echo ARM_PRIOR_RETIRED
+   step next_preflight
+   reply=$("$helper" migrate-manual-install-preflight "$id" /root/wb-program "$psha" "$csha" /root/wb-old /root/wb-new) || { echo "$reply" | jsonfilter -e '@.error'; exit 1; }
+   printf '%s' "$reply" | jq -se --arg id "$id" '.==[{backup_id:$id,inventory_only:true,install_authorized:false}]' >/dev/null
+   [ "$(pids)" = "$initial" ]
+   prior_stable
+   echo ARM_NEXT_PREPARED
+  fi
+  printf '%s\n' "$id" >"$saved/id"
+  read -r boot_id </proc/sys/kernel/random/boot_id
+  [ "${#boot_id}" = 36 ]
+  printf '%s\n' "$boot_id" >"$saved/boot_id"
+  nft -s list table inet wbqa_egress >"$saved/egress"
+  if [ "$return_installed" = 1 ]; then
+   legacy_snapshot >"$saved/before.sha"
+   cp /tmp/fw-before "$saved/fw.before"
+   if [ "$sequence" = 1 ]; then
+    return_compare "$saved/first-before" "$saved/before.sha"
+    prior_stable
+   else
+    legacy_services >"$saved/services.before"
+   fi
+   [ "$(pids)" = "$initial" ]
+  fi
+  step keep_apk_preview
+  preview=$(mktemp -d /tmp/wb-keep-db.XXXXXX)
+  cp -a /tmp/arm/. "$preview/"
+  cmp /etc/apk/world "$preview/etc/apk/world"
+  cmp /lib/apk/db/installed "$preview/lib/apk/db/installed"
+  preview_apk(){ apk --root "$preview" --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --no-cache --repositories-file /dev/null --no-scripts --no-commit-hooks --no-progress --no-logfile "$@"; }
+  preview_apk del luci-i18n-nikki-ru luci-app-nikki nikki >"$saved/preview.log" 2>&1
+  preview_apk --allow-untrusted add /root/wb-new/flock-*.apk /root/wb-new/luci-app-wellboard-*.apk /root/wb-new/wellboard-[0-9]*.apk /root/wb-new/wellboard-core-*.apk >>"$saved/preview.log" 2>&1
+  cp "$preview/lib/apk/db/installed" "$saved/candidate.db"
+  cp "$preview/etc/apk/world" "$saved/candidate.world"
+  cp "$preview/etc/apk/arch" "$saved/candidate.arch"
+  rm -rf "$preview"
+ fi
+ sh /mnt/internet.sh trial "$id" "$psha" "$csha"
+ if [ "$keep" = 1 ]; then
+  step keep_installed
+  cmp "$saved/candidate.db" /lib/apk/db/installed
+  cmp "$saved/candidate.world" /etc/apk/world
+  cmp "$saved/candidate.arch" /etc/apk/arch
+  keep_profile
+  keep_journal
+  running=$(keep_runtime)
+  [ "$(echo "$running" | wc -l)" -eq 2 ]
+  keep_processes
+  [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] || exit 1
+  echo ARM_KEEP_INSTALLED
+  step keep_boot_ready
+  keep_boot_links
+  keep_fingerprints >"$saved/live.sha"
+  nft -s list table inet wbqa_egress >"$saved/egress.after"
+  cmp "$saved/egress" "$saved/egress.after"
+  [ "$(keep_runtime)" = "$running" ]
+  if [ "$return_installed" = 1 ]; then
+   step keep_save_apk
+   awk -v p="$saved" '$5=="/" && $(NF-2)=="ext4" {root=1} $5!="/" && ($5==p || index(p,$5 "/")==1) {other=1} END{exit !(root && !other)}' /proc/self/mountinfo
+   mkdir -m 700 "$saved/apk"
+   mkdir -p "$saved/apk/etc" "$saved/apk/lib/apk"
+   cp -a /etc/apk "$saved/apk/etc/"
+   cp -a /lib/apk/db "$saved/apk/lib/apk/"
+   apk_manifest / >"$saved/apk.sha"
+   keep_apk_matches
+  fi
+  echo ARM_KEEP_BOOT_READY
+  echo ARM_SWAP_PASS
+  exit 0
+ fi
+ step trial_return
+ [ -S /var/run/wellboard/manager.sock ]
+ new=$(pids); [ "$new" != "$initial" ] && [ "$(echo "$new" | wc -l)" = 3 ] || exit 1
+ snapshot >/tmp/arm-returned;cmp /tmp/arm-before /tmp/arm-returned
+ nft -s list table inet fw4 >/tmp/fw-returned;cmp /tmp/fw-before /tmp/fw-returned
+ [ ! -e /etc/.wellboard-manual-startup-pending ] && [ ! -e /etc/wellboard/.startup-pending ] || exit 1
+ [ ! -e /usr/bin/util-linux-flock ] && [ ! -e /etc/wellboard/baseline.json ] || exit 1
+ [ -z "$(ls -d /tmp/wb-restore-* /tmp/wb-preflight-* /var/run/wellboard/trial.?????? 2>/dev/null || true)" ]
+ for dir in "$base/wb-slot-$id" "$base/wb-scratch-$id";do
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ -z "$(ls -A "$dir")" ] || exit 1
+ done
+ [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] || exit 1
+ nft list chain inet wbqa_egress wan >/dev/null
+ echo ARM_SWAP_RECOVERED
+ if [ -f /mnt/kill-active ]; then
+  step trial_confirm
+  sh /mnt/internet.sh confirm "$id"
+  snapshot >/tmp/arm-verified;cmp /tmp/arm-before /tmp/arm-verified
+  nft -s list table inet fw4 >/tmp/fw-verified;cmp /tmp/fw-before /tmp/fw-verified
+  [ -z "$(ip netns list)" ] && [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ] || exit 1
+  nft list chain inet wbqa_egress wan >/dev/null
+ fi
+ for marker in active stopping restored starting resuming checking; do
+  [ ! -e "$base/control/$marker.json" ] && [ ! -L "$base/control/$marker.json" ] || exit 1
+ done
+ keyhash=$(printf '%s' "$base/wb-keys-$id" | sha256sum | cut -d' ' -f1)
+ set -- "$base"/control/closed-*
+ [ "$#" = 1 ] && [ "$1" = "$base/control/closed-$keyhash" ] && [ -s "$1" ] && [ ! -L "$1" ] || exit 1
+ [ "$(pids)" = "$new" ]
+ if [ ! -f /mnt/kill-active ]; then echo ARM_SWAP_CLOSED; fi
+ echo ARM_SWAP_PASS
+ exit 0
+fi
+if [ -f /mnt/installer-preflight-only ]; then
+ step installer_prepared
+ printf '%s' "$reply" | jq -e --arg id "$id" '.backup_id==$id' >/dev/null
+ [ "$(cat "$base/control/prepared")" = "$id" ]
+ [ "$(ls -A "$base/control")" = prepared ]
+ [ -z "$(ls -d /tmp/wb-restore-* /tmp/wb-preflight-* /var/run/wellboard/trial.?????? 2>/dev/null || true)" ]
+ [ ! -e "$base/wb-keys-$id/journal.wbk" ] && [ ! -e "$base/wb-receipt-$id" ] || exit 1
+ for dir in "$base/wb-slot-$id" "$base/wb-scratch-$id"; do
+  [ -d "$dir" ] && [ ! -L "$dir" ] || exit 1
+  entries=$(ls -A "$dir"); [ -z "$entries" ]
+ done
+ echo ARM_INSTALLER_PREFLIGHT_OK
+ sh /mnt/check-recovered.sh router
+ sh /mnt/check-recovered.sh lan
+ [ "$(pids)" = "$initial" ]
+ snapshot >/tmp/arm-verified; cmp /tmp/arm-before /tmp/arm-verified
+ nft -s list table inet fw4 >/tmp/fw-verified; cmp /tmp/fw-before /tmp/fw-verified
+ [ -z "$(ip netns list)" ]
+ echo ARM_INSTALLER_STATE_OK
+ exit 0
+fi
+step transition
+rc=0
+limit=24m
+if [ -e /mnt/watch-process ]; then
+ [ "$online" = 1 ] || [ "$fail_vpn" = 1 ] || exit 1
+ [ -x /mnt/confirm-profile ] && [ ! -e /mnt/kill-active ] || exit 1
+ limit=36m
+ status=0
+ /mnt/confirm-profile migrate-manual-watch-stop "$id" 3<&- >/tmp/arm-no-peer 2>&1 || status=$?
+ [ "$status" = 1 ] && [ ! -s /tmp/arm-no-peer ] && [ "$(ls -A "$base/control")" = prepared ] || exit 1
+ echo ARM_WATCH_INVALID_PEER_REFUSED
+ [ "$(pids)" = "$initial" ]
+fi
+WB_ID="$id" WB_PROG="$psha" WB_CTRL="$csha" /mnt/combined -test.run '^TestARMSwap$' -test.v -test.timeout="$limit" || rc=$?
+if [ -e /mnt/kill-active ]; then
+ [ "$rc" = 137 ];[ "$(cat /tmp/arm-probe-passed)" = 1 ];echo ARM_SWAP_KILLED_ACTIVE
+else
+ [ "$rc" = 0 ];[ ! -e /tmp/arm-probe-passed ]
+fi
+watch_state() {
+ local marker phase=none trial=0 pending=0 installed=none enabled=unknown slots
+ for marker in active stopping restored starting resuming checking; do
+  if [ -e "$base/control/$marker.json" ]; then phase=$marker; fi
+ done
+ for marker in /var/run/wellboard/trial.??????; do [ ! -d "$marker" ] || trial=1; done
+ [ ! -e /etc/.wellboard-manual-startup-pending ] || pending=1
+ if [ -e /etc/init.d/nikki ]; then installed=legacy
+ elif [ -x /usr/libexec/wellboard/profile ]; then installed=candidate; fi
+ case "$(uci -q get wellboard.main.enabled || :)" in 0) enabled=0;; 1) enabled=1;; esac
+ slots=$(ls -A "$base/wb-slot-$id" 2>/dev/null | wc -l)
+ echo "ARM_WATCH phase=$phase trial=$trial pending=$pending installed=$installed enabled=$enabled slots=$slots uptime=$(cut -d. -f1 /proc/uptime)"
+}
+step watcher
+if [ -e /mnt/watch-process ]; then
+ [ ! -e /tmp/arm-watch-ended ] && [ ! -e /tmp/arm-watch-result ] || exit 1
+ watch_state
+else
+ for i in $(seq 1 810); do
+  [ ! -s /tmp/arm-watch-ended ] || break
+  if [ "$((i % 30))" = 1 ]; then watch_state; fi
+  sleep 1
+ done
+ watch_state
+ [ -s /tmp/arm-watch-ended ] || { echo ARM_SWAP_ERROR=watcher-timeout; exit 1; }
+ step watcher_result
+ result=$(cat /tmp/arm-watch-ended)
+ [ "$result" = awaiting-probes ] || { echo "ARM_WATCH_RESULT=$result"; exit 1; }
+fi
+step verify_return
+[ -s "$base/control/checking.json" ]
+for marker in active stopping restored starting resuming;do [ ! -e "$base/control/$marker.json" ]; done
+[ -z "$(ls -d "$base"/control/closed-* 2>/dev/null || true)" ]
+[ ! -e /etc/.wellboard-manual-startup-pending ];[ ! -e /etc/wellboard/.startup-pending ]
+[ ! -e /usr/bin/util-linux-flock ];[ ! -e /etc/wellboard/baseline.json ]
+[ -z "$(ls -d /tmp/wb-restore-* /tmp/wb-preflight-* /var/run/wellboard/trial.?????? 2>/dev/null || true)" ]
+[ -d "$base/wb-slot-$id" ];[ -z "$(ls -A "$base/wb-slot-$id")" ]
+[ -d "$base/wb-scratch-$id" ];[ -z "$(ls -A "$base/wb-scratch-$id")" ]
+[ -S /var/run/wellboard/manager.sock ];new=$(pids);[ "$new" != "$initial" ];[ "$(echo "$new" | wc -l)" = 3 ]
+snapshot >/tmp/arm-returned;cmp /tmp/arm-before /tmp/arm-returned
+nft -s list table inet fw4 >/tmp/fw-returned;cmp /tmp/fw-before /tmp/fw-returned
+echo ARM_SWAP_RECOVERED
+if [ "$fail_vpn" = 1 ]; then
+ step verify_trial_runtime
+ for path in /var/run/wellboard/core.sock /var/run/wellboard/manager.ready; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+   ls -ldn "$path" | awk -v name="${path##*/}" 'NR==1 {print "ARM WAN trial residual " name,"mode=" $1,"links=" $2,"owner=" $3}'
+  fi
+ done
+ awk '$8=="/var/run/wellboard/core.sock" || $8=="/tmp/run/wellboard/core.sock" {bad=1} END{exit bad+0}' /proc/net/unix
+ if pidof wellboard-core >/dev/null; then exit 1; fi
+ ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -e 'all(.[]|.instances[]?; .running!=true)' >/dev/null
+ if [ -e /var/run/wellboard/core.sock ] || [ -L /var/run/wellboard/core.sock ]; then
+  [ -S /var/run/wellboard/core.sock ] && [ ! -L /var/run/wellboard/core.sock ] || exit 1
+  status=0
+  curl -q --noproxy '*' -fs --max-time 2 --unix-socket /var/run/wellboard/core.sock http://localhost/version >/dev/null 2>&1 || status=$?
+  [ "$status" = 7 ] || exit 1
+ fi
+ step verify_trial_guard
+ WB_ID="$id" /mnt/combined -test.run '^TestARMTrialIdle$' -test.v -test.timeout=1m
+ [ "$(pids)" = "$new" ]
+fi
+step verify_traffic
+if [ -e /mnt/confirm-profile ] && [ "$fail_vpn" = 0 ]; then
+ [ "$online" = 1 ] && [ -x /mnt/confirm-profile ] || exit 1
+ sh /mnt/internet.sh confirm "$id"
+else
+ WB_ID="$id" /mnt/combined -test.run '^TestARMConfirm$' -test.v -test.timeout=3m
+fi
+[ ! -e "$base/control/checking.json" ]
+set -- "$base"/control/closed-*; [ "$#" = 1 ]; [ -s "$1" ]
+[ "$(pids)" = "$new" ]
+snapshot >/tmp/arm-verified;cmp /tmp/arm-before /tmp/arm-verified
+nft -s list table inet fw4 >/tmp/fw-verified;cmp /tmp/fw-before /tmp/fw-verified
+[ -z "$(ip netns list)" ]
+if [ "$online" = 1 ]; then
+ ip -j link show | jq -e 'map(.ifname)|sort==["eth0","lo","wb-lan","wb-wan"]' >/dev/null
+ [ "$(ls -A /sys/class/net/wb-wan/brif)" = eth0 ]
+ [ -z "$(ls -A /sys/class/net/wb-lan/brif)" ]
+ nft list chain inet wbqa_egress wan >/dev/null
+else
+ ip -j link show | jq -e 'map(.ifname)|sort==["lo","wb-lan","wb-wan"]' >/dev/null
+fi
+echo ARM_SWAP_PASS

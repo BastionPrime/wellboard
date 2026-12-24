@@ -1,0 +1,168 @@
+package profilecmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/migration"
+	"github.com/wellboard/wellboard/internal/store"
+)
+
+func checkARMSwapAPK(ctx context.Context) error {
+	rules := "2"
+	if armSwapOnline() {
+		rules = "3"
+	}
+	cmd := trialCommand(ctx, "/bin/sh", "-ec", `
+ test "$(readlink /usr/bin/wellboard)" = ../libexec/wellboard/profile
+ sha256sum -c /mnt/installed.sha
+ jq -e --argjson rules "$1" '(.subscriptions|length)==2 and (.servers|length)==2 and (.rules|length)==$rules and .rules[1].action.kind=="DIRECT" and .default_action.kind=="BLOCK"' /etc/wellboard/baseline.json >/dev/null
+ jq -e '(.subscriptions[]|select(.name=="south").id) as $s | (.servers[]|select(.subscription_id==$s).id) as $target | .rules[0].action.target_id==$target' /etc/wellboard/baseline.json >/dev/null
+ if [ "$1" = 3 ]; then
+    jq -e '[.rules[].condition] == [{op:"port",value:"19091"},{op:"port",value:"19094"},{op:"port",value:"443"}] and [.rules[].action.kind] == ["SERVER","DIRECT","DIRECT"] and [.rules[].priority] == [1,2,3] and all(.rules[]; .enabled == true)' /etc/wellboard/baseline.json >/dev/null
+ fi`, "arm-swap-apk", rules)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func runARMSwapLAN(ctx context.Context) error {
+	online := armSwapOnline()
+	args := []string{"/mnt/check-lan.sh"}
+	if online {
+		args = []string{"/mnt/internet.sh", "active"}
+	}
+	cmd := trialCommand(ctx, "/bin/sh", args...)
+	cmd.Dir = "/tmp"
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var out strings.Builder
+	if online {
+		cmd.Stdout = io.MultiWriter(os.Stdout, &out)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 12 * time.Second
+	if err := errors.Join(cmd.Run(), ctx.Err()); err != nil {
+		return err
+	}
+	if online {
+		markers := regexp.MustCompile(`(?m)^ARM_WAN_ACTIVE_(ROUTER_OK dns=[23]|LAN_OK dns=true) https=true syn=([2-9]|[1-9][0-9]{1,4})$`).FindAllStringSubmatch(out.String(), -1)
+		if len(markers) != 2 || !strings.HasPrefix(markers[0][1], "ROUTER_OK ") || !strings.HasPrefix(markers[1][1], "LAN_OK ") {
+			return fmt.Errorf("active WAN connectivity markers missing: %w", errManualInternet)
+		}
+	}
+	return nil
+}
+
+func armRecoveredPath(ctx context.Context, mode string) error {
+	if mode != "router" && mode != "lan" {
+		return errSetupConflict
+	}
+	args := []string{"/mnt/check-recovered.sh", mode}
+	if armSwapOnline() {
+		args = []string{"/mnt/internet.sh", "recovered", mode}
+	}
+	cmd := trialCommand(ctx, "/bin/sh", args...)
+	cmd.Dir = "/tmp"
+	cmd.Stderr = os.Stderr
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 4 * time.Second
+	out, err := cmd.Output()
+	if err != nil || ctx.Err() != nil || string(out) != "ARM_RECOVERED_"+strings.ToUpper(mode)+"_OK\n" {
+		return fmt.Errorf("%s connectivity not proven: %w", mode, errors.Join(err, ctx.Err(), errManualInternet))
+	}
+	return nil
+}
+
+func TestARMConfirm(t *testing.T) {
+	if !armSwapGuest() {
+		t.Fatal("wrong guest")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	id := os.Getenv("WB_ID")
+	if !validWatchID(id) {
+		t.Fatal("bad id")
+	}
+	key := "/root/wb-recovery/wb-keys-" + id
+	checking, closed := armSwapControl+"checking.json", armSwapControl+"closed-"+store.Digest([]byte(key))
+	before, err := os.Lstat(checking)
+	if err != nil || before.Mode() != 0600 {
+		t.Fatal("missing checking marker", err)
+	}
+	open := func() error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := os.Lstat(closed); !os.IsNotExist(err) {
+			return errSetupConflict
+		}
+		if cur, err := os.Lstat(checking); err != nil || !os.SameFile(before, cur) {
+			return errSetupConflict
+		}
+		return nil
+	}
+	passed := map[string]bool{}
+	err = lockedManualRecovery("/var/run", "/var/lock", func() error {
+		if err := cleanUCI104(); err != nil {
+			return err
+		}
+		return firewall104(false)
+	}, func(_ serviceLocks104, check func() error) error {
+		if err := open(); err != nil {
+			return err
+		}
+		info, err := migration.InspectManualJournal(key)
+		if err != nil || info.PackagePhase != "original" || !info.InventoryOnly || info.InstallAuthorized {
+			return errors.Join(err, errSetupConflict)
+		}
+		return migration.StartRestoredManual(check, manualServicesStopped, func(migration.ManualServicePlan, func() error, func() error) error {
+			return errors.New("watcher did not finish starting services")
+		}, func(want migration.ManualServicePlan, authorized func() error) error {
+			if !want.Nikki || !want.WellBoard || want.NikkiPolicy != "core-only" {
+				return errSetupConflict
+			}
+			guard := func() error {
+				if err := open(); err != nil {
+					return err
+				}
+				if err := authorized(); err != nil {
+					return err
+				}
+				return checkManualResumeLAN(ctx, want)
+			}
+			probe := func(mode string) func(context.Context) error {
+				return func(c context.Context) error {
+					if passed[mode] {
+						return errors.New("duplicate path probe")
+					}
+					if err := armRecoveredPath(c, mode); err != nil {
+						t.Log(mode, err)
+						return err
+					}
+					t.Log("ARM_RECOVERED_" + strings.ToUpper(mode) + "_OK")
+					passed[mode] = true
+					return guard()
+				}
+			}
+			return checkManualPaths(ctx, want, guard, runningServices104, probe("router"), probe("lan"))
+		})
+	})
+	if err != nil || !passed["router"] || !passed["lan"] || len(passed) != 2 {
+		t.Fatal("verify recovery", err, passed)
+	}
+	if _, err := os.Lstat(checking); !os.IsNotExist(err) {
+		t.Fatal("checking remains")
+	}
+	if cur, err := os.Lstat(closed); err != nil || !os.SameFile(before, cur) {
+		t.Fatal("wrong closed marker", err)
+	}
+	t.Log("ARM_SWAP_CLOSED")
+}

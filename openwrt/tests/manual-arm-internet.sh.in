@@ -1,0 +1,755 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+stage=guest
+work='' client='' peer='' proof='' paused=0 exit_pid=''
+finish() {
+    rc=$1
+    trap - EXIT
+    set +e
+    if [ "${paused:-0}" = 1 ] && same_controller; then kill -CONT "$controller" || rc=1; fi
+    if [ -n "$exit_pid" ]; then
+        if [ "/proc/$exit_pid/exe" -ef /tmp/wbexit ]; then
+            kill "$exit_pid" 2>/dev/null || rc=1
+        else
+            rc=1
+        fi
+        wait "$exit_pid" 2>/dev/null || :
+    fi
+    [ -z "$proof" ] || nft delete table inet "$proof" || rc=1
+    [ -z "$peer" ] || ip link del "$peer" || rc=1
+    [ -z "$client" ] || ip netns del "$client" || rc=1
+    [ -z "$work" ] || rm -rf "$work" || rc=1
+    if [ "$rc" != 0 ]; then
+        echo "ARM WAN failed stage=$stage status=$rc epoch=$(date +%s)" >&2
+    elif [ -n "${confirmed:-}" ]; then
+        echo "$confirmed" >&3
+    fi
+    exit "$rc"
+}
+trap 'finish $?' EXIT
+trap 'exit 1' HUP INT TERM
+mode=${1:-}
+keep=0
+if [ -e /mnt/keep-cli ] || [ -L /mnt/keep-cli ]; then
+    [ -f /mnt/keep-cli ] && [ ! -L /mnt/keep-cli ] && [ -f /mnt/trial-cli ] && [ -f /mnt/internet-swap ] &&
+        [ ! -e /mnt/kill-active ] && [ ! -e /mnt/fail-active-lan ] || exit 2
+    keep=1
+fi
+return_installed=0
+if [ -e /mnt/return-installed ] || [ -L /mnt/return-installed ]; then
+    [ -f /mnt/return-installed ] && [ ! -L /mnt/return-installed ] && [ "$keep" = 1 ] || exit 2
+    return_installed=1
+fi
+if [ "$mode" = trial-first ]; then
+    [ "$keep" = 1 ] && [ "$return_installed" = 1 ] && [ -f /mnt/trial-then-keep ] && [ ! -L /mnt/trial-then-keep ] || exit 2
+    keep=0
+    mode=trial
+fi
+case "$mode" in
+    return-installed)
+        [ "$#" = 2 ] && [ "$return_installed" = 1 ] || exit 2
+        case "$2" in *[!0-9a-f]*|'') exit 2;; esac
+        [ "${#2}" = 32 ] || exit 2;;
+    prepare|preflight) [ "$#" = 1 ];;
+    boot-egress) [ "$#" = 1 ] && [ "$keep" = 1 ] || exit 2;;
+    verify-boot)
+        [ "$#" = 2 ] && [ "$keep" = 1 ] || exit 2
+        case "$2" in *[!0-9a-f]*|'') exit 2;; esac
+        [ "${#2}" = 32 ] || exit 2;;
+    legacy|active) [ "$#" = 1 ] && [ -f /mnt/internet-swap ] || exit 2;;
+    trial-blocked|trial)
+        [ "$#" = 4 ] && [ -f /mnt/trial-cli ] && [ -f /mnt/internet-swap ] || exit 2
+        case "$2$3$4" in *[!0-9a-f]*|'') exit 2;; esac
+        [ "${#2}" = 32 ] && [ "${#3}" = 64 ] && [ "${#4}" = 64 ] || exit 2;;
+    confirm)
+        [ "$#" = 2 ] && [ -f /mnt/internet-swap ] && [ -x /mnt/confirm-profile ] || exit 2
+        case "$2" in *[!0-9a-f]*|'') exit 2;; esac
+        [ "${#2}" = 32 ] || exit 2;;
+    recovered)
+        [ "$#" = 2 ] && [ -f /mnt/internet-swap ] || exit 2
+        case "$2" in router|lan) ;; *) exit 2;; esac
+        exec 3>&1 1>&2;;
+    *) exit 2;;
+esac
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+[ "$(cat /sys/class/net/eth0/address)" = 52:54:00:13:10:01 ]
+[ -f /mnt/wb-arm-internet ] && [ -f /mnt/wb-arm-swap ] || exit 1
+fail_lan=0
+if [ -e /mnt/fail-active-lan ] || [ -L /mnt/fail-active-lan ]; then
+    [ -f /mnt/fail-active-lan ] && [ ! -L /mnt/fail-active-lan ] && [ -f /mnt/trial-cli ] && [ ! -e /mnt/kill-active ] || exit 2
+    if [ "$mode" = trial ]; then fail_lan=1; fi
+fi
+if [ -f /mnt/trial-cli ]; then
+    [ -x /mnt/confirm-profile ] && [ ! -e /mnt/combined ] || exit 1
+    case "$mode" in
+        prepare|trial-blocked|trial) ;;
+        boot-egress|verify-boot) [ "$keep" = 1 ] || exit 2;;
+        return-installed) [ "$return_installed" = 1 ] || exit 2;;
+        confirm) [ -f /mnt/kill-active ] || exit 2;;
+        *) exit 2;;
+    esac
+else
+    [ -x /mnt/combined ]
+fi
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/ && $4!~/noexec/{n++}END{exit n!=1}' /proc/mounts
+ubus call system board | jq -e '.release.target=="armsr/armv8" and .release.version=="25.12.6"' >/dev/null
+if [ "$mode" = prepare ] || [ "$mode" = boot-egress ]; then
+    if [ "$mode" = prepare ]; then
+        stage=initial-links
+        ip -j link show | jq -e 'map(.ifname) | sort | .==["eth0","lo"] or .==["br-lan","eth0","lo"]' >/dev/null
+    fi
+    stage=egress
+    if ubus call service list '{"name":"sysntpd"}' | jq -e 'has("sysntpd")' >/dev/null; then
+        /etc/init.d/sysntpd stop
+    else
+        echo 'ARM WAN sysntpd not registered at setup'
+    fi
+    if nft list table inet wbqa_egress >/dev/null 2>&1; then
+        [ "$mode" = boot-egress ] || exit 1
+        # The caller compares the existing table to its private pre-boot snapshot.
+        exit 0
+    fi
+    nft -f - <<'NFT'
+table inet wbqa_egress {
+    chain wan {
+        type filter hook postrouting priority 110; policy accept;
+        oifname != "wb-wan" return
+        ip daddr 198.51.100.3 meta l4proto { tcp, udp } th dport 53 accept
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3 } drop
+        meta nfproto ipv4 tcp dport 443 accept
+        counter drop
+    }
+}
+NFT
+    exit 0
+fi
+stage=topology
+[ -s /etc/ssl/certs/ca-certificates.crt ]
+[ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
+[ "$(ls -A /sys/class/net/wb-wan/brif)" = eth0 ]
+[ -z "$(ls -A /sys/class/net/wb-lan/brif)" ]
+[ -z "$(ip netns list)" ]
+ip -j link show | jq -e 'map(.ifname)|sort==["eth0","lo","wb-lan","wb-wan"]' >/dev/null
+ip -j addr show | jq -e '
+    ([.[] | .ifname as $dev | .addr_info[] | select(.family=="inet") | [$dev,.local,.prefixlen]] | sort) ==
+    [["lo","127.0.0.1",8],["wb-lan","192.168.1.1",24],["wb-wan","198.51.100.2",24]] and
+    all(.[].addr_info[] | select(.family=="inet6"); .scope=="host" or .scope=="link")' >/dev/null
+stage=route
+for family in 4 6; do
+    ip -"$family" -j route show table all default | jq -e --arg mode "$mode" --arg family "$family" '
+        map(select(($mode!="active" and $mode!="verify-boot" and $mode!="return-installed") or .dev!="lo" or (.table|tostring)!="196")) |
+        if $family=="4" then length==1 and .[0].gateway=="198.51.100.1" and .[0].dev=="wb-wan"
+        else length==0 end' >/dev/null
+done
+nft list chain inet wbqa_egress wan >/dev/null
+nft list chain inet fw4 forward | grep -Fq 'iifname "wb-lan" jump forward_lan'
+stage=dns
+ifstatus wan | jq -e '.["dns-server"]==["198.51.100.3"]' >/dev/null
+if [ "$mode" = preflight ] || [ "$mode" = legacy ]; then
+    for i in $(seq 1 12); do
+        if pidof dnsmasq >/dev/null && nslookup -type=A www.gstatic.com 127.0.0.1 >/dev/null 2>&1; then break; fi
+        [ "$i" != 12 ] || exit 1
+        sleep 1
+    done
+fi
+stage=policy
+check_active_policy() {
+    [ "$(uci get wellboard.main.enabled)" = 1 ]
+    [ -S /var/run/wellboard/core.sock ]
+    [ "$(cat /var/run/wellboard-net/phase)" = active ]
+    jq -e '.dns==0 and .lan==["wb-lan"] and .bypass==[] and .wan1.network=="wan" and .wan2==null and .contract.standalone==true and .contract.revision==1' /var/run/wellboard-net/current >/dev/null
+    nft -t -s -nn list table inet wellboard >"$work/live"
+    cmp /var/run/wellboard-net/snapshot "$work/live"
+}
+check_policy() {
+    if [ "$mode" = active ]; then
+        [ -f /tmp/ack-ready ]
+        check_active_policy
+    elif [ "$mode" = verify-boot ] || [ "$mode" = return-installed ]; then
+        check_active_policy
+    else
+        nft -j list tables | jq -e 'all(.nftables[].table // empty; (.name | ascii_downcase | startswith("wellboard") | not))' >/dev/null
+        if [ "$mode" != preflight ]; then
+            [ "$(uci get nikki.config.enabled)" = 1 ]
+            [ "$(uci get nikki.config.core_only)" = 1 ]
+            [ "$(uci get nikki.config.profile)" = file:trial.yaml ]
+            pidof mihomo >/dev/null
+        fi
+    fi
+}
+work=$(mktemp -d /tmp/wb-internet.XXXXXX)
+check_policy
+stage=namespace
+if [ "$mode" != recovered ] || [ "$2" = lan ]; then
+    namespace=wbnet-$$; port=wbp$$
+    case "$mode" in confirm|trial-blocked|trial|verify-boot|return-installed) namespace=wbclient; port=wbprobe;; esac
+    ip netns add "$namespace"; client=$namespace
+    ip link add "$port" type veth peer name wbclient netns "$client"; peer=$port
+    ip link set "$peer" master wb-lan up
+    ip -n "$client" link set lo up
+    ip -n "$client" addr add 192.168.1.22/24 dev wbclient
+    ip -n "$client" link set wbclient up
+    ip -n "$client" route add default via 192.168.1.1 dev wbclient
+fi
+stage=counters
+nft add table inet "wbnet$$"; proof=wbnet$$
+nft -f - <<NFT
+add counter inet $proof router_syn
+add counter inet $proof lan_syn
+add counter inet $proof rejected
+add counter inet $proof ingress_syn
+add counter inet $proof forwarded_syn
+add counter inet $proof delivered_syn
+add counter inet $proof direct_syn
+add counter inet $proof wan_syn
+add counter inet $proof plain_syn
+add chain inet $proof local_out { type filter hook output priority 260; policy accept; }
+add chain inet $proof incoming { type filter hook prerouting priority -150; policy accept; }
+add chain inet $proof delivered { type filter hook input priority 5; policy accept; }
+add chain inet $proof forward_check { type filter hook forward priority -20; policy accept; }
+add chain inet $proof reject_probe { type filter hook forward priority -19; policy accept; }
+add chain inet $proof forward_ok { type filter hook forward priority 100; policy accept; }
+add chain inet $proof last_hop { type filter hook postrouting priority 310; policy accept; }
+add rule inet $proof local_out oifname "wb-wan" tcp dport 443 tcp flags & (syn | ack) == syn meta mark 0 counter name router_syn
+add rule inet $proof incoming iifname "wb-lan" ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name ingress_syn
+add rule inet $proof forward_check iifname "wb-lan" ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name forwarded_syn
+add rule inet $proof forward_ok iifname "wb-lan" oifname "wb-wan" ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name lan_syn
+add rule inet $proof last_hop oifname "wb-wan" ip saddr 198.51.100.2 tcp dport 443 tcp flags & (syn | ack) == syn counter name wan_syn
+add rule inet $proof last_hop oifname "wb-wan" ip saddr 198.51.100.2 tcp dport 443 tcp flags & (syn | ack) == syn meta mark 0 counter name plain_syn
+NFT
+if [ "$mode" = active ] || [ "$mode" = preflight ] || [ "$mode" = trial ] || [ "$mode" = verify-boot ]; then
+    stage=intercept-counters
+    syn='iifname "wb-lan" ip saddr 192.168.1.22 tcp flags & (syn | ack) == syn ct original proto-dst 443'
+    nft -f - <<NFT
+add set inet $proof lan_dest { type ipv4_addr; flags dynamic; size 64; }
+add rule inet $proof incoming iifname "wb-lan" ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn add @lan_dest { ip daddr }
+add rule inet $proof delivered $syn meta mark & 0xf0000 == 0x10000 socket transparent 1 counter name delivered_syn
+add rule inet $proof delivered $syn meta mark & 0xf0000 == 0x30000 ct status dnat counter name delivered_syn
+add rule inet $proof last_hop oifname "wb-wan" ip saddr 198.51.100.2 ip daddr @lan_dest tcp dport 443 tcp flags & (syn | ack) == syn meta mark 0x20000 counter name direct_syn
+NFT
+fi
+if [ "$fail_lan" = 1 ]; then nft add counter inet "$proof" escaped; fi
+snapshot() {
+    nft -j list table inet "$proof" | jq -e --argjson fault "$fail_lan" '
+        [.nftables[].counter // empty | {key:.name,value:.packets}] | from_entries |
+        select(length==(9+$fault) and has("escaped")==($fault==1) and all(.[]; type=="number" and .>=0))' >"$1"
+}
+check_path() {
+    snapshot "$work/after" || return 1
+    jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" --arg phase "$phase" --arg role "$role" '
+        $b[0] as $before | $a[0] as $after |
+        select(($before|keys)==($after|keys)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(all(.[]; .>=0)) |
+        if $role=="ROUTER" then
+            select(.router_syn>=2 and .router_syn==.plain_syn and .plain_syn==.wan_syn and
+                .ingress_syn==0 and .forwarded_syn==0 and .lan_syn==0 and .delivered_syn==0 and .direct_syn==0 and .rejected==0) | .wan_syn
+        elif $phase=="ACTIVE" then
+            select(.ingress_syn>=2 and .ingress_syn==.delivered_syn and .direct_syn>=2 and .direct_syn==.wan_syn and
+                .router_syn==0 and .plain_syn==0 and .forwarded_syn==0 and .lan_syn==0 and .rejected==0) | .direct_syn
+        elif $phase=="BLOCKED" then
+            select(.rejected>=3 and .rejected==.ingress_syn and .rejected==.forwarded_syn and
+                .lan_syn==0 and .delivered_syn==0 and .direct_syn==0 and .router_syn==0 and .plain_syn==0 and .wan_syn==0) | .rejected
+        else
+            select(.lan_syn>=2 and .ingress_syn==.forwarded_syn and .forwarded_syn==.lan_syn and .lan_syn==.wan_syn and
+                .wan_syn==.plain_syn and .router_syn==0 and .delivered_syn==0 and .direct_syn==0 and .rejected==0) | .lan_syn
+        end' || {
+            jq -nr --slurpfile b "$work/before" --slurpfile a "$work/after" '
+                $a[0]|to_entries|map("\(.key)=\(.value-$b[0][.key])")|"ARM WAN delta "+join(" ")' >&2
+            return 1
+        }
+}
+# Only the disposable guest may interrupt its own child. The watcher and the
+# LAN probe also execute confirm-profile, so matching the executable is insufficient.
+process_start() {
+    awk -v parent="$2" '$4==parent && $22~/^[1-9][0-9]*$/ && $3!="Z" {print $22}' "/proc/$1/stat"
+}
+same_controller() {
+    [ "$(readlink "/proc/$controller/exe")" = /mnt/confirm-profile ] &&
+        cmp -s "$work/controller.args" "/proc/$controller/cmdline" &&
+        [ "$(process_start "$controller" "$$")" = "$controller_start" ]
+}
+watcher_pid() {
+    local proc pid state parent found=''
+    for proc in /proc/[0-9]*; do
+        read -r pid _ state parent _ 2>/dev/null <"$proc/stat" || continue
+        [ "$proc" = "/proc/$pid" ] && [ "$state" != Z ] && [ "$parent" = "$controller" ] || continue
+        cmp -s "$work/watcher.args" "$proc/cmdline" 2>/dev/null || continue
+        [ -z "$found" ] || return 1
+        found=${proc##*/}
+    done
+    [ -n "$found" ] && [ "$found" -gt 1 ] && [ "$found" != "$controller" ] || return 1
+    printf '%s\n' "$found"
+}
+trial_uptime() {
+    local uptime rest
+    read -r uptime rest </proc/uptime
+    printf '%s\n' "${uptime%%.*}"
+}
+arm_lan_outage() {
+    stage=trial-lan-arm
+    # The first client SYN opens the WAN measurement window, after the router's probe.
+    nft -f - <<NFT
+flush set inet $proof lan_dest
+add set inet $proof client_ports { type inet_service; flags dynamic; size 8; }
+add chain inet $proof fail_window { type filter hook prerouting priority -149; policy accept; }
+add rule inet $proof fail_window iifname "wb-lan" ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn add @client_ports { tcp dport }
+add chain inet $proof fail_direct { type filter hook output priority 261; policy accept; }
+add rule inet $proof fail_direct oifname "wb-wan" ip daddr @lan_dest tcp dport @client_ports tcp flags & (syn | ack) == syn meta mark 0x20000 counter name rejected reject with tcp reset
+add chain inet $proof fail_audit { type filter hook postrouting priority 311; policy accept; }
+add rule inet $proof fail_audit oifname "wb-wan" tcp dport @client_ports tcp flags & (syn | ack) == syn counter name escaped
+NFT
+}
+wait_active() {
+    local until active key journal_sha policy_seen=0
+    until=$(($(trial_uptime) + 22*60))
+    active=/root/wb-recovery/control/active.json
+    stage=trial-journal
+    while [ ! -s "$active" ]; do
+        [ -d "/proc/$controller" ] && [ "$(trial_uptime)" -lt "$until" ] || exit 1
+        sleep 1
+    done
+    same_controller
+    [ ! -L "$active" ]
+    cp "$active" "$work/active"
+    exec 8<"$active"
+    key=/root/wb-recovery/wb-keys-$id
+    [ -s "$key/journal.wbk" ] && [ ! -L "$key/journal.wbk" ] || exit 1
+    journal_sha=$(sha256sum "$key/journal.wbk" | cut -d' ' -f1)
+    [ "${#journal_sha}" = 64 ]
+    jq -se --arg key "$key" --arg sha "$journal_sha" '.==[{key_dir:$key,journal_sha256:$sha}]' "$work/active" >/dev/null
+    watcher=$(watcher_pid)
+    watcher_start=$(process_start "$watcher" "$controller")
+    [ -n "$watcher_start" ]
+    snapshot "$work/legacy"
+    jq -e '.router_syn>=2 and .lan_syn>=2 and .ingress_syn==.lan_syn and .forwarded_syn==.lan_syn and
+           .delivered_syn==0 and .direct_syn==0 and .rejected==0 and .wan_syn==.plain_syn and
+           .plain_syn==(.router_syn+.lan_syn)' "$work/legacy" >/dev/null
+    if [ "$fail_lan" = 1 ]; then arm_lan_outage; fi
+    stage=trial-traffic
+    while :; do
+        [ -d "/proc/$controller" ] && [ -e "$active" ] && [ "$(trial_uptime)" -lt "$until" ] || exit 1
+        set -- /var/run/wellboard/trial.??????/committing
+        [ "$#" = 1 ]
+        if [ -s "$1" ] && [ -S /var/run/wellboard/core.sock ]; then
+            if [ "$fail_lan" = 1 ] && [ "$policy_seen" = 0 ] && [ "$(uci -q get wellboard.main.enabled)" = 1 ]; then
+                check_active_policy
+                policy_seen=1
+            fi
+            snapshot "$work/live-counts"
+            if [ "$fail_lan" = 1 ]; then
+                if jq -e '.delivered_syn>=1 and .rejected>=1' "$work/live-counts" >/dev/null; then
+                    [ "$policy_seen" = 1 ]
+                    break
+                fi
+            elif jq -e '.delivered_syn>=1 and .direct_syn>=1' "$work/live-counts" >/dev/null; then break; fi
+        fi
+        sleep 1
+    done
+}
+check_lan_outage() {
+    local control=/root/wb-recovery/control deadline keyhash closed status=0
+    stage=trial-lan-denied
+    same_controller
+    [ "$(process_start "$watcher" "$controller")" = "$watcher_start" ]
+    [ "$control/active.json" -ef "/proc/$$/fd/8" ]
+    cmp "$work/active" "$control/active.json"
+    echo "ARM_SWAP_STAGE=trial_lan_failure uptime=$(trial_uptime)"
+    deadline=$(($(trial_uptime) + 45 + 12*60 + 30))
+    while [ -e "$control/active.json" ]; do
+        [ -d "/proc/$controller" ] && [ "$(trial_uptime)" -lt "$deadline" ] || exit 1
+        sleep 1
+    done
+    stage=trial-lan-restored
+    same_controller
+    [ ! -e /etc/.wellboard-manual-startup-pending ] && [ ! -e /var/run/wellboard-net/current ] || exit 1
+    ubus -t 3 call service list '{"name":"wellboard-core"}' | jq -e '
+        type=="object" and all(.["wellboard-core"].instances[]?; .running!=true)' >/dev/null
+    nft -f - <<NFT
+flush chain inet $proof fail_window
+flush chain inet $proof fail_direct
+flush chain inet $proof fail_audit
+NFT
+    snapshot "$work/denied"
+    jq -ner --slurpfile b "$work/legacy" --slurpfile a "$work/denied" '
+        $b[0] as $before | $a[0] as $after |
+        select(($before|keys)==($after|keys) and $before.escaped==0) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(.router_syn>=2 and .ingress_syn>=2 and .delivered_syn==.ingress_syn and .rejected>=2 and
+               .forwarded_syn==0 and .lan_syn==0 and .direct_syn==0 and .escaped==0 and
+               .wan_syn==.router_syn and .plain_syn==.router_syn) |
+        "ARM_TRIAL_LAN_DENIED router=\(.router_syn) ingress=\(.ingress_syn) delivered=\(.delivered_syn) rejected=\(.rejected) forwarded=\(.forwarded_syn) direct=\(.direct_syn) escaped=\(.escaped)"' || {
+            jq -cr '"ARM WAN counts "+tostring' "$work/denied" >&2
+            exit 1
+        }
+    stage=trial-lan-result
+    wait "$controller" || status=$?
+    [ ! -s "$work/err" ]
+    if ! jq -se --argjson rc "$status" '$rc==1 and .==[{error:"trial_connectivity_unverified",before_verified:true,trial_verified:false,return_verified:true,install_authorized:false}]' "$work/reply" >/dev/null; then
+        echo "ARM WAN trial unexpected LAN failure response rc=$status" >&2
+        exit 1
+    fi
+    keyhash=$(printf '%s' "/root/wb-recovery/wb-keys-$id" | sha256sum | cut -d' ' -f1)
+    closed=$control/closed-$keyhash
+    [ ! -L "$closed" ] && [ "$closed" -ef "/proc/$$/fd/8" ] || exit 1
+    cmp "$work/active" "$closed"
+    exec 8<&-
+    check_policy
+    snapshot "$work/after"
+    jq -ner --slurpfile b "$work/denied" --slurpfile a "$work/after" '
+        $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(.router_syn>=2 and .lan_syn>=2 and .ingress_syn==.lan_syn and .forwarded_syn==.lan_syn and
+               .delivered_syn==0 and .rejected==0 and .direct_syn==0 and .escaped==0 and
+               .wan_syn==.plain_syn and .plain_syn==(.router_syn+.lan_syn)) |
+        "ARM_TRIAL_LAN_RETURN router=\(.router_syn) lan=\(.lan_syn) rejected=\(.rejected)"'
+    echo 'ARM_TRIAL_LAN_RESULT status=1 error=trial_connectivity_unverified before_verified=true trial_verified=false return_verified=true install_authorized=false'
+}
+interrupt_trial() {
+    local fd have_lock=0 status=0 i active=/root/wb-recovery/control/active.json
+    stage=trial-pause
+    same_controller
+    paused=1
+    kill -STOP "$controller"
+    for i in 1 2 3 4 5; do
+        [ "$(awk '{print $3}' "/proc/$controller/stat")" != T ] || break
+        sleep 1
+    done
+    [ "$(awk '{print $3}' "/proc/$controller/stat")" = T ]
+    same_controller
+    stage=trial-active
+    [ "$(watcher_pid)" = "$watcher" ]
+    [ "$(readlink "/proc/$watcher/exe")" = /mnt/confirm-profile ]
+    [ "$(process_start "$watcher" "$controller")" = "$watcher_start" ]
+    for fd in /proc/"$controller"/fd/*; do
+        if [ "$fd" -ef /var/run/wellboard-install.lock ]; then have_lock=1; fi
+    done
+    [ "$have_lock" = 1 ]
+    [ "$active" -ef "/proc/$$/fd/8" ]
+    cmp "$work/active" "$active"
+    [ ! -e /root/wb-recovery/control/checking.json ]
+    [ -z "$(ls -d /root/wb-recovery/control/closed-* 2>/dev/null || true)" ]
+    set -- /var/run/wellboard/trial.??????
+    [ "$#" = 1 ] && [ ! -L "$1" ] && [ ! -e "$1/armed" ] || exit 1
+    for fd in "$1/committing" /etc/.wellboard-manual-startup-pending /etc/wellboard/profiles/journal.json; do
+        [ -s "$fd" ] && [ ! -L "$fd" ] || exit 1
+    done
+    [ ! -e /etc/wellboard/.startup-pending ]
+    check_active_policy
+    snapshot "$work/after"
+    jq -ner --slurpfile b "$work/legacy" --slurpfile a "$work/after" --arg pid "$controller" --arg watch "$watcher" '
+        $b[0] as $before | $a[0] |
+        select(.router_syn>=($before.router_syn+2) and .forwarded_syn==$before.forwarded_syn and
+               .lan_syn==$before.lan_syn and .rejected==0 and .delivered_syn>=1 and .direct_syn>=1 and
+               .ingress_syn==(.forwarded_syn+.delivered_syn) and .wan_syn==(.plain_syn+.direct_syn) and
+               .plain_syn==(.router_syn+.lan_syn)) |
+        "ARM_TRIAL_ACTIVE controller=\($pid) watcher=\($watch) router=\(.router_syn) forwarded=\(.forwarded_syn) delivered=\(.delivered_syn) direct=\(.direct_syn) rejected=\(.rejected)"'
+    stage=trial-kill
+    [ "$(awk '{print $3}' "/proc/$controller/stat")" = T ]
+    same_controller
+    kill -KILL "$controller"
+    paused=0
+    wait "$controller" 2>/dev/null || status=$?
+    [ "$status" = 137 ] && [ ! -s "$work/reply" ] && [ ! -s "$work/err" ] || exit 1
+    [ "$(awk '{print $22}' "/proc/$watcher/stat")" = "$watcher_start" ]
+    cmp -s "$work/watcher.args" "/proc/$watcher/cmdline"
+    echo "ARM_TRIAL_KILLED controller=$controller status=$status"
+}
+wait_checking() {
+    local until control=/root/wb-recovery/control marker
+    stage=trial-watcher
+    echo "ARM_SWAP_STAGE=trial_watcher uptime=$(trial_uptime)"
+    until=$(($(trial_uptime) + 12*60 + 30))
+    while [ -d "/proc/$watcher" ]; do
+        [ "$(trial_uptime)" -lt "$until" ] || exit 1
+        sleep 1
+    done
+    [ -s "$control/checking.json" ] && [ ! -L "$control/checking.json" ] || exit 1
+    [ "$control/checking.json" -ef "/proc/$$/fd/8" ]
+    cmp "$work/active" "$control/checking.json"
+    exec 8<&-
+    for marker in active stopping restored starting resuming; do
+        [ ! -e "$control/$marker.json" ] && [ ! -L "$control/$marker.json" ] || exit 1
+    done
+    [ -z "$(ls -d "$control"/closed-* 2>/dev/null || true)" ]
+    check_policy
+    echo "ARM_TRIAL_CHECKING watcher=$watcher"
+}
+if [ "$mode" = trial-blocked ] || [ "$mode" = trial ]; then
+    stage=$mode
+    id=$2
+    if [ "$mode" = trial-blocked ]; then
+        nft "add rule inet $proof reject_probe iifname wb-lan oifname wb-wan ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name rejected reject with tcp reset"
+    fi
+    snapshot "$work/before"
+    status=0
+    if [ "$keep" = 1 ]; then
+        set -- /mnt/confirm-profile migrate-manual-install "$id" /root/wb-program "$3" "$4" /root/wb-old /root/wb-new 192.168.1.1 \
+            "--confirm-permanent-switch=$id"
+        if [ "$mode" = trial ]; then
+            stage='keep-exit'
+            [ -x /tmp/wbexit ] && [ -s /tmp/exit/config.yaml ] || exit 1
+            exit_port=$(printf '%04X' 19092)
+            awk -v port=":$exit_port" '$2 ~ (port "$") && $4=="0A" {found=1} END{exit found}' /proc/net/tcp /proc/net/tcp6
+            /tmp/wbexit -d /tmp/exit -f /tmp/exit/config.yaml >"$work/exit.log" 2>&1 &
+            exit_pid=$!
+            exit_ready(){
+                local inode fd
+                [ "/proc/$exit_pid/exe" -ef /tmp/wbexit ] || return 1
+                inode=$(awk -v addr="0100007F:$exit_port" '$2==addr && $4=="0A" {print $10}' /proc/net/tcp)
+                [ -n "$inode" ] || return 1
+                for fd in /proc/"$exit_pid"/fd/*; do
+                    if [ "$(readlink "$fd" 2>/dev/null || :)" = "socket:[$inode]" ]; then return 0; fi
+                done
+                return 1
+            }
+            for i in $(seq 1 15); do
+                kill -0 "$exit_pid"
+                if exit_ready; then break; fi
+                sleep 1
+            done
+            exit_ready
+        fi
+    else
+        set -- /mnt/confirm-profile migrate-manual-trial "$id" /root/wb-program "$3" "$4" /root/wb-old /root/wb-new 192.168.1.1 \
+            "--confirm-temporary-switch=$id"
+    fi
+    if [ "$mode" = trial ] && { [ -f /mnt/kill-active ] || [ "$fail_lan" = 1 ]; }; then
+        stage=trial-identity
+        printf '%s\000' "$@" >"$work/controller.args"
+        printf '%s\000' /proc/self/exe migrate-manual-watch-stop "$id" >"$work/watcher.args"
+        "$@" >"$work/reply" 2>"$work/err" &
+        controller=$!
+        [ "$controller" -gt 1 ]
+        controller_start=$(process_start "$controller" "$$")
+        [ -n "$controller_start" ]
+        wait_active
+        if [ "$fail_lan" = 1 ]; then
+            check_lan_outage
+        else
+            interrupt_trial
+            wait_checking
+        fi
+        exit 0
+    fi
+    if [ "$keep" = 1 ] && [ "$mode" = trial ]; then stage='keep-install'; fi
+    "$@" >"$work/reply" 2>"$work/err" || status=$?
+    snapshot "$work/after"
+    [ ! -s "$work/err" ]
+    if ! jq -se --arg mode "$mode" --arg id "$id" --argjson rc "$status" --argjson keep "$keep" '
+        if $keep==1 then
+            if $mode=="trial" then $rc==0 and .==[{backup_id:$id,before_verified:true,trial_verified:true,return_verified:false,install_authorized:true,installed:true}]
+            else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false,installed:false}] end
+        elif $mode=="trial" then $rc==0 and .==[{backup_id:$id,before_verified:true,trial_verified:true,return_verified:true,install_authorized:false}]
+        else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false}] end' "$work/reply" >/dev/null; then
+        result=$(jq -sr 'if length==1 then .[0].error else "unknown" end' "$work/reply" 2>/dev/null || true)
+        case "$result" in invalid|invalid_environment|busy|preflight_failed|before_connectivity_unverified|trial_unverified|trial_network_changed|trial_connectivity_unverified|return_unverified|return_state_uncertain|return_connectivity_unverified|vpn_exit_unverified|install_rolled_back|install_state_uncertain) ;; *) result=unknown;; esac
+        echo "ARM WAN trial rc=$status result=$result" >&2
+        jq -cr '"ARM WAN counts "+tostring' "$work/after" >&2
+        exit 1
+    fi
+    if [ "$keep" = 1 ] && [ "$mode" = trial ]; then check_active_policy; else check_policy; fi
+    jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" --arg mode "$mode" --argjson keep "$keep" '
+        $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(all(.[]; .>=0) and .ingress_syn==(.forwarded_syn+.delivered_syn) and
+            .forwarded_syn==(.rejected+.lan_syn) and .wan_syn==(.plain_syn+.direct_syn) and
+            .plain_syn==(.router_syn+.lan_syn)) |
+        if $mode=="trial-blocked" then
+            select(.router_syn>=2 and .rejected>=3 and .lan_syn==0 and .delivered_syn==0 and .direct_syn==0) |
+            "ARM_TRIAL_BLOCKED router=\(.router_syn) lan=\(.lan_syn) rejected=\(.rejected)"
+        else
+            select(.router_syn>=(if $keep==1 then 4 else 6 end) and .lan_syn>=(if $keep==1 then 2 else 4 end) and .delivered_syn>=2 and .direct_syn>=2 and .rejected==0) |
+            "ARM_TRIAL_VERIFIED router=\(.router_syn) forwarded=\(.lan_syn) delivered=\(.delivered_syn) direct=\(.direct_syn) rejected=\(.rejected)"
+        end' || { jq -cr '"ARM WAN counts "+tostring' "$work/after" >&2; exit 1; }
+    exit 0
+fi
+if [ "$mode" = verify-boot ]; then
+    stage='keep-boot-probes'
+    snapshot "$work/before"
+    status=0
+    /mnt/confirm-profile migrate-manual-verify-installed "$2" 192.168.1.1 >"$work/reply" 2>"$work/err" || status=$?
+    [ "$status" = 0 ] && [ ! -s "$work/err" ] || exit 1
+    jq -se --arg id "$2" '.==[{backup_id:$id,installed:true,router_verified:true,lan_verified:true,install_authorized:false}]' "$work/reply" >/dev/null
+    check_active_policy
+    snapshot "$work/after"
+    jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" '
+        $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(all(.[]; .>=0) and .router_syn>=2 and .ingress_syn>=2 and .ingress_syn==.delivered_syn and
+               .direct_syn>=2 and .forwarded_syn==0 and .lan_syn==0 and .rejected==0 and
+               .wan_syn==(.plain_syn+.direct_syn) and .plain_syn==.router_syn) |
+        "ARM_KEEP_ROUTER_OK", "ARM_KEEP_LAN_OK"'
+    exit 0
+fi
+if [ "$mode" = return-installed ]; then
+    stage='return-installed'
+    id=$2
+    snapshot "$work/before"
+    status=0
+    /mnt/confirm-profile migrate-manual-return-installed "$id" 192.168.1.1 "--confirm-return-to-nikki=$id" >"$work/reply" 2>"$work/err" || status=$?
+    if [ -s "$work/err" ] || ! jq -se --arg id "$id" --argjson rc "$status" '
+        $rc==0 and .==[{backup_id:$id,return_verified:true,install_authorized:false}]' "$work/reply" >/dev/null; then
+        result=$(jq -sr 'if length==1 then .[0].error else "unknown" end' "$work/reply" 2>/dev/null || true)
+        case "$result" in busy|invalid|return_unverified|return_state_uncertain|connectivity_unverified) ;; *) result=unknown;; esac
+        echo "ARM WAN installed return unexpected response rc=$status result=$result" >&2
+        for path in /etc/init.d/nikki /etc/config/nikki /etc/nikki /etc/wellboard /usr/bin/util-linux-flock; do
+            if [ -e "$path" ]; then echo "ARM WAN present $path" >&2; fi
+        done
+        exit 1
+    fi
+    stage='return-legacy-policy'
+    nft -j list tables | jq -e 'all(.nftables[].table // empty; (.name | ascii_downcase | startswith("wellboard") | not))' >/dev/null
+    [ "$(uci get nikki.config.enabled)" = 1 ] && [ "$(uci get nikki.config.core_only)" = 1 ] && [ "$(uci get nikki.config.profile)" = file:trial.yaml ] || exit 1
+    pidof mihomo >/dev/null
+    stage='return-paths'
+    snapshot "$work/after"
+    jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" '
+        $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(all(.[]; .>=0) and .router_syn>=2 and .lan_syn>=2 and .rejected==0 and
+               .ingress_syn==.forwarded_syn and .forwarded_syn==.lan_syn and
+               .wan_syn==.plain_syn and .plain_syn==(.router_syn+.lan_syn)) |
+        "ARM_RETURN_VERIFIED router=\(.router_syn) lan=\(.lan_syn) rejected=\(.rejected)"' || {
+            jq -cr '"ARM WAN counts "+tostring' "$work/after" >&2
+            exit 1
+        }
+    exit 0
+fi
+if [ "$mode" = confirm ]; then
+    stage=confirm-journal
+    id=$2
+    base=/root/wb-recovery
+    checking=$base/control/checking.json
+    keyhash=$(printf '%s' "$base/wb-keys-$id" | sha256sum | cut -d' ' -f1)
+    [ "${#keyhash}" = 64 ]
+    closed=$base/control/closed-$keyhash
+    [ -s "$checking" ] && [ ! -L "$checking" ] || exit 1
+    inode() { ls -idn "$1" | awk 'NR==1 && $1~/^[0-9]+$/ {print $1}'; }
+    exec 8<"$checking"
+    marker=$(inode "$checking")
+    [ -n "$marker" ]
+    cp "$checking" "$work/original"
+    check_marker() {
+        [ -s "$1" ] && [ ! -L "$1" ] && [ "$(inode "$1")" = "$marker" ] || exit 1
+        cmp "$work/original" "$1"
+        [ ! -e "$2" ] && [ ! -L "$2" ] || exit 1
+        for state in active restored starting resuming stopping; do
+            [ ! -e "$base/control/$state.json" ] && [ ! -L "$base/control/$state.json" ] || exit 1
+        done
+        if [ "$1" = "$checking" ]; then
+            [ -z "$(ls -d "$base"/control/closed-* 2>/dev/null || true)" ]
+        else
+            [ "$(ls -d "$base"/control/closed-*)" = "$closed" ]
+        fi
+    }
+    confirm_return() {
+        status=0
+        /mnt/confirm-profile migrate-manual-confirm-return "$1" 192.168.1.1 >"$work/reply" 2>"$work/err" || status=$?
+        [ ! -s "$work/err" ]
+        if ! jq -se --arg id "$id" --arg why "$2" --argjson rc "$status" '
+            if $why=="success" then $rc==0 and .==[{backup_id:$id,return_verified:true,install_authorized:false}]
+            else $rc==1 and .==[{error:$why,return_verified:false,install_authorized:false}] end' "$work/reply" >/dev/null; then
+            result=$(jq -sr 'if length==1 then .[0].error else "unknown" end' "$work/reply" 2>/dev/null || true)
+            case "$result" in busy|invalid|return_unverified|return_state_uncertain|connectivity_unverified) ;; *) result=unknown;; esac
+            echo "ARM WAN unexpected confirmation rc=$status result=$result" >&2
+            exit 1
+        fi
+    }
+    check_counts() {
+        snapshot "$work/after"
+        jq -ner --slurpfile b "$work/before" --slurpfile a "$work/after" --arg phase "$1" '
+            $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+            ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+            select(all(.[]; .>=0) and .router_syn>=2 and .delivered_syn==0 and .direct_syn==0 and
+                   .ingress_syn==.forwarded_syn and .forwarded_syn==(.rejected+.lan_syn) and
+                   .wan_syn==.plain_syn and .plain_syn==(.router_syn+.lan_syn)) |
+            if $phase=="BLOCKED" then select(.lan_syn==0 and .rejected>=3)
+            else select(.lan_syn>=2 and .rejected==0) end |
+            "ARM_CONFIRM_\($phase) router=\(.router_syn) lan=\(.lan_syn) rejected=\(.rejected)"'
+    }
+    stage=confirm-id
+    check_marker "$checking" "$closed"
+    other=00000000000000000000000000000000
+    if [ "$id" = "$other" ]; then other=11111111111111111111111111111111; fi
+    snapshot "$work/before"
+    confirm_return "$other" return_unverified
+    snapshot "$work/after"; cmp "$work/before" "$work/after"
+    check_marker "$checking" "$closed"
+    echo ARM_CONFIRM_ID_REFUSED
+    stage=confirm-blocked
+    nft "add rule inet $proof reject_probe iifname wb-lan oifname wb-wan ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name rejected reject with tcp reset"
+    snapshot "$work/before"
+    confirm_return "$id" connectivity_unverified
+    check_counts BLOCKED
+    check_marker "$checking" "$closed"
+    stage=confirm-verified
+    nft flush chain inet "$proof" reject_probe
+    snapshot "$work/before"
+    confirm_return "$id" success
+    check_counts VERIFIED
+    check_marker "$closed" "$checking"
+    stage=confirm-repeat
+    snapshot "$work/before"
+    confirm_return "$id" return_unverified
+    snapshot "$work/after"; cmp "$work/before" "$work/after"
+    check_marker "$closed" "$checking"
+    echo ARM_CONFIRM_REPEAT_REFUSED
+    check_policy
+    echo ARM_SWAP_CLOSED
+    exit 0
+fi
+probe() {
+    stage=$1-$2
+    role=$2
+    expected=true
+    case "$role" in
+        ROUTER) testname=TestManualLANProbe; export WB_TEST_LAN_PROBE=1
+            set -- /mnt/combined;;
+        LAN) testname=TestManualNamespaceProbe; export WB_TEST_LAN_PROBE=namespace
+            if [ "$1" = BLOCKED ]; then expected=false; export WB_TEST_EXPECT_BLOCKED=1; fi
+            set -- ip netns exec "$client" /mnt/combined;;
+        *) exit 2;;
+    esac
+    snapshot "$work/before"
+    status=0
+    "$@" -test.run "^$testname\$" -test.v -test.timeout=25s >"$work/log" 2>&1 || status=$?
+    unset WB_TEST_EXPECT_BLOCKED WB_TEST_LAN_PROBE
+    cat "$work/log"
+    [ "$status" = 0 ]
+    [ "$(grep -c "^--- PASS: $testname " "$work/log")" = 1 ]
+    [ "$(grep -Ec '^WB_(LAN|NAMESPACE) ' "$work/log")" = 1 ]
+    if [ "$role" = ROUTER ]; then
+        grep -Eq '^WB_LAN dns=[23] https=true$' "$work/log"
+    else
+        grep -Fxq "WB_NAMESPACE dns=true https=$expected" "$work/log"
+    fi
+    result=$(sed -n 's/^WB_[A-Z]* //p' "$work/log")
+    stage=$phase-$role-path
+    delta=$(check_path)
+    [ "$delta" -ge 2 ]
+    echo "ARM_WAN_${phase}_${role}_OK $result syn=$delta"
+}
+case "$mode" in
+    preflight) phases='BASELINE BLOCKED RESTORED';;
+    legacy) phases=LEGACY;;
+    active) phases=ACTIVE;;
+    recovered) phases=RECOVERED;;
+esac
+for phase in $phases; do
+    stage=$phase-control
+    if [ "$phase" = BLOCKED ]; then
+        nft "add rule inet $proof reject_probe iifname wb-lan oifname wb-wan ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name rejected reject with tcp reset"
+    elif [ "$phase" = RESTORED ]; then
+        nft flush chain inet "$proof" reject_probe
+    fi
+    if [ "$mode" != recovered ] || [ "$2" = router ]; then probe "$phase" ROUTER; fi
+    if [ "$mode" != recovered ] || [ "$2" = lan ]; then probe "$phase" LAN; fi
+done
+stage=final-policy
+check_policy
+if [ "$mode" = recovered ]; then confirmed=ARM_RECOVERED_${role}_OK; fi

@@ -34,7 +34,7 @@ func verifyRestoredManual(root, control string, stopped func() error) (string, e
 		if err := stopped(); err != nil {
 			return err
 		}
-		for _, path := range []string{filepath.Join(control, "stopping.json"), filepath.Join(control, "active.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, keyDir)} {
+		for _, path := range []string{filepath.Join(control, manualInstalled), filepath.Join(control, "stopping.json"), filepath.Join(control, "active.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, keyDir)} {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				return ErrSnapshot
 			}

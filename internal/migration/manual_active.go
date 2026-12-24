@@ -37,7 +37,7 @@ func manualClosedPath(control, keyDir string) string {
 }
 
 func manualActiveRecord(control, keyDir string) (manualActive, error) {
-	for _, path := range []string{filepath.Join(control, "resuming.json"), filepath.Join(control, "stopping.json"), manualClosedPath(control, keyDir), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "checking.json")} {
+	for _, path := range []string{filepath.Join(control, manualInstalled), filepath.Join(control, "resuming.json"), filepath.Join(control, "stopping.json"), manualClosedPath(control, keyDir), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "checking.json")} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			return manualActive{}, ErrRollbackExists
 		}
@@ -197,6 +197,9 @@ func advanceManualStartPath(control, keyDir string, stage manualStage, syncDir f
 	}
 	if syncDir == nil || !privateDir(control) || !privateDir(keyDir) || stage < manualRestored || stage > manualClosed {
 		return ErrSnapshot
+	}
+	if _, err := os.Lstat(filepath.Join(control, manualInstalled)); !errors.Is(err, os.ErrNotExist) {
+		return ErrRollbackExists
 	}
 	if _, err := os.Lstat(filepath.Join(control, "stopping.json")); !errors.Is(err, os.ErrNotExist) {
 		return ErrRollbackExists

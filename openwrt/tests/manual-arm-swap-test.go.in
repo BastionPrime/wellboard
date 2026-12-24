@@ -1,0 +1,241 @@
+package profilecmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/migration"
+)
+
+const armSwapControl = "/root/wb-recovery/control/"
+const armSwapInternetFlag = "/mnt/wb-arm-internet"
+
+func armSwapOnline() bool {
+	_, err := os.Lstat(armSwapInternetFlag)
+	return !os.IsNotExist(err)
+}
+
+func armSwapGuest() bool {
+	if runtime.GOARCH != "arm64" || os.Getuid() != 0 || os.Geteuid() != 0 {
+		return false
+	}
+	flag, err := os.Lstat("/mnt/wb-arm-swap")
+	ro, e := os.ReadFile("/sys/block/vda/ro")
+	exe, x := os.Readlink("/proc/self/exe")
+	mounts, me := os.ReadFile("/proc/mounts")
+	if err != nil || !flag.Mode().IsRegular() || e != nil || strings.TrimSpace(string(ro)) != "1" || x != nil || exe != "/mnt/combined" || me != nil {
+		return false
+	}
+	if armSwapOnline() {
+		for _, path := range []string{armSwapInternetFlag, "/mnt/internet-swap"} {
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+				return false
+			}
+		}
+		if _, err := os.Lstat("/mnt/internet-preflight-only"); !os.IsNotExist(err) {
+			return false
+		}
+		mac, err := os.ReadFile("/sys/class/net/eth0/address")
+		master, me := os.Stat("/sys/class/net/eth0/master")
+		wan, we := os.Stat("/sys/class/net/wb-wan")
+		if err != nil || strings.TrimSuffix(string(mac), "\n") != "52:54:00:13:10:01" || me != nil || we != nil || !os.SameFile(master, wan) {
+			return false
+		}
+	} else if _, err := os.Lstat("/sys/class/net/eth0"); !os.IsNotExist(err) {
+		return false
+	}
+	for _, line := range strings.Split(string(mounts), "\n") {
+		if strings.HasPrefix(line, "/dev/vda /mnt ext4 ro,") {
+			return true
+		}
+	}
+	return false
+}
+
+func init() {
+	if len(os.Args) < 2 || os.Args[1] != watchStopCommand {
+		return
+	}
+	if len(os.Args) != 3 || !armSwapGuest() {
+		os.Exit(2)
+	}
+	if _, err := os.Lstat("/mnt/watch-process"); err == nil {
+		const helper = "/mnt/confirm-profile"
+		_ = syscall.Exec(helper, []string{helper, watchStopCommand, os.Args[2]}, os.Environ())
+		os.Exit(1)
+	} else if !os.IsNotExist(err) {
+		os.Exit(1)
+	}
+	// Older snapshots report missing LAN as an internet error.
+	err := runManualStopWatch(os.Args[2])
+	status := armWatchStatus(err)
+	if os.WriteFile("/tmp/arm-watch-result", []byte(status), 0600) != nil || os.Rename("/tmp/arm-watch-result", "/tmp/arm-watch-ended") != nil || err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func armWatchStatus(err error) string {
+	if err == nil {
+		return "unexpected"
+	}
+	for _, result := range []struct {
+		target error
+		code   string
+	}{
+		{context.DeadlineExceeded, "deadline"},
+		{errManualInternet, "awaiting-probes"},
+		{errManualBusy, "busy"},
+		{errManualActive, "active"},
+		{errManualStartTransient, "service"},
+		{errTrialCommandFailed, "command"},
+		{errSetupConflict, "conflict"},
+		{migration.ErrSnapshot, "snapshot"},
+		{migration.ErrSnapshotPublished, "published"},
+		{migration.ErrRollbackExists, "pending"},
+		{migration.ErrManualUCIChanged, "uci"},
+		{migration.ErrManualTreeChanged, "tree"},
+		{migration.ErrAPKConfigConflict, "apk-config"},
+		{migration.ErrAPKInventory, "apk-inventory"},
+		{migration.ErrAPKKit, "apk-kit"},
+		{migration.ErrAPKRemoval, "apk-removal"},
+		{migration.ErrAPKSolver, "apk-solver"},
+	} {
+		if errors.Is(err, result.target) {
+			return result.code
+		}
+	}
+	return "unknown"
+}
+
+var armRunSwap = withActiveProcd
+var armWaitForWatch func() error
+
+func TestARMSwap(t *testing.T) {
+	if !armSwapGuest() {
+		t.Fatal("wrong guest")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Minute)
+	defer cancel()
+	id := os.Getenv("WB_ID")
+	if !validWatchID(id) {
+		t.Fatal("bad id")
+	}
+	in := migration.ManualInstallInput{ID: id, Backup: "/root/wb-program", ProgramSHA: os.Getenv("WB_PROG"), ControllerSHA: os.Getenv("WB_CTRL"), Kit: "/root/wb-old", Candidate: "/root/wb-new"}
+	before, err := runningServicesContext104(ctx)
+	if err != nil || before.Nikki == 0 || before.WellBoard == 0 || before.NikkiPolicy != "core-only" {
+		t.Fatal("legacy service identity", err)
+	}
+	_, killErr := os.Lstat("/mnt/kill-active")
+	if killErr != nil && !os.IsNotExist(killErr) {
+		t.Fatal(killErr)
+	}
+	for _, path := range []string{"/tmp/ack-ready", "/tmp/arm-watch-ended", "/tmp/arm-probe-passed"} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatal("fixture residue", path)
+		}
+	}
+	var installed, probed bool
+	begin := time.Now()
+	t.Log("ARM_SWAP_START")
+	err = armRunSwap(ctx, in, func(check func() error) error {
+		if installed || probed {
+			return errSetupConflict
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		report, err := migration.InspectManualJournal("/root/wb-recovery/wb-keys-" + id)
+		if err != nil || report.PackagePhase != "candidate" || !report.InventoryOnly || report.InstallAuthorized {
+			return errors.New("wrong candidate state")
+		}
+		if _, err := os.Stat(armSwapControl + "active.json"); err != nil {
+			return err
+		}
+		for _, p := range []string{"/etc/init.d/nikki", "/etc/config/nikki", "/etc/config/nikki.apk-new", "/etc/rc.d/S99wellboard", "/etc/rc.d/K10wellboard"} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				return fmt.Errorf("legacy path not parked: %s", p)
+			}
+		}
+		if err := checkARMSwapAPK(ctx); err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		installed = true
+		t.Log("ARM_SWAP_CANDIDATE", time.Since(begin))
+		return nil
+	}, func(active context.Context) error {
+		if !installed || probed {
+			return errSetupConflict
+		}
+		if err := migration.CheckTrialUCI(false); err != nil {
+			return err
+		}
+		if err := armSwapActiveGuard(); err != nil {
+			return err
+		}
+		if err := os.WriteFile("/tmp/ack-ready", []byte("1"), 0600); err != nil {
+			return err
+		}
+		t.Log("ARM_SWAP_ACTIVE", time.Since(begin))
+		if err := runARMSwapLAN(active); err != nil {
+			return err
+		}
+		if err := armSwapActiveGuard(); err != nil {
+			return err
+		}
+		if err := active.Err(); err != nil {
+			return err
+		}
+		probed = true
+		t.Log("ARM_SWAP_TRAFFIC", time.Since(begin))
+		if killErr == nil {
+			if err := os.WriteFile("/tmp/arm-probe-passed", []byte("1"), 0600); err != nil {
+				return err
+			}
+			return syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		}
+		return nil
+	})
+	if killErr == nil || !installed || !probed || !errors.Is(err, errManualRollbackPending) {
+		t.Fatalf("unexpected result, installed=%v probed=%v elapsed=%v: %v", installed, probed, time.Since(begin), err)
+	}
+	t.Log("ARM_SWAP_RETURN_PENDING")
+	if armWaitForWatch != nil {
+		if err := armWaitForWatch(); err != nil {
+			t.Fatal("watch process did not report awaiting-probes", err)
+		}
+		if _, err := os.Stat("/tmp/arm-watch-ended"); !os.IsNotExist(err) {
+			t.Fatal("fixture watcher was used")
+		}
+		t.Log("ARM_WATCH_AWAITING_PROBES")
+	}
+}
+
+func armSwapActiveGuard() error {
+	for _, p := range []string{"/etc/.wellboard-manual-startup-pending", armSwapControl + "active.json", "/etc/wellboard/profiles/journal.json"} {
+		info, e := os.Lstat(p)
+		if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("missing live state %s", p)
+		}
+	}
+	if _, err := os.Lstat("/etc/wellboard/.startup-pending"); !os.IsNotExist(err) {
+		return errSetupConflict
+	}
+	entries, err := filepath.Glob("/var/run/wellboard/trial.??????/committing")
+	if err != nil || len(entries) != 1 {
+		return errSetupConflict
+	}
+	return nil
+}

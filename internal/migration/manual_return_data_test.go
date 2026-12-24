@@ -225,28 +225,8 @@ func TestManualDataInterrupted(t *testing.T) {
 	}
 }
 
-// Optional packaging fixture: extracted etc/nikki and etc/config/nikki from
-// nikki-2026.10.10-r1.apk. The fixture itself is never moved or edited.
-func TestManualDataPackage(t *testing.T) {
-	src := os.Getenv("WB_TEST_NIKKI_FACTORY_ETC")
-	if src == "" {
-		t.Skip("no unpacked Nikki package")
-	}
-	etc, _ := manualTreeFixture(t)
-	parent := filepath.Dir(etc)
-	archive, key, scratch := filepath.Join(parent, "archive"), filepath.Join(parent, "key"), filepath.Join(parent, "scratch")
-	for _, dir := range []string{archive, key, scratch} {
-		manualUCIMust(t, os.Mkdir(dir, 0700))
-	}
-	want, err := scanManualTree(etc)
-	manualUCIMust(t, err)
-	_, err = runManualUCI(etc, archive, key, true)
-	manualUCIMust(t, err)
-	_, err = runManualPair(etc, archive, key, true)
-	manualUCIMust(t, err)
-	nikki, wb := filepath.Join(etc, "nikki"), filepath.Join(etc, "wellboard")
-	manualUCIMust(t, os.RemoveAll(nikki))
-	manualUCIMust(t, os.RemoveAll(wb))
+func copyNikkiDefaults(t *testing.T, src, nikki string) {
+	t.Helper()
 	base := filepath.Join(src, "nikki")
 	manualUCIMust(t, filepath.Walk(base, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -275,6 +255,83 @@ func TestManualDataPackage(t *testing.T) {
 		}
 		return os.Chmod(dest, info.Mode().Perm())
 	}))
+}
+
+func TestManualFactoryDataSuccessiveBackups(t *testing.T) {
+	src := os.Getenv("WB_TEST_NIKKI_FACTORY_ETC")
+	if src == "" {
+		t.Skip("no unpacked Nikki package")
+	}
+	etc, _ := manualTreeFixture(t)
+	want, err := scanManualTree(etc)
+	manualUCIMust(t, err)
+	stopped := func() error { return nil }
+	parent := t.TempDir()
+	var previous string
+	var held os.FileInfo
+	for _, name := range []string{"trial", "installed"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(parent, name)
+			manualUCIMust(t, os.Mkdir(root, 0700))
+			archive, key, scratch := filepath.Join(root, "archive"), filepath.Join(root, "key"), filepath.Join(root, "scratch")
+			for _, dir := range []string{archive, key, scratch} {
+				manualUCIMust(t, os.Mkdir(dir, 0700))
+			}
+			_, err := runManualUCI(etc, archive, key, true)
+			manualUCIMust(t, err)
+			_, err = runManualPair(etc, archive, key, true)
+			manualUCIMust(t, err)
+			nikki := filepath.Join(etc, "nikki")
+			manualUCIMust(t, os.RemoveAll(nikki))
+			manualUCIMust(t, os.RemoveAll(filepath.Join(etc, "wellboard")))
+			copyNikkiDefaults(t, src, nikki)
+			if err := returnManualData(etc, archive, key, scratch, stopped); err != nil {
+				t.Fatalf("factory data return for %s: %v", name, err)
+			}
+			_, slot := manualFactorySlots(etc, archive)
+			if prior, e := manualReturnSlot(slot); e != nil || !prior {
+				t.Fatal("missing factory after return", e)
+			}
+			if previous != "" {
+				info, err := os.Lstat(previous)
+				if err != nil || !os.SameFile(info, held) || filepath.Dir(previous) == slot {
+					t.Fatal("previous data tree changed or reused")
+				}
+			}
+			previous = filepath.Join(slot, "nikki")
+			held, err = os.Lstat(previous)
+			manualUCIMust(t, err)
+			got, err := scanManualTree(etc)
+			if err != nil || !maps.Equal(got, want) {
+				t.Fatal("different contents or permissions")
+			}
+		})
+	}
+}
+
+// Optional packaging fixture: extracted etc/nikki and etc/config/nikki from
+// nikki-2026.10.10-r1.apk. The fixture itself is never moved or edited.
+func TestManualDataPackage(t *testing.T) {
+	src := os.Getenv("WB_TEST_NIKKI_FACTORY_ETC")
+	if src == "" {
+		t.Skip("no unpacked Nikki package")
+	}
+	etc, _ := manualTreeFixture(t)
+	parent := filepath.Dir(etc)
+	archive, key, scratch := filepath.Join(parent, "archive"), filepath.Join(parent, "key"), filepath.Join(parent, "scratch")
+	for _, dir := range []string{archive, key, scratch} {
+		manualUCIMust(t, os.Mkdir(dir, 0700))
+	}
+	want, err := scanManualTree(etc)
+	manualUCIMust(t, err)
+	_, err = runManualUCI(etc, archive, key, true)
+	manualUCIMust(t, err)
+	_, err = runManualPair(etc, archive, key, true)
+	manualUCIMust(t, err)
+	nikki, wb := filepath.Join(etc, "nikki"), filepath.Join(etc, "wellboard")
+	manualUCIMust(t, os.RemoveAll(nikki))
+	manualUCIMust(t, os.RemoveAll(wb))
+	copyNikkiDefaults(t, src, nikki)
 	config := filepath.Join(etc, "config", "nikki")
 	original, err := os.ReadFile(config)
 	manualUCIMust(t, err)
@@ -290,7 +347,8 @@ func TestManualDataPackage(t *testing.T) {
 	}
 	manualUCINotCreated(t, wb)
 	manualUCIMust(t, os.Remove(extra))
-	held := filepath.Join(etc, ".wb-return-data-factory", "nikki")
+	_, slot := manualFactorySlots(etc, archive)
+	held := filepath.Join(slot, "nikki")
 	if returnManualData(etc, archive, key, scratch, func() error {
 		if _, err := os.Lstat(held); err == nil {
 			return ErrSnapshot

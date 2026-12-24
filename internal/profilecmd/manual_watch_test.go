@@ -170,6 +170,103 @@ func TestRetryManualStopRecovery(t *testing.T) {
 	})
 }
 
+func TestManualStopRecoveryBudgets(t *testing.T) {
+	const wait = 20 * time.Millisecond
+	t.Run("restoration outlives lock wait", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		calls := 0
+		err := retryManualStopWithin(work, func() error {
+			calls++
+			if calls == 1 {
+				time.Sleep(2 * wait)
+				if err := work.Err(); err != nil {
+					return err
+				}
+				return errManualStartTransient
+			}
+			return errManualInternet
+		}, 0, wait)
+		if !errors.Is(err, errManualInternet) || calls != 2 {
+			t.Fatalf("expected connectivity check after retry, got %v after %d attempts", err, calls)
+		}
+	})
+	t.Run("contention after long restoration", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		calls := 0
+		err := retryManualStopWithin(work, func() error {
+			calls++
+			switch calls {
+			case 1:
+				time.Sleep(2 * wait)
+				return errManualStartTransient
+			case 2:
+				return errManualBusy
+			default:
+				return nil
+			}
+		}, 0, wait)
+		if err != nil || calls != 3 {
+			t.Fatalf("expected recovery after late contention, got %v after %d attempts", err, calls)
+		}
+	})
+	t.Run("contention budget is cumulative", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		calls := 0
+		err := retryManualStopWithin(work, func() error {
+			calls++
+			switch calls {
+			case 1, 3:
+				return errManualBusy
+			case 2:
+				return errManualStartTransient
+			default:
+				return nil
+			}
+		}, 100*time.Millisecond, 150*time.Millisecond)
+		if !errors.Is(err, context.DeadlineExceeded) || calls != 3 || work.Err() != nil {
+			t.Fatalf("cumulative lock budget: %v after %d attempts, work: %v", err, calls, work.Err())
+		}
+	})
+	t.Run("work deadline rejects late success", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		err := retryManualStopWithin(work, func() error {
+			<-work.Done()
+			return nil
+		}, 0, time.Second)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("late success: %v", err)
+		}
+	})
+	t.Run("contention remains bounded", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		calls := 0
+		err := retryManualStopWithin(work, func() error {
+			calls++
+			return errManualBusy
+		}, time.Second, wait)
+		if !errors.Is(err, context.DeadlineExceeded) || calls != 1 || work.Err() != nil {
+			t.Fatalf("lock budget: %v after %d attempts, work: %v", err, calls, work.Err())
+		}
+	})
+	t.Run("work deadline retains guard error", func(t *testing.T) {
+		work, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		guard := errors.New("synthetic snapshot guard")
+		err := retryManualStopWithin(work, func() error {
+			<-work.Done()
+			return guard
+		}, 0, time.Second)
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, guard) {
+			t.Fatalf("lost cause: %v", err)
+		}
+	})
+}
+
 func TestWatchTrialHandoff(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	const token = "fedcba9876543210fedcba9876543210"

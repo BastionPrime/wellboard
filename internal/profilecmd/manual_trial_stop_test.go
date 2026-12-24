@@ -1,9 +1,131 @@
 package profilecmd
 
 import (
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestTrialRuntimePin(t *testing.T) {
+	for _, tc := range []string{"stale", "gone", "one read", "wrong PID", "failed read", "replaced", "changed ready", "unsafe ready", "wrong mode", "symlink", "hardlink", "shared directory", "renamed directory", "live", "file"} {
+		t.Run(tc, func(t *testing.T) {
+			ok := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(t.TempDir(), "r")
+			ok(os.Mkdir(dir, 0700))
+			if !trialRuntimeClear(dir) {
+				t.Fatal("empty runtime blocked")
+			}
+			path, ready := filepath.Join(dir, "core.sock"), filepath.Join(dir, "manager.ready")
+			start := func() *net.UnixListener {
+				t.Helper()
+				l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+				ok(err)
+				l.SetUnlinkOnClose(false)
+				ok(os.Chmod(path, 0600))
+				t.Cleanup(func() { l.Close() })
+				return l
+			}
+			l := start()
+			ok(os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())), 0600))
+			if trialRuntimeClear(dir) {
+				t.Fatal("candidate markers ignored")
+			}
+			switch tc {
+			case "unsafe ready":
+				ok(os.Chmod(ready, 0644))
+			case "wrong mode":
+				ok(os.Chmod(path, 0644))
+			case "hardlink":
+				ok(os.Link(path, path+".link"))
+			case "shared directory":
+				ok(os.Chmod(dir, 0777))
+			case "symlink":
+				ok(os.Rename(path, path+".old"))
+				ok(os.Symlink(path+".old", path))
+			}
+			var pin trialRuntimePin
+			defer pin.close()
+			live := active104{revision: 1, core: 21, manager: os.Getpid()}
+			if tc == "wrong PID" {
+				live.manager++
+			}
+			for i := 0; i < 2; i++ {
+				if i == 1 && tc == "one read" {
+					break
+				}
+				var problem error
+				if i == 1 && tc == "failed read" {
+					problem = errSetupConflict
+				}
+				state, err := pin.inspect(dir, func() (active104, error) { return live, problem })
+				if state != live || err != problem {
+					t.Fatal("inspection changed stop decision")
+				}
+			}
+			if tc != "live" {
+				ok(l.Close())
+			}
+			switch tc {
+			case "gone":
+				ok(os.Remove(path))
+				ok(os.Remove(ready))
+			case "replaced":
+				ok(os.Remove(path))
+				ok(start().Close())
+			case "file":
+				ok(os.Remove(path))
+				ok(os.WriteFile(path, []byte("foreign"), 0600))
+			case "changed ready":
+				ok(os.Rename(ready, ready+".prev"))
+				ok(os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())), 0600))
+			case "renamed directory":
+				ok(os.Rename(dir, dir+".old"))
+				ok(os.Mkdir(dir, 0700))
+				ok(start().Close())
+				ok(os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())), 0600))
+			}
+			before, _ := os.Lstat(path)
+			prior, _ := os.Lstat(ready)
+			pin.clean()
+			if tc == "gone" || tc == "stale" {
+				if !trialRuntimeClear(dir) {
+					t.Fatal("own stale runtime not removed")
+				}
+				return
+			}
+			if trialRuntimeClear(dir) {
+				t.Fatal("ambiguous runtime cleared")
+			}
+			after, err := os.Lstat(path)
+			if tc == "changed ready" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("original dead socket left")
+				}
+			} else if err != nil || !os.SameFile(before, after) {
+				t.Fatal("removed a live or untrusted entry")
+			}
+			if current, err := os.Lstat(ready); err != nil || !os.SameFile(prior, current) {
+				t.Fatal("removed an untrusted readiness marker")
+			}
+			if tc == "renamed directory" {
+				if _, err := os.Lstat(filepath.Join(dir+".old", "core.sock")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func TestManualRunningTrialStop(t *testing.T) {
 	for _, mode := range []string{"running", "stopped", "guard", "journal", "foreign", "wrong-sha", "revision", "manager", "pid-change", "config-change", "lost-marker", "failure", "still-running", "off-status", "lost-lock", "changed-marker", "changed-uci"} {
@@ -198,5 +320,169 @@ func TestTrialRestoreYieldsBeforeAPK(t *testing.T) {
 	}
 	if beforeTrialRestore(ok, conflict) != nil {
 		t.Fatal("strict verification rejected")
+	}
+}
+
+func TestTrialRuntimeAfterEarlyRecovery(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.sock")
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetUnlinkOnClose(false)
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stage := filepath.Join(dir, "trial.Ab1234")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	ok := func() error { return nil }
+	var pin trialRuntimePin
+	defer pin.close()
+	s := trialStop{check: ok, stopped: ok, runtime: func() (active104, error) {
+		t.Fatal("already-stopped trial attempted live verification")
+		return active104{}, errSetupConflict
+	}}
+	if err := s.run(); err != nil {
+		t.Fatal(err)
+	}
+	pin.clean()
+	before, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []bool{false, true} {
+		if marker {
+			// Linux PIDs are below 2^31-1 regardless of pid_max.
+			if err := os.WriteFile(filepath.Join(dir, "manager.ready"), []byte("2147483647"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prior, _ := os.Lstat(filepath.Join(dir, "manager.ready"))
+		if !trialRuntimeClear(dir) {
+			t.Fatal("next trial rejects stopped runtime")
+		}
+		if !confirmTrialRuntime(dir, t.TempDir(), t.TempDir()) {
+			t.Fatal("confirmation rejects stopped runtime")
+		}
+		after, err := os.Lstat(path)
+		if err != nil || !os.SameFile(before, after) {
+			t.Fatal("unverified socket was removed or replaced")
+		}
+		if marker {
+			now, err := os.Lstat(filepath.Join(dir, "manager.ready"))
+			if err != nil || !os.SameFile(prior, now) {
+				t.Fatal("unverified readiness was removed or replaced")
+			}
+		}
+	}
+	// Model the pinned Core's ordinary start: it unlinks the old endpoint
+	// immediately before bind. The same guard now rejects the new listener.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if trialRuntimeClear(dir) {
+		t.Fatal("fresh listener accepted")
+	}
+}
+
+func TestTrialRuntimeAmbiguous(t *testing.T) {
+	for _, mode := range []string{"listener", "bound stream", "datagram", "seqpacket", "wrong mode", "foreign owner", "symlink", "hardlink", "regular", "shared directory", "stage", "stage symlink", "ready only", "live PID", "invalid PID", "ready mode", "ready symlink", "ready hardlink"} {
+		t.Run(mode, func(t *testing.T) {
+			ok := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := t.TempDir()
+			path, ready := filepath.Join(dir, "core.sock"), filepath.Join(dir, "manager.ready")
+			kind := unix.SOCK_STREAM
+			if mode == "datagram" {
+				kind = unix.SOCK_DGRAM
+			} else if mode == "seqpacket" {
+				kind = unix.SOCK_SEQPACKET
+			}
+			fd, err := unix.Socket(unix.AF_UNIX, kind|unix.SOCK_CLOEXEC, 0)
+			ok(err)
+			t.Cleanup(func() {
+				if fd >= 0 {
+					unix.Close(fd)
+				}
+			})
+			ok(unix.Bind(fd, &unix.SockaddrUnix{Name: path}))
+			ok(os.Chmod(path, 0600))
+			switch mode {
+			case "listener":
+				ok(unix.Listen(fd, 1))
+			case "bound stream", "datagram", "seqpacket":
+			default:
+				ok(unix.Close(fd))
+				fd = -1
+			}
+			switch mode {
+			case "wrong mode":
+				ok(os.Chmod(path, 0644))
+			case "foreign owner":
+				if os.Geteuid() != 0 {
+					t.Skip("requires root in the test container")
+				}
+				ok(os.Chown(path, 65534, -1))
+			case "symlink":
+				ok(os.Rename(path, path+".old"))
+				ok(os.Symlink(path+".old", path))
+			case "hardlink":
+				ok(os.Link(path, path+".hard"))
+			case "regular":
+				ok(os.Remove(path))
+				ok(os.WriteFile(path, []byte("foreign"), 0600))
+			case "shared directory":
+				ok(os.Chmod(dir, 0777))
+			case "stage":
+				ok(os.Mkdir(filepath.Join(dir, "trial.Ab1234"), 0700))
+			case "stage symlink":
+				ok(os.Symlink("missing", filepath.Join(dir, "trial.Ab1234")))
+			case "ready only":
+				ok(os.Remove(path))
+				ok(os.WriteFile(ready, []byte("2147483647"), 0600))
+			case "live PID":
+				ok(os.WriteFile(ready, []byte(strconv.Itoa(os.Getpid())), 0600))
+			case "invalid PID":
+				ok(os.WriteFile(ready, []byte("0214748364"), 0600))
+			case "ready mode":
+				ok(os.WriteFile(ready, []byte("2147483647"), 0644))
+			case "ready symlink":
+				ok(os.Symlink("missing", ready))
+			case "ready hardlink":
+				ok(os.WriteFile(ready, []byte("2147483647"), 0600))
+				ok(os.Link(ready, ready+".hard"))
+			}
+			before, _ := os.Lstat(path)
+			beforeReady, _ := os.Lstat(ready)
+			if trialRuntimeClear(dir) {
+				t.Fatal("ambiguous runtime admitted")
+			}
+			after, _ := os.Lstat(path)
+			afterReady, _ := os.Lstat(ready)
+			if before != nil && !os.SameFile(before, after) || beforeReady != nil && !os.SameFile(beforeReady, afterReady) {
+				t.Fatal("ambiguous entry removed or replaced")
+			}
+		})
 	}
 }

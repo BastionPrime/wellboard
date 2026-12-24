@@ -14,7 +14,7 @@ func stoppingManualRecord(control string) (manualActive, error) {
 	if err != nil {
 		return manualActive{}, err
 	}
-	for _, path := range []string{filepath.Join(control, "active.json"), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, record.KeyDir)} {
+	for _, path := range []string{filepath.Join(control, manualInstalled), filepath.Join(control, "active.json"), filepath.Join(control, "restored.json"), filepath.Join(control, "starting.json"), filepath.Join(control, "resuming.json"), filepath.Join(control, "checking.json"), manualClosedPath(control, record.KeyDir)} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			return manualActive{}, ErrRollbackExists
 		}
@@ -125,6 +125,7 @@ func cancelManualStop(root, control string, check func() error) error {
 }
 
 type ManualStopWatch struct {
+	approval         *manualApprovalPin
 	observedStopping bool
 	pinned           manualActive
 	active           bool
@@ -144,7 +145,7 @@ func (w *ManualStopWatch) bind(record manualActive) error {
 }
 
 func watchCanRegister(control, key string) error {
-	for _, name := range []string{"stopping.json", "resuming.json", "active.json", "restored.json", "starting.json", "checking.json", filepath.Base(manualClosedPath(control, key))} {
+	for _, name := range []string{manualInstalled, "stopping.json", "resuming.json", "active.json", "restored.json", "starting.json", "checking.json", filepath.Base(manualClosedPath(control, key))} {
 		if _, err := os.Lstat(filepath.Join(control, name)); !errors.Is(err, os.ErrNotExist) {
 			return ErrRollbackExists
 		}
@@ -249,6 +250,9 @@ func (w *ManualStopWatch) watchStage(root, control, id string) (string, error) {
 	}
 	base := filepath.Dir(control)
 	key := filepath.Join(base, "wb-keys-"+id)
+	if _, err := os.Lstat(filepath.Join(control, manualInstalled)); !errors.Is(err, os.ErrNotExist) {
+		return "", ErrSnapshot
+	}
 	if _, err := os.Lstat(manualClosedPath(control, key)); !errors.Is(err, os.ErrNotExist) {
 		return "", ErrSnapshot
 	}

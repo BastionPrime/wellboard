@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+umask 077
+stage=guest
+trap 'rc=$?; echo "ARM_SWAP_STAGE=guard_$stage status=$rc"' EXIT
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ -f /mnt/installer-preflight-only ] && [ -f /mnt/wb-arm-swap ] || exit 1
+[ ! -e /sys/class/net/eth0 ] && [ ! -e /mnt/combined ] && [ ! -e /mnt/wb-arm-internet ] || exit 1
+[ "$(cat /sys/block/vda/ro)" = 1 ]
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/ && $4!~/noexec/{n++}END{exit n!=1}' /proc/mounts
+awk '$5=="/etc/apk" && $4=="/arm/etc/apk" {n++}END{exit n!=1}' /proc/self/mountinfo
+[ "$(cat /etc/apk/arch)" = aarch64_cortex-a53 ]
+[ "$(uci get nikki.config.enabled)" = 1 ]
+[ -S /var/run/wellboard/manager.sock ]
+pidof wellboard >/dev/null
+pidof mihomo >/dev/null
+[ ! -e /root/wb-recovery ]
+stage=release
+cd /mnt/release
+sha256sum -c SHA256SUMS >/dev/null
+installer=./install-wellboard-1.0.5-r131-aarch64_cortex-a53.sh
+[ -f "$installer" ] && [ ! -L "$installer" ] || exit 1
+stage=live_refusal
+status=0
+reply=$(sh "$installer" --check 2>&1) || status=$?
+[ "$status" = 1 ]
+[ "$reply" = 'WellBoard: Сначала выключите WellBoard через LuCI' ]
+echo ARM_INSTALLER_LIVE_REFUSED
+stage=inventory
+[ "$(/mnt/profile version)" = '1.0.5-r131' ]
+reply=$(/mnt/wellboard migrate-manual-inspect /root/wb-old)
+printf '%s' "$reply" | jq -se 'length==1 and (.[0] | .inventory_only==true and .install_authorized==false and .packages==4 and .engine=="mihomo-alpha" and .index_verified==true and .flock_installed==false and .nikki_config_pending==true and .wellboard_config_pending==false)' >/dev/null
+psha=$(sha256sum /root/wb-program/program.tar | cut -d' ' -f1)
+csha=$(sha256sum /root/wb-program/controller.tar | cut -d' ' -f1)
+stage=program
+reply=$(/mnt/wellboard migrate-manual-program-inspect /root/wb-program "$psha" "$csha")
+printf '%s' "$reply" | jq -se 'length==1 and (.[0] | .inventory_only==true and .install_authorized==false and .files==62 and .directories==9 and .links==2)' >/dev/null
+stage=candidate
+reply=$(/mnt/profile migrate-manual-candidate-check /root/wb-new)
+printf '%s' "$reply" | jq -se '.==[{"packages":4,"inventory_only":true,"install_authorized":false}]' >/dev/null
+echo ARM_INSTALLER_INVENTORY_OK
+stage=invalid_candidate
+status=0
+reply=$(/mnt/profile migrate-manual-candidate-check /root/wb-old 2>&1) || status=$?
+[ "$status" = 1 ] && [ -z "$reply" ] || exit 1
+echo ARM_INSTALLER_BAD_KIT_REFUSED
+stage=busy
+(
+    exec 9>/var/run/wellboard-install.lock
+    flock -n 9
+    status=0
+    reply=$(/mnt/profile migrate-manual-backup) || status=$?
+    [ "$status" = 1 ]
+    printf '%s' "$reply" | jq -se '.==[{"error":"busy","install_authorized":false}]' >/dev/null
+    [ ! -e /root/wb-recovery ]
+)
+echo ARM_INSTALLER_LOCK_REFUSED

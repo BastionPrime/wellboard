@@ -117,6 +117,52 @@ func TestReturnManualUCI(t *testing.T) {
 	}
 }
 
+func TestManualReturnFactorySuccessiveBackups(t *testing.T) {
+	factory := []byte("synthetic factory config\n")
+	pin := factoryOld104["nikki"]
+	factoryOld104["nikki"] = store.Digest(factory)
+	t.Cleanup(func() { factoryOld104["nikki"] = pin })
+	etc, archive, _, password := manualUCIFixture(t, 3)
+	path := filepath.Join(etc, "config", "nikki")
+	stopped := func() error { return nil }
+	var prior string
+	var held os.FileInfo
+	for _, name := range []string{"trial", "installed"} {
+		t.Run(name, func(t *testing.T) {
+			backup := filepath.Join(filepath.Dir(archive), name)
+			manualUCIMust(t, os.Mkdir(backup, 0700))
+			file := filepath.Join(backup, "uci.wbk")
+			manualUCIMust(t, backupManualUCI(etc, file, password))
+			manualUCIMust(t, os.WriteFile(path, factory, 0600))
+			if err := manualUCIPhase(etc, file, password, stopped, sync104, true); err != nil {
+				t.Fatalf("factory preflight for %s: %v", name, err)
+			}
+			manualUCIMust(t, returnManualUCI(etc, file, password, stopped))
+			slot, _ := manualFactorySlots(etc, backup)
+			if !privateDir(slot) || manualFactorySlotsFree(etc, backup) {
+				t.Fatal("missing private factory slot")
+			}
+			if prior != "" {
+				info, err := os.Lstat(prior)
+				if err != nil || !os.SameFile(info, held) || filepath.Dir(prior) == slot {
+					t.Fatal("previous factory changed or reused")
+				}
+			}
+			prior = filepath.Join(slot, "nikki")
+			var err error
+			held, err = os.Lstat(prior)
+			manualUCIMust(t, err)
+			if err := manualUCIPhase(etc, file, password, stopped, sync104, true); err != nil {
+				t.Fatal("same return did not resume", err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != manualUCIFiles[0].data {
+				t.Fatal("original config missing")
+			}
+		})
+	}
+}
+
 func TestManualReturnFactory(t *testing.T) {
 	factory := []byte("synthetic factory config\n")
 	pin := factoryOld104["nikki"]
@@ -128,7 +174,7 @@ func TestManualReturnFactory(t *testing.T) {
 			manualUCIMust(t, backupManualUCI(etc, archive, password))
 			dir := filepath.Join(etc, "config")
 			path := filepath.Join(dir, "nikki")
-			slot := filepath.Join(etc, ".wb-return-factory")
+			slot, _ := manualFactorySlots(etc, filepath.Dir(archive))
 			held := filepath.Join(slot, "nikki")
 			manualUCIMust(t, os.WriteFile(path, factory, 0600))
 			manualUCIMust(t, os.Remove(filepath.Join(dir, "wellboard")))

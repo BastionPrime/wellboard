@@ -1,0 +1,88 @@
+package profilecmd
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/wellboard/wellboard/internal/migration"
+)
+
+func TestARMTrialIdle(t *testing.T) {
+	flag, err := os.Lstat("/mnt/fail-vpn-exit")
+	if !armSwapGuest() || armSwapOnline() || err != nil || !flag.Mode().IsRegular() || flag.Size() != 0 || !validWatchID(os.Getenv("WB_ID")) {
+		t.Fatal("wrong runtime fixture")
+	}
+	const checking = armSwapControl + "checking.json"
+	marker, err := os.Lstat(checking)
+	if err != nil || marker.Mode() != 0600 {
+		t.Fatal("missing checking marker")
+	}
+	var before [2]os.FileInfo
+	var present [2]int
+	reads := 0
+	guard := func() error {
+		info, err := os.Lstat(checking)
+		if err != nil || !os.SameFile(marker, info) || !manualRouterNamespace() || !confirmTrialRuntime(trialRuntimeDir, "/etc", "/var/run/wellboard-net") {
+			return errSetupConflict
+		}
+		for i, name := range []string{"core.sock", "manager.ready"} {
+			entry, err := os.Lstat(trialRuntimeDir + "/" + name)
+			if err != nil && !os.IsNotExist(err) {
+				return errSetupConflict
+			}
+			if reads == 0 {
+				before[i] = entry
+				if entry != nil {
+					present[i] = 1
+				}
+			} else if (before[i] == nil) != (entry == nil) || entry != nil && !os.SameFile(before[i], entry) {
+				return errSetupConflict
+			}
+		}
+		reads++
+		return cleanUCI104()
+	}
+	err = lockedManualRecovery("/var/run", "/var/lock", guard, func(_ serviceLocks104, check func() error) error {
+		current, err := runningServices104()
+		if err != nil || current.WellBoard <= 1 || current.Nikki <= 1 || current.NikkiPolicy != "core-only" || firewall104(false) != nil {
+			return errSetupConflict
+		}
+		return check()
+	})
+	if err != nil || reads < 3 {
+		t.Fatal("inactive runtime unverified", err)
+	}
+	fmt.Printf("ARM_TRIAL_RUNTIME_IDLE core=%d ready=%d\n", present[0], present[1])
+}
+
+func init() {
+	armRunSwap = func(ctx context.Context, in migration.ManualInstallInput, action func(func() error) error, probe func(context.Context) error) error {
+		if _, err := os.Lstat("/mnt/watch-process"); err != nil || !armSwapGuest() || armWaitForWatch != nil {
+			return errSetupConflict
+		}
+		flag, err := os.Lstat("/mnt/fail-vpn-exit")
+		if armSwapOnline() {
+			if !os.IsNotExist(err) {
+				return errSetupConflict
+			}
+		} else if err != nil || !flag.Mode().IsRegular() || flag.Size() != 0 {
+			return errSetupConflict
+		}
+		done, err := runWatchedTrial(ctx, in, fixtureBeforeStop, action, probe)
+		if err != errManualRollbackPending || done == nil {
+			return errSetupConflict
+		}
+		armWaitForWatch = func() error {
+			wait, cancel := context.WithTimeout(context.Background(), manualRecoveryLimit+30*time.Second)
+			defer cancel()
+			if waitManualWatch(wait, done) != errManualAwaitingProbes {
+				return errSetupConflict
+			}
+			return nil
+		}
+		return err
+	}
+}

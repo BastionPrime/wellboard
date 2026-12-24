@@ -45,6 +45,12 @@ func InspectManualJournal(keyDir string) (ManualJournalReport, error) {
 	if os.Geteuid() != 0 && !privateDir(j.Root) {
 		return empty, ErrSnapshot
 	}
+	return inspectManualJournalInventory(keyDir, j, candidate, records, checkManualProgramBoot)
+}
+
+// The caller holds the journal directory lock and supplies the boot verifier for its stage.
+func inspectManualJournalInventory(keyDir string, j manualJournal, candidate []package104, records map[string]string, boot func(string) error) (ManualJournalReport, error) {
+	var empty ManualJournalReport
 	read := func() (manualState, error) {
 		config := filepath.Join(j.Root, "etc/config")
 		if _, e := os.Lstat(config); os.IsNotExist(e) {
@@ -77,7 +83,7 @@ func InspectManualJournal(keyDir string) (ManualJournalReport, error) {
 	if err := checkManualKit(j.Kit, manualKit()); err != nil {
 		return empty, err
 	}
-	if err := verifyJournalProgram(j, phase); err != nil {
+	if err := verifyJournalProgramWithBoot(j, phase, boot); err != nil {
 		return empty, err
 	}
 	after, err := read()
@@ -88,11 +94,15 @@ func InspectManualJournal(keyDir string) (ManualJournalReport, error) {
 }
 
 func verifyJournalProgram(j manualJournal, phase string) error {
+	return verifyJournalProgramWithBoot(j, phase, checkManualProgramBoot)
+}
+
+func verifyJournalProgramWithBoot(j manualJournal, phase string, boot func(string) error) error {
 	return withManualProgram(j.Backup, j.ProgramSHA, j.ControllerSHA, func(m manualProgram, _ []string) error {
 		if err := m.verifyManualSlot(j.Root, j.Slot, phase == "original"); err != nil {
 			return err
 		}
-		if err := checkManualProgramBoot(j.Root); err != nil {
+		if err := boot(j.Root); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(j.Slot)

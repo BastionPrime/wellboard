@@ -1,24 +1,26 @@
 package migration
 
 import (
-	"github.com/wellboard/wellboard/internal/model"
+	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 type ManualInstallInput struct {
 	ID, Backup, ProgramSHA, ControllerSHA, Kit, Candidate string
 }
 
-func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop func(ServicePIDs104, func() error) error, off func() error, compile, validateInstalled ManualProfileCheck, action func(func() error, func(bool) (string, error)) error) error {
-	if off == nil || compile == nil || validateInstalled == nil || action == nil {
+func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop func(ServicePIDs104, func() error) error, off func() error, compile, validateInstalled ManualProfileCheck, action func(func() error, func(bool) (string, error)) error, beforeStop func(ServicePIDs104, func() error) error) error {
+	if off == nil || compile == nil || validateInstalled == nil || action == nil || beforeStop == nil {
 		return ErrSnapshot
 	}
 	req, err := manualInstallRequest(input.ID, input.Backup, input.ProgramSHA, input.ControllerSHA, input.Kit, input.Candidate)
 	if err != nil {
 		return err
 	}
-	journal, err := stopPreparedManual(req, input.Candidate, compile, read, guard, ready, stop)
+	journal, err := stopPreparedManualWithBeforeStop(req, input.Candidate, compile, read, guard, ready, stop, beforeStop)
 	if err != nil {
 		return err
 	}
@@ -186,9 +188,18 @@ func parkActiveProgram(control string, record manualActive, j manualJournal, che
 	return guard()
 }
 
-func stopPreparedManual(req manualBindRequest, candidate string, compile ManualProfileCheck, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop func(ServicePIDs104, func() error) error) (manualJournal, error) {
+func stopPreparedManualWithBeforeStop(req manualBindRequest, candidate string, compile ManualProfileCheck, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop, beforeStop func(ServicePIDs104, func() error) error) (manualJournal, error) {
+	return stopPreparedManualWithSteps(req, candidate, compile, read, guard, ready, stop, beforeStop, checkManualInstall, stageManualStop)
+}
+
+func stopPreparedManualWithSteps(
+	req manualBindRequest, candidate string, compile ManualProfileCheck, read func() (ServicePIDs104, error), guard func() error, ready func(string) error,
+	stop, beforeStop func(ServicePIDs104, func() error) error,
+	preflight func(manualBindRequest, string, func() (ServicePIDs104, error), func() error, bool, ManualProfileCheck) (manualBindRequest, error),
+	stage func(manualBindRequest, func() error) (manualJournal, error),
+) (manualJournal, error) {
 	var empty manualJournal
-	if read == nil || guard == nil || ready == nil || stop == nil || !validManualBackupID(req.id) {
+	if read == nil || guard == nil || ready == nil || stop == nil || beforeStop == nil || !validManualBackupID(req.id) {
 		return empty, ErrSnapshot
 	}
 	check := func() error {
@@ -209,12 +220,15 @@ func stopPreparedManual(req manualBindRequest, candidate string, compile ManualP
 			return err
 		}
 		now, err := read()
-		if err != nil || now != before {
+		if err != nil {
+			return err
+		}
+		if now != before {
 			return ErrSnapshot
 		}
 		return nil
 	}
-	prepared, err := checkManualInstall(req, candidate, read, check, true, compile)
+	prepared, err := preflight(req, candidate, read, check, true, compile)
 	if err != nil {
 		return empty, err
 	}
@@ -225,8 +239,19 @@ func stopPreparedManual(req manualBindRequest, candidate string, compile ManualP
 	if err := stable(); err != nil {
 		return empty, err
 	}
+	probeErr := beforeStop(before, stable)
+	stableErr := stable()
+	if probeErr != nil && stableErr != nil {
+		return empty, errors.Join(probeErr, stableErr)
+	}
+	if probeErr != nil {
+		return empty, probeErr
+	}
+	if stableErr != nil {
+		return empty, stableErr
+	}
 	prepared.candidate = candidate
-	journal, err := stageManualStop(prepared, stable)
+	journal, err := stage(prepared, stable)
 	if err != nil {
 		return empty, err
 	}

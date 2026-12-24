@@ -124,18 +124,42 @@ func serveCheckedManualWatch(conn net.Conn, id string, observe func(string) erro
 
 var errManualStartTransient = errors.New("manual service start failed")
 
+const manualLockWaitLimit = 4 * time.Minute
+const manualRecoveryLimit = 12 * time.Minute
+
 func retryManualStopRecovery(ctx context.Context, attempt func() error, delay time.Duration) error {
-	if ctx == nil || attempt == nil || delay < 0 {
+	return retryManualStopWithin(ctx, attempt, delay, manualLockWaitLimit)
+}
+
+func retryManualStopWithin(ctx context.Context, attempt func() error, delay, wait time.Duration) error {
+	if ctx == nil || attempt == nil || delay < 0 || wait <= 0 {
 		return errSetupConflict
 	}
+	// Charge only failed lock attempts and their retry waits to the lock budget.
+	remaining := wait
 	failures := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		started := time.Now()
 		err := attempt()
+		if contextErr := ctx.Err(); contextErr != nil {
+			if err == nil {
+				return contextErr
+			}
+			return errors.Join(contextErr, err)
+		}
+		next := ctx
+		cancel := func() {}
+		busy := errors.Is(err, errManualBusy)
 		switch {
-		case errors.Is(err, errManualBusy):
+		case busy:
+			remaining -= time.Since(started)
+			if remaining <= 0 {
+				return context.DeadlineExceeded
+			}
+			next, cancel = context.WithTimeout(ctx, remaining)
 		case errors.Is(err, errManualStartTransient):
 			failures++
 			if failures >= 3 {
@@ -144,39 +168,97 @@ func retryManualStopRecovery(ctx context.Context, attempt func() error, delay ti
 		default:
 			return err
 		}
+		waiting := time.Now()
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-next.Done():
 		case <-time.After(delay):
+		}
+		waitErr := next.Err()
+		cancel()
+		if waitErr != nil {
+			return waitErr
+		}
+		if busy {
+			remaining -= time.Since(waiting)
+			if remaining <= 0 {
+				return context.DeadlineExceeded
+			}
 		}
 	}
 }
 
 func recoverManualStop(id string, journal *migration.ManualStopWatch) error {
-	if !journal.Armed() {
+	if !validWatchID(id) || !journal.Armed() {
 		return errSetupConflict
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), manualRecoveryLimit)
 	defer cancel()
-	return retryManualStopRecovery(ctx, func() error { return resumeManualProcdFor(ctx, nil, id, journal) }, time.Second)
+	if err := retryManualStopRecovery(ctx, func() error { return resumeManualProcdFor(ctx, nil, id, journal) }, time.Second); err != nil {
+		return err
+	}
+	return errManualAwaitingProbes
 }
 
 const watchStopCommand = "migrate-manual-watch-stop"
+const manualWatchAwaitingExit = 3
+
+var errManualAwaitingProbes = errors.New("restored services awaiting router and LAN verification")
+
+func manualWatchExit(err error) int {
+	// A joined deadline or failed guard must override the pending status.
+	if err == errManualAwaitingProbes {
+		return manualWatchAwaitingExit
+	}
+	if err == errManualInstalled {
+		return manualWatchInstalledExit
+	}
+	return 1
+}
+
+func waitManualWatch(ctx context.Context, done <-chan error) error {
+	if ctx == nil || done == nil {
+		return errSetupConflict
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		exit, ok := err.(*exec.ExitError)
+		if ok && exit.ExitCode() == manualWatchAwaitingExit {
+			return errManualAwaitingProbes
+		}
+		if ok && exit.ExitCode() == manualWatchInstalledExit {
+			return errManualInstalled
+		}
+		return errSetupConflict
+	}
+}
 
 func runManualStopWatch(id string) error {
+	return runManualWatchFor(id, false)
+}
+
+func manualWatchSocket(id string) (net.Conn, error) {
 	if os.Getuid() != 0 || os.Geteuid() != 0 || !validWatchID(id) {
-		return errSetupConflict
+		return nil, errSetupConflict
 	}
 	peer, err := unix.GetsockoptUcred(3, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil || peer.Uid != 0 || peer.Pid <= 1 || int(peer.Pid) != os.Getppid() {
-		return errSetupConflict
+		return nil, errSetupConflict
 	}
 	f := os.NewFile(3, "stop-watch")
 	if f == nil {
-		return errSetupConflict
+		return nil, errSetupConflict
 	}
-	conn, err := net.FileConn(f)
-	f.Close()
+	defer f.Close()
+	return net.FileConn(f)
+}
+
+func runManualWatchFor(id string, permanent bool) error {
+	conn, err := manualWatchSocket(id)
 	if err != nil {
 		return err
 	}
@@ -187,6 +269,7 @@ func runManualStopWatch(id string) error {
 		return err
 	}
 	var journal migration.ManualStopWatch
+	defer journal.CloseManualInstall()
 	if err := journal.Check(id, true); err != nil {
 		return err
 	}
@@ -197,11 +280,35 @@ func runManualStopWatch(id string) error {
 		if err := migration.CheckTrialUCI(false); err != nil {
 			return err
 		}
-		return acceptTrial("/var/run/wellboard", token)
-	}, func(got string) error { return recoverManualStop(got, &journal) })
+		if err := acceptTrial(trialRuntimeDir, token); err != nil {
+			return err
+		}
+		if permanent {
+			return journal.PinManualInstall(id)
+		}
+		return nil
+	}, func(got string) error {
+		err := recoverManualStop(got, &journal)
+		if permanent && err == errManualAwaitingProbes {
+			return finishManualRPCRecovery(got)
+		}
+		return err
+	})
 }
 
-func startManualStopWatch(id string) (net.Conn, error) {
+type manualWatchProcess struct {
+	net.Conn
+	done <-chan error
+}
+
+func startManualWatchFor(id string, permanent bool) (*manualWatchProcess, error) {
+	if permanent {
+		return startManualWatchChild(id, watchKeepCommand, id, manualKeepConsent+id)
+	}
+	return startManualWatchChild(id, watchStopCommand, id)
+}
+
+func startManualWatchChild(id string, args ...string) (*manualWatchProcess, error) {
 	if os.Getuid() != 0 || os.Geteuid() != 0 || !validWatchID(id) {
 		return nil, errSetupConflict
 	}
@@ -216,7 +323,7 @@ func startManualStopWatch(id string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command("/proc/self/exe", watchStopCommand, id)
+	cmd := exec.Command("/proc/self/exe", args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
 	cmd.Dir = "/"
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -226,10 +333,14 @@ func startManualStopWatch(id string) (net.Conn, error) {
 		return nil, err
 	}
 	child.Close()
-	go cmd.Wait()
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
 	if err := manualWatchReady(conn, id); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	return conn, nil
+	return &manualWatchProcess{Conn: conn, done: done}, nil
 }

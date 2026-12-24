@@ -17,6 +17,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Offline guest fixtures supply their own network evidence outside the controller.
+func fixtureBeforeStop(_ migration.ServicePIDs104, stable func() error) error { return stable() }
+
+func withActiveProcd(ctx context.Context, input migration.ManualInstallInput, action func(func() error) error, probe func(context.Context) error) error {
+	_, err := runWatchedTrial(ctx, input, fixtureBeforeStop, action, probe)
+	return err
+}
+
 func TestStopManualServices(t *testing.T) {
 	type state = migration.ServicePIDs104
 	nikki := state{Nikki: 43, NikkiSupervisor: 42, NikkiPolicy: strings.Repeat("a", 64), NikkiLAN: "br-lan"}

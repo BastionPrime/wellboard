@@ -77,7 +77,11 @@ func resumeManualProcdFor(ctx context.Context, lanProbe func(context.Context) er
 	if os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errSetupConflict
 	}
-	restoring := stopID != ""
+	watching := stopID != ""
+	if watching && (!validWatchID(stopID) || !journal.Armed() || lanProbe != nil) || !watching && journal != nil {
+		return errSetupConflict
+	}
+	restoring := watching
 	ready := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -91,9 +95,13 @@ func resumeManualProcdFor(ctx context.Context, lanProbe func(context.Context) er
 		return firewall104(false)
 	}
 	return lockedManualRecovery("/var/run", "/var/lock", ready, func(locks serviceLocks104, check func() error) error {
-		if stopID != "" {
-			if journal == nil {
-				return errSetupConflict
+		if watching {
+			kept, err := journal.ResolveManualInstall(stopID, check)
+			if err != nil {
+				return err
+			}
+			if kept {
+				return errManualInstalled
 			}
 			stopped := func() error {
 				if err := check(); err != nil {
@@ -133,7 +141,7 @@ func resumeManualProcdFor(ctx context.Context, lanProbe func(context.Context) er
 				return err
 			}
 		}
-		return migration.StartRestoredManual(check, manualServicesStopped, func(want migration.ManualServicePlan, authorized, verifyOff func() error) error {
+		startServices := func(want migration.ManualServicePlan, authorized, verifyOff func() error) error {
 			guard := func() error {
 				if err := authorized(); err != nil {
 					return err
@@ -149,7 +157,13 @@ func resumeManualProcdFor(ctx context.Context, lanProbe func(context.Context) er
 			}
 			a := serviceActions104{read: runningServices104, off: verifyOff, start: start, pause: func() { time.Sleep(250 * time.Millisecond) }}
 			return resumeManualServices(a, want, guard)
-		}, func(want migration.ManualServicePlan, authorized func() error) error {
+		}
+		if watching {
+			return journal.ResumeToChecking(stopID, check, manualServicesStopped, startServices, func(want migration.ManualServicePlan, authorized func() error) error {
+				return observeManualReturn(ctx, want, authorized, runningServicesContext104)
+			})
+		}
+		return migration.StartRestoredManual(check, manualServicesStopped, startServices, func(want migration.ManualServicePlan, authorized func() error) error {
 			return checkManualPaths(ctx, want, func() error {
 				if err := authorized(); err != nil {
 					return err
@@ -158,6 +172,24 @@ func resumeManualProcdFor(ctx context.Context, lanProbe func(context.Context) er
 			}, runningServices104, manualRouterInternet, lanProbe)
 		})
 	})
+}
+
+func observeManualReturn(ctx context.Context, want migration.ManualServicePlan, authorized func() error, read func(context.Context) (migration.ServicePIDs104, error)) error {
+	if ctx == nil || ctx.Err() != nil || authorized == nil || read == nil {
+		return errSetupConflict
+	}
+	guard := func() error {
+		if err := authorized(); err != nil {
+			return err
+		}
+		return checkManualResumeLAN(ctx, want)
+	}
+	if err := observeManualServices(want, guard, func() (migration.ServicePIDs104, error) {
+		return read(ctx)
+	}, func() {}); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func waitForTrialCleanup(dir string, marker func() error) error {

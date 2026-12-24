@@ -130,13 +130,21 @@ func (l serviceLocks104) stopManualProcd(ctx context.Context, want migration.Ser
 
 var errManualRollbackPending = errors.New("active trial ended; recovery pending")
 
-func withActiveProcd(ctx context.Context, input migration.ManualInstallInput, action func(func() error) error, probe func(context.Context) error) error {
-	if ctx == nil || ctx.Err() != nil || action == nil || probe == nil {
-		return errSetupConflict
+type manualBeforeStop func(migration.ServicePIDs104, func() error) error
+
+func runWatchedTrial(ctx context.Context, input migration.ManualInstallInput, before manualBeforeStop, action func(func() error) error, probe func(context.Context) error) (<-chan error, error) {
+	return runWatchedSwitch(ctx, input, before, action, probe, nil)
+}
+
+type manualPromotion func(token string, observed active104, check func() error, identity func(bool) (string, error)) error
+
+func runWatchedSwitch(ctx context.Context, input migration.ManualInstallInput, before manualBeforeStop, action func(func() error) error, probe func(context.Context) error, keep manualPromotion) (<-chan error, error) {
+	if ctx == nil || ctx.Err() != nil || before == nil || action == nil || probe == nil {
+		return nil, errSetupConflict
 	}
-	watch, err := startManualStopWatch(input.ID)
+	watch, err := startManualWatchFor(input.ID, keep != nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer watch.Close()
 	ready := func(id string) error {
@@ -145,14 +153,21 @@ func withActiveProcd(ctx context.Context, input migration.ManualInstallInput, ac
 		}
 		return manualWatchReady(watch, id)
 	}
-	if err := stopWithManualWatch(ctx, input, ready, func(token string) error { return sendTrialHandoff(watch, input.ID, token) }, action, probe); err != nil {
-		return err
+	if err := switchWithManualWatch(ctx, input, ready, func(token string) error { return sendTrialHandoff(watch, input.ID, token) }, before, action, probe, keep); err != nil {
+		return watch.done, err
 	}
-	return errManualRollbackPending
+	if keep != nil {
+		return watch.done, nil
+	}
+	return watch.done, errManualRollbackPending
 }
 
-func stopWithManualWatch(ctx context.Context, input migration.ManualInstallInput, ready func(string) error, handoff func(string) error, action func(func() error) error, probe func(context.Context) error) error {
-	if ctx == nil || ready == nil || handoff == nil || action == nil || probe == nil || os.Getuid() != 0 || os.Geteuid() != 0 {
+func stopWithManualWatch(ctx context.Context, input migration.ManualInstallInput, ready func(string) error, handoff func(string) error, before manualBeforeStop, action func(func() error) error, probe func(context.Context) error) error {
+	return switchWithManualWatch(ctx, input, ready, handoff, before, action, probe, nil)
+}
+
+func switchWithManualWatch(ctx context.Context, input migration.ManualInstallInput, ready func(string) error, handoff func(string) error, before manualBeforeStop, action func(func() error) error, probe func(context.Context) error, keep manualPromotion) error {
+	if ctx == nil || ready == nil || handoff == nil || before == nil || action == nil || probe == nil || os.Getuid() != 0 || os.Geteuid() != 0 {
 		return errSetupConflict
 	}
 	return lockedManualRecovery("/var/run", "/var/lock", func() error {
@@ -200,10 +215,35 @@ func stopWithManualWatch(ctx context.Context, input migration.ManualInstallInput
 				}
 				return ready(input.ID)
 			}
-			if err := startManualTrial(ctx, locks, func() error { return guard(ctx) }, identity, handoff); err != nil {
+			var token string
+			if err := startManualTrial(ctx, locks, func() error { return guard(ctx) }, identity, func(t string) error {
+				if err := handoff(t); err != nil {
+					return err
+				}
+				token = t
+				return nil
+			}); err != nil {
 				return err
 			}
-			return runManualTrialProbe(ctx, manualTrialProbeLimit, guard, identity, readTrialRuntime, probe)
+			var observed active104
+			read := func(c context.Context) (active104, error) {
+				v, err := readTrialRuntime(c)
+				if err == nil {
+					observed = v
+				}
+				return v, err
+			}
+			if err := runManualTrialProbe(ctx, manualTrialProbeLimit, guard, identity, read, probe); err != nil || keep == nil {
+				return err
+			}
+			return keep(token, observed, func() error { return guard(ctx) }, identity)
+		}, func(want migration.ServicePIDs104, stable func() error) error {
+			return before(want, func() error {
+				if err := stable(); err != nil {
+					return err
+				}
+				return network.verify(ctx)
+			})
 		})
 	})
 }

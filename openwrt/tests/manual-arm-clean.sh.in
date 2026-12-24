@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+stage=guest
+trap 'rc=$?; echo "ARM_SWAP_STAGE=clean_$stage status=$rc"' EXIT
+step() { stage=$1; echo "ARM_SWAP_STAGE=clean_$stage uptime=$(cut -d. -f1 /proc/uptime)"; }
+[ "$(id -u)" = 0 ]
+[ "$(uname -rm)" = '6.12.112 aarch64' ]
+[ "$(ubus call system board | jsonfilter -e '@.release.target')" = armsr/armv8 ]
+[ "$(ubus call system board | jsonfilter -e '@.release.version')" = 25.12.6 ]
+[ "$(cat /etc/apk/arch)" = aarch64_generic ]
+[ "$(ls -1 /sys/class/net)" = lo ]
+[ "$(cat /sys/block/vda/ro)" = 1 ] && [ "$(cat /sys/block/vdc/ro)" = 1 ] || exit 1
+[ -f /mnt/wb-arm-clean ] && [ ! -e /mnt/combined ] && [ ! -e /mnt/wb-arm-swap ] || exit 1
+awk '$1=="/dev/vda" && $2=="/mnt" && $4~/^ro,/{n++}END{exit n!=1}' /proc/mounts
+step kernel
+ubus -t 45 wait_for service network.interface session
+for i in $(seq 1 32); do
+    if nft list chain inet fw4 prerouting >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+nft list chain inet fw4 prerouting >/dev/null
+apk --no-progress --no-cache --repositories-file /dev/null --no-network -X /mnt/armsr/packages.adb add kmod-inet-diag kmod-nft-socket kmod-nft-tproxy
+for name in inet_diag nft_socket nft_tproxy; do [ -d /sys/module/$name ]; done
+echo ARM_CLEAN_KERNEL_OK
+step overlay
+base=/tmp/wb-clean
+root=$base/root
+[ ! -e "$base" ]
+mkdir -m 700 "$base"
+mkdir "$root" "$base/lower" "$base/upper" "$base/work"
+mount -t squashfs -o ro /dev/vdc "$base/lower"
+[ "$(cat "$base/lower/etc/apk/arch")" = aarch64_cortex-a53 ]
+for file in etc/apk/arch etc/apk/world lib/apk/db/installed; do sha256sum "$base/lower/$file"; done >"$base/lower.sha"
+mount -t overlay -o lowerdir="$base/lower",upperdir="$base/upper",workdir="$base/work" overlay "$root"
+for path in proc sys dev mnt; do mount -o bind "/$path" "$root/$path"; done
+mount -t tmpfs -o mode=1777,size=160m tmpfs "$root/tmp"
+mkdir -p "$root/tmp/run/ubus" "$root/tmp/lock" "$root/tmp/log" "$root/tmp/tmp" "$root/tmp/state" "$root/tmp/.uci"
+mount -o bind /var/run/ubus "$root/var/run/ubus"
+step userspace
+chroot "$root" /bin/sh /mnt/clean.sh prepare
+step rpcd_stop
+old=$(ubus -t 3 call service list '{"name":"rpcd"}' | jsonfilter -e '@.rpcd.instances[*].pid')
+case "$old" in ''|0|1|*[!0-9]*) exit 1;; esac
+/etc/init.d/rpcd stop
+step rpcd_idle
+for i in $(seq 1 12); do
+    if ! pidof rpcd >/dev/null; then break; fi
+    sleep 1
+done
+if pidof rpcd >/dev/null; then exit 1; fi
+[ ! -e "/proc/$old" ]
+objects=$(ubus -t 3 list)
+if printf '%s\n' "$objects" | grep -Fxq session; then exit 1; fi
+step rpcd_start
+ubus -t 5 call service set '{"name":"rpcd","instances":{"bpi":{"command":["/usr/sbin/chroot","/tmp/wb-clean/root","/sbin/rpcd","-s","/var/run/ubus/ubus.sock"]}}}' >/dev/null
+step rpcd_session
+ubus -t 15 wait_for session
+step rpcd_pid
+pid=$(ubus -t 3 call service list '{"name":"rpcd"}' | jsonfilter -e '@.rpcd.instances.bpi.pid')
+case "$pid" in ''|0|1|*[!0-9]*) exit 1;; esac
+started=$(awk '{print $22}' "/proc/$pid/stat")
+[ -n "$started" ]
+check_rpcd() {
+    [ "$(readlink "/proc/$pid/root")" = "$root" ]
+    [ "$(readlink "/proc/$pid/exe")" = "$root/sbin/rpcd" ]
+    [ "$(awk '{print $22}' "/proc/$pid/stat")" = "$started" ]
+}
+check_rpcd
+echo "ARM clean rpcd procd=$pid root=$root"
+step transaction
+chroot "$root" /bin/sh /mnt/clean.sh install "$pid" "$started"
+step cleanup
+check_rpcd
+ubus -t 5 call service delete '{"name":"rpcd"}' >/dev/null
+sha256sum -c "$base/lower.sha" >/dev/null
+[ ! -e /etc/config/wellboard ] && [ ! -e /usr/bin/wellboard ] || exit 1
+[ "$(ls /sys/class/net)" = lo ]
+echo ARM_CLEAN_PASS
