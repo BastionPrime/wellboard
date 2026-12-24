@@ -38,6 +38,10 @@ type setupPreview struct {
 	defaults [2]manualDefault
 	tables   [2]int
 	mwan     bool
+
+	idleDocker  bool
+	dockerIndex int
+	pendingWAN6 bool
 }
 type setupInterface struct {
 	Name   string `json:"interface"`
@@ -50,29 +54,54 @@ var errSetupConflict = errors.New("setup conflict")
 // Do not guess the role of arbitrary netifd interfaces.
 func initialTopology(raw []byte) (setupPreview, error) {
 	var dump struct {
-		Interfaces []setupInterface `json:"interface"`
+		Interfaces []json.RawMessage `json:"interface"`
 	}
 	if json.Unmarshal(raw, &dump) != nil {
 		return setupPreview{}, model.ErrProfile
 	}
-	links := map[string]setupInterface{}
-	for _, l := range dump.Interfaces {
+	type link struct {
+		setupInterface
+		Base string `json:"device"`
+		wire json.RawMessage
+	}
+	links := map[string]link{}
+	for _, entry := range dump.Interfaces {
+		var l link
+		if json.Unmarshal(entry, &l) != nil {
+			return setupPreview{}, model.ErrProfile
+		}
 		if _, dup := links[l.Name]; dup {
 			return setupPreview{}, errSetupConflict
 		}
 		switch l.Name {
-		case "lan", "wan", "wan6", "wanb", "wanb6", "loopback":
+		case "lan", "wan", "wan6", "wanb", "wanb6", "loopback", "docker":
 		default:
 			return setupPreview{}, errSetupConflict
 		}
+		l.wire = entry
 		links[l.Name] = l
 	}
 	lan, wan := links["lan"], links["wan"]
 	if !lan.Up || !wan.Up || !wanNamePattern.MatchString(lan.Device) || !wanNamePattern.MatchString(wan.Device) || lan.Device == wan.Device || lan.Device == "lo" || wan.Device == "lo" {
 		return setupPreview{}, errSetupConflict
 	}
+	_, idleDocker := links["docker"]
+	if idleDocker {
+		if !inactiveSetupLink(links["docker"].wire, "docker", "docker0") {
+			return setupPreview{}, errSetupConflict
+		}
+		for name, other := range links {
+			if name != "docker" && (other.Device == "docker0" || other.Base == "docker0") {
+				return setupPreview{}, errSetupConflict
+			}
+		}
+	}
+	pendingWAN6 := false
 	if six, ok := links["wan6"]; ok && six.Device != wan.Device {
-		return setupPreview{}, errSetupConflict
+		if wan.Base != wan.Device || !inactiveSetupLink(six.wire, "wan6", wan.Device) {
+			return setupPreview{}, errSetupConflict
+		}
+		pendingWAN6 = true
 	}
 	second, dual := links["wanb"]
 	if dual && (!second.Up || !wanNamePattern.MatchString(second.Device) || second.Device == "lo" || second.Device == lan.Device || second.Device == wan.Device) {
@@ -81,7 +110,11 @@ func initialTopology(raw []byte) (setupPreview, error) {
 	if six, ok := links["wanb6"]; ok && (!dual || six.Device != second.Device) {
 		return setupPreview{}, errSetupConflict
 	}
-	return setupPreview{LAN: lan.Device, WAN: wan.Name, WAN2: second.Name, Port: 7893, IPv6: true, devices: [2]string{wan.Device, second.Device}, tables: [2]int{11, 12}}, nil
+	return setupPreview{
+		LAN: lan.Device, WAN: wan.Name, WAN2: second.Name, Port: 7893, IPv6: true,
+		devices: [2]string{wan.Device, second.Device}, tables: [2]int{11, 12},
+		idleDocker: idleDocker, pendingWAN6: pendingWAN6,
+	}, nil
 }
 
 // After boot procd may retain an empty registration for a disabled service.
@@ -132,6 +165,12 @@ func inspectTopology(ctx context.Context) (setupPreview, error) {
 	preview, err := initialTopology(b)
 	if err != nil {
 		return setupPreview{}, err
+	}
+	if preview.idleDocker {
+		preview.dockerIndex, err = idleDockerBridge("/sys/class/net/docker0")
+		if err != nil {
+			return setupPreview{}, err
+		}
 	}
 	if _, err = os.Stat("/usr/sbin/mwan3"); errors.Is(err, os.ErrNotExist) {
 		return preview, nil
