@@ -175,13 +175,14 @@ func (tree manualTree) fitsAt(dir string, archive bool) bool {
 	if uint64(fs.Bavail) <= need/block {
 		return false
 	}
-	if fs.Type == unix.TMPFS_MAGIC || fs.Type == unix.RAMFS_MAGIC {
-		var mem unix.Sysinfo_t
-		if unix.Sysinfo(&mem) != nil || uint64(mem.Freeram)*uint64(mem.Unit) < need+(64<<20) {
-			return false
-		}
+	if fs.Type != unix.TMPFS_MAGIC && fs.Type != unix.RAMFS_MAGIC {
+		return true
 	}
-	return true
+	var mem unix.Sysinfo_t
+	if unix.Sysinfo(&mem) != nil {
+		return false
+	}
+	return manualMemoryFits(dir, archive, fs, mem, need+manualRAMReserve)
 }
 
 func backupManualTree(etc, archive string, password []byte) error {
