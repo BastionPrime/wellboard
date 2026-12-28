@@ -55,6 +55,21 @@
         "action": {
           "$ref": "#/$defs/RouteAction"
         },
+        "action_choices": {
+          "description": "Ordered mutually exclusive alternatives. The active action must match one choice. Group choices must reference selected select groups or checked fallback groups, including at least one checked fallback.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ChoiceAction"
+          },
+          "contains": {
+            "properties": {
+              "kind": { "const": "GROUP" }
+            }
+          }
+        },
         "failure": {
           "$ref": "#/$defs/FailurePolicy"
         }
@@ -70,6 +85,32 @@
         "action",
         "failure"
       ],
+      "dependentSchemas": {
+        "action_choices": {
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/ChoiceAction"
+            },
+            "failure": {
+              "const": { "kind": "BLOCK" }
+            }
+          },
+          "if": {
+            "properties": {
+              "action": {
+                "const": { "kind": "DIRECT" }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "action_choices": {
+                "contains": { "const": { "kind": "DIRECT" } }
+              }
+            }
+          }
+        }
+      },
       "description": "condition AND legacy selectors (OR within each list). Depth <=5, <=128 nodes per rule. Unknown stays unknown under NOT. BYPASS source selectors only. Exception stage before regular rules; ascending priority, then array position.",
       "anyOf": [
         {
@@ -188,6 +229,12 @@
           ]
         }
       ]
+    },
+    "ChoiceAction": {
+      "$ref": "#/$defs/RouteAction",
+      "properties": {
+        "kind": { "enum": ["GROUP", "DIRECT"] }
+      }
     },
     "RouteAction": {
       "oneOf": [

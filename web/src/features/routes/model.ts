@@ -1,5 +1,6 @@
-import { groupIndex, type GroupChoice } from '../../groupMembers'
-export type Item = { id: string; name: string; disabled?: boolean; missing?: boolean }
+import { groupIndex, validLinkedGroup, type GroupChoice } from '../../groupMembers'
+export type Item = { id: string; name: string; disabled?: boolean; missing?: boolean; enabled?: boolean }
+export type ActionChoice = { kind: 'GROUP'; target_id: string } | { kind: 'DIRECT'; target_id?: never }
 export const fields = [
   'device',
   'device_group',
@@ -38,6 +39,7 @@ export type Rule = Item & {
   condition: Node
   loose: Node[]
   action: Action
+  action_choices?: ActionChoice[]
   failure: Action & { final?: string }
   original?: { tree: Node; wire: WireRule }
 }
@@ -68,10 +70,17 @@ export type Mapping = {
   mode: string
   action: Action
 }
+type ChoiceItem = Pick<Item, 'id' | 'disabled' | 'missing' | 'enabled'>
+type ChoiceInventory = {
+  servers: (ChoiceItem & GroupChoice)[]
+  server_groups: (ChoiceItem & GroupChoice)[]
+  subscriptions?: (ChoiceItem & { unavailable?: string })[]
+}
 export type Profile = {
   id: string
   revision: number
-  servers: Item[]
+  servers: (Item & GroupChoice)[]
+  subscriptions?: (Item & { unavailable?: string })[]
   server_groups: (Item & GroupChoice & { server_ids: string[] })[]
   devices: Item[]
   device_groups: Item[]
@@ -258,6 +267,84 @@ export function target(p: Profile, a: Action) {
       true)
   )
 }
+const measuredCheck = 'https_204_60s'
+const available = (item?: ChoiceItem) => !!item && !item.disabled && !item.missing && item.enabled !== false
+
+export function actionChoiceKey(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return
+  const a = value as Action
+  if (Object.keys(value).some(k => k !== 'kind' && k !== 'target_id')) return
+  if (a.kind === 'DIRECT' && !Object.prototype.hasOwnProperty.call(value, 'target_id')) return 'DIRECT'
+  if (a.kind === 'GROUP' && typeof a.target_id === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(a.target_id)) return `GROUP:${a.target_id}`
+}
+
+export function actionChoiceInventory(p: ChoiceInventory) {
+  const groups = new Map(p.server_groups.map(g => [g.id, g]))
+  const servers = new Map(p.servers.map(s => [s.id, s]))
+  const subs = new Map(p.subscriptions?.map(s => [s.id, s]))
+  const index = groupIndex(p)
+  const subscriptionAvailable = (id?: string) => {
+    if (!id) return true
+    const s = subs.get(id)
+    return available(s) && !s?.unavailable
+  }
+  const serverAvailable = (id: string) => available(servers.get(id)) && subscriptionAvailable(servers.get(id)?.subscription_id)
+  const hasAvailableLeaf = (id: string): boolean => {
+    if (servers.has(id)) return serverAvailable(id)
+    const g = groups.get(id)
+    return !!g && available(g) && subscriptionAvailable(g.subscription_id) &&
+      (g.selected_id ? hasAvailableLeaf(g.selected_id) : !!g.server_ids?.some(hasAvailableLeaf))
+  }
+  function mode(value: unknown) {
+    const key = actionChoiceKey(value)
+    if (key === 'DIRECT') return 'direct'
+    if (!key) return
+    const g = groups.get(key.slice('GROUP:'.length))
+    if (!g || !available(g) || !subscriptionAvailable(g.subscription_id) ||
+        !validLinkedGroup(g, p.servers, p.subscriptions ?? []) || !index.expand(g.id, true)?.length) return
+    if (g.strategy === 'fallback' && g.health_check === measuredCheck && !g.selected_id && !g.subscription_id && !g.tag &&
+        g.server_ids && g.server_ids.length >= 2 && g.server_ids.length <= 64 && g.server_ids.every(id => servers.has(id)) &&
+        g.server_ids.some(serverAvailable)) return 'automatic'
+    if (g.strategy === 'select' && !g.health_check && g.selected_id && hasAvailableLeaf(g.selected_id)) return 'manual'
+  }
+  return { mode, serverAvailable }
+}
+
+type ChoiceRule = { action_choices?: ActionChoice[]; action?: Action; failure?: Action }
+export function validActionChoices(inventory: ReturnType<typeof actionChoiceInventory>, r: ChoiceRule) {
+  const choices = r.action_choices
+  if (choices === undefined) return true
+  if (!Array.isArray(choices) || choices.length < 2 || choices.length > 64 ||
+      r.failure?.kind !== 'BLOCK' || Object.keys(r.failure).some(k => k !== 'kind')) return false
+  const seen = new Set<string>()
+  let measured = false
+  for (const choice of choices) {
+    const key = actionChoiceKey(choice), mode = inventory.mode(choice)
+    if (!key || !mode || seen.has(key)) return false
+    seen.add(key)
+    if (mode === 'automatic') measured = true
+  }
+  return measured && seen.has(actionChoiceKey(r.action) ?? '')
+}
+
+export function chooseRuleAction(inventory: ReturnType<typeof actionChoiceInventory>, r: Rule, index: number) {
+  const choice = Array.isArray(r.action_choices) ? r.action_choices[index] : undefined
+  if (!choice || !inventory.mode(choice)) return
+  r.action = copy(choice)
+}
+
+export function chooseActionServer(p: ChoiceInventory, r: ChoiceRule, groupId: string, serverId: string) {
+  const group = p.server_groups.find(g => g.id === groupId)
+  if (group?.strategy === 'select' && referencesActionChoice(r, groupId) &&
+      group.server_ids?.includes(serverId) && actionChoiceInventory(p).serverAvailable(serverId)) {
+    group.selected_id = serverId
+  }
+}
+
+export function referencesActionChoice(r: ChoiceRule, id: string) {
+  return Array.isArray(r.action_choices) && r.action_choices.some(a => a?.kind === 'GROUP' && a.target_id === id)
+}
+
 function failureOK(p:Profile, primary:Action, f:Action) {
   if (f.kind !== 'FALLBACK') return ['DIRECT','BLOCK'].includes(f.kind) && !f.targets && !f.target_id && !f.final
   if ((f.targets && f.target_id) || !['BLOCK','DIRECT'].includes(f.final ?? '')) return false
@@ -278,7 +365,9 @@ function failureOK(p:Profile, primary:Action, f:Action) {
 function depth(n:Node):number { return 1 + Math.max(0,...n.children.map(depth)) }
 export function errors(p: Profile) {
   const out: string[] = []
+  const inventory = p.rules.some(r => r.action_choices !== undefined) ? actionChoiceInventory(p) : undefined
   for (const r of p.rules) {
+    if (inventory && !validActionChoices(inventory, r)) out.push(`${r.id}/action_choices`)
     const tree = nodes(r.condition)
     if (
       (r.exception && r.action.kind==='BYPASS') || !r.name.trim() ||
@@ -342,7 +431,7 @@ export function shadows(p: Profile) {
 }
 
 type WireNode = {op:string; value?:string; children?:WireNode[]}
-type WireRule = Item & Pick<Rule,'enabled'|'priority'|'action'|'failure'> & {
+type WireRule = Item & Pick<Rule,'enabled'|'priority'|'action'|'action_choices'|'failure'> & {
   device_ids:string[]; device_group_ids:string[]; service_ids:string[]
   condition?:WireNode; exception?:boolean
 }
@@ -381,6 +470,7 @@ export function exportProfile(profile:Profile):FlatProfile {
     const {loose,original,condition,exception,...base}=r
     if(original && unchanged(r)) {
       const wire={...original.wire,...base}
+      if (base.action_choices === undefined) delete wire.action_choices
       if(exception || wire.exception!==undefined) wire.exception=exception
       return wire
     }

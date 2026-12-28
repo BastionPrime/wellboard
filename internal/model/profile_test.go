@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -378,6 +379,76 @@ func TestServerTagValidation(t *testing.T) {
 	for _, raw := range []string{`{"tag":null}`, `{"tag":""}`, `{"tag":".a"}`} {
 		if json.Unmarshal([]byte(raw), new(ServerGroup)) == nil {
 			t.Errorf("accepted %s", raw)
+		}
+	}
+}
+
+func TestHealthCheckGroupValidation(t *testing.T) {
+	base := func() Profile {
+		p := Profile{
+			ID: "profile", SchemaVersion: 1, Revision: 1,
+			Servers:       []ProfileServer{{ID: "a", Name: "A", Type: "vless"}, {ID: "b", Name: "B", Type: "vless"}},
+			ServerGroups:  []ServerGroup{{ID: "pool", Name: "Pool", Strategy: "fallback", HealthCheck: HealthCheckHTTPS204, ServerIDs: []string{"a", "b"}}},
+			DefaultAction: RouteAction{Kind: "GROUP", TargetID: "pool"},
+		}
+		raw, err := json.Marshal(p)
+		if err != nil || !StrictJSON(raw, &p) || !p.Standalone() || p.ServerGroups[0].HealthCheck != HealthCheckHTTPS204 {
+			t.Fatal("checked group did not round-trip", err)
+		}
+		return p
+	}
+	for name, mutate := range map[string]func(*Profile){
+		"unknown":      func(p *Profile) { p.ServerGroups[0].HealthCheck = "other" },
+		"ordered":      func(p *Profile) { p.ServerGroups[0].Strategy = "ordered" },
+		"selected":     func(p *Profile) { p.ServerGroups[0].SelectedID = "a" },
+		"subscription": func(p *Profile) { p.ServerGroups[0].SubscriptionID = "sub" },
+		"tag":          func(p *Profile) { p.ServerGroups[0].Tag = "tag" },
+		"single":       func(p *Profile) { p.ServerGroups[0].ServerIDs = []string{"a"} },
+		"duplicate":    func(p *Profile) { p.ServerGroups[0].ServerIDs = []string{"a", "a"} },
+		"missing ref":  func(p *Profile) { p.ServerGroups[0].ServerIDs = []string{"a", "missing"} },
+		"nested": func(p *Profile) {
+			p.ServerGroups = append(p.ServerGroups, ServerGroup{ID: "outer", Name: "Outer", Strategy: "ordered", ServerIDs: []string{"pool"}})
+		},
+		"direct": func(p *Profile) { p.DefaultFailover = &FailurePolicy{Kind: "DIRECT"} },
+		"extra fallback": func(p *Profile) {
+			p.Servers = append(p.Servers, ProfileServer{ID: "c", Name: "C", Type: "vless"})
+			p.DefaultFailover = &FailurePolicy{Kind: "FALLBACK", TargetID: "c", Final: "BLOCK"}
+		},
+		"fallback target": func(p *Profile) {
+			p.DefaultAction = RouteAction{Kind: "SERVER", TargetID: "c"}
+			p.Servers = append(p.Servers, ProfileServer{ID: "c", Name: "C", Type: "vless"})
+			p.DefaultFailover = &FailurePolicy{Kind: "FALLBACK", TargetID: "pool", Final: "BLOCK"}
+		},
+		"geography": func(p *Profile) {
+			p.Geography = []GeoPolicy{{ID: "geo", Default: p.DefaultAction, Countries: map[string]RouteAction{"de": {Kind: "BLOCK"}}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := base()
+			mutate(&p)
+			if p.Validate() == nil {
+				t.Fatal("accepted invalid checked group composition")
+			}
+		})
+	}
+	p := base()
+	for i := 2; i < 65; i++ {
+		id := fmt.Sprintf("edge-%d", i)
+		p.Servers = append(p.Servers, ProfileServer{ID: id, Name: id, Type: "vless"})
+		p.ServerGroups[0].ServerIDs = append(p.ServerGroups[0].ServerIDs, id)
+	}
+	if p.Validate() == nil {
+		t.Fatal("accepted 65 members")
+	}
+	p.ServerGroups[0].ServerIDs = p.ServerGroups[0].ServerIDs[:64]
+	if err := p.Validate(); err != nil {
+		t.Fatal("rejected 64 members", err)
+	}
+	for _, mode := range []string{`""`, `"https_204_60s"`, `"unknown"`, `null`, `false`} {
+		var g ServerGroup
+		ok := StrictJSON([]byte(`{"health_check":`+mode+`}`), &g)
+		if ok != (mode == `""` || mode == `"https_204_60s"`) {
+			t.Fatalf("unexpected result for %s: %v", mode, ok)
 		}
 	}
 }

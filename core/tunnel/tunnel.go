@@ -204,10 +204,14 @@ func Listeners() map[string]C.InboundListener {
 
 // Публикуем серверы и правила одной версии под общей блокировкой match.
 func UpdateRouting(p map[string]C.Proxy, pp map[string]P.ProxyProvider, r []C.Rule, sr map[string][]C.Rule, rp map[string]P.RuleProvider) {
+	managedHealth.Lock()
+	stopManagedHealth()
 	configMux.Lock()
 	retired := retireChangedUDP(rules, r)
 	proxies, providers, rules, subRules, ruleProviders = p, pp, r, sr, rp
 	configMux.Unlock()
+	startManagedHealth(p, r, sr)
+	managedHealth.Unlock()
 	for _, s := range retired {
 		s.finish()
 	}
@@ -215,11 +219,16 @@ func UpdateRouting(p map[string]C.Proxy, pp map[string]P.ProxyProvider, r []C.Ru
 
 // UpdateRules handle update rules
 func UpdateRules(newRules []C.Rule, newSubRule map[string][]C.Rule, rp map[string]P.RuleProvider) {
+	managedHealth.Lock()
+	defer managedHealth.Unlock()
+	stopManagedHealth()
 	configMux.Lock()
 	rules = newRules
 	ruleProviders = rp
 	subRules = newSubRule
+	p := proxies
 	configMux.Unlock()
+	startManagedHealth(p, newRules, newSubRule)
 }
 
 // Proxies return all proxies
@@ -239,6 +248,10 @@ func RuleProviders() map[string]P.RuleProvider {
 
 // UpdateProxies handle update proxies
 func UpdateProxies(newProxies map[string]C.Proxy, newProviders map[string]P.ProxyProvider) {
+	managedHealth.Lock()
+	defer managedHealth.Unlock()
+	// Measured routes must be installed with their proxies via UpdateRouting.
+	stopManagedHealth()
 	configMux.Lock()
 	proxies = newProxies
 	providers = newProviders
@@ -714,6 +727,9 @@ func match(metadata *C.Metadata, helper C.RuleMatchHelper) (C.Proxy, C.Rule, err
 			if matched, ada := rule.Match(metadata, helper); matched {
 				adapter, ok := proxies[ada]
 				if !ok {
+					if managed && compiled.HealthCheck204 {
+						return nil, rule, errNoCandidate
+					}
 					continue
 				}
 

@@ -240,6 +240,10 @@
           "$ref": "#/$defs/ServerTag",
           "description": "Binds server_ids to exactly all servers with this tag, including disabled and missing servers. Membership is checked by profile validation."
         },
+        "health_check": {
+          "enum": ["", "https_204_60s"],
+          "description": "Empty or omitted preserves the ordinary strategy. https_204_60s probes each static fallback server every 60 seconds with a 5-second timeout. Profile validation requires server members only and terminal BLOCK."
+        },
         "selected_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
@@ -256,6 +260,18 @@
         }
       },
       "dependentSchemas": {
+        "health_check": {
+          "if": {"properties": {"health_check": {"const": "https_204_60s"}}},
+          "then": {
+            "properties": {
+              "strategy": {"const": "fallback"},
+              "server_ids": {"minItems": 2, "maxItems": 64},
+              "tag": false,
+              "subscription_id": false,
+              "selected_id": false
+            }
+          }
+        },
         "selected_id": {"properties": {"strategy": {"const": "select"}}},
         "subscription_id": {"properties": {"strategy": {"enum": ["select", "ordered", "fallback"]}}},
         "tag": {

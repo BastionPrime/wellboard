@@ -42,6 +42,10 @@ func NewID() string {
 var ErrProfile = errors.New("invalid profile")
 var ErrSchema = errors.New("unsupported schema")
 
+func validHealthCheck(mode string) bool {
+	return mode == "" || mode == HealthCheckHTTPS204
+}
+
 func (p Profile) Validate() error {
 	if p.SchemaVersion != ProfileSchema {
 		return ErrSchema
@@ -128,6 +132,13 @@ func (p Profile) Validate() error {
 		if !add(g.ID, g.Name, "group") || len(g.ServerIDs) == 0 || !ValidID(g.Strategy) {
 			return ErrProfile
 		}
+		if !validHealthCheck(g.HealthCheck) {
+			return ErrProfile
+		}
+		if g.HealthCheck != "" && (g.Strategy != "fallback" || g.SelectedID != "" || g.SubscriptionID != "" || g.Tag != "" ||
+			len(g.ServerIDs) < 2 || len(g.ServerIDs) > 64 || !refs("server", g.ServerIDs)) {
+			return ErrProfile
+		}
 		if g.SelectedID != "" && (g.Strategy != "select" || !slices.Contains(g.ServerIDs, g.SelectedID)) {
 			return ErrProfile
 		}
@@ -177,7 +188,7 @@ func (p Profile) Validate() error {
 				return true
 			}
 			child, ok := byID[id]
-			if !ok || depth > 16 {
+			if !ok || depth > 16 || depth > 1 && child.HealthCheck != "" {
 				return false
 			}
 			for _, member := range child.ServerIDs {
@@ -255,7 +266,10 @@ func (p Profile) Validate() error {
 		}
 		return false
 	}
-	leaf := func(a RouteAction) bool { return a.Kind != "BYPASS" && a.Kind != "GEO_AUTO" && action(a) }
+	checkedGroup := func(a RouteAction) bool { return a.Kind == "GROUP" && byID[a.TargetID].HealthCheck != "" }
+	leaf := func(a RouteAction) bool {
+		return a.Kind != "BYPASS" && a.Kind != "GEO_AUTO" && !checkedGroup(a) && action(a)
+	}
 	for _, g := range geo {
 		if !leaf(g.Default) {
 			return ErrProfile
@@ -267,6 +281,9 @@ func (p Profile) Validate() error {
 		}
 	}
 	failure := func(primary RouteAction, f FailurePolicy) bool {
+		if checkedGroup(primary) && f.Kind != "BLOCK" {
+			return false
+		}
 		if f.Kind != "FALLBACK" {
 			return (f.Kind == "BLOCK" || f.Kind == "DIRECT") && f.TargetID == "" && f.Final == "" && f.Targets == nil
 		}
@@ -310,7 +327,7 @@ func (p Profile) Validate() error {
 			visit(primary.TargetID, false)
 		}
 		for _, id := range targets {
-			if !visit(id, true) {
+			if byID[id].HealthCheck != "" || !visit(id, true) {
 				return false
 			}
 		}
@@ -339,12 +356,49 @@ func (p Profile) Validate() error {
 				return ErrProfile
 			}
 		}
-		if !failure(r.Action, r.Failure) {
+		if !failure(r.Action, r.Failure) || !r.validActionChoices(byID) {
 			return ErrProfile
 		}
-
 	}
 	return nil
+}
+
+func (r Rule) validActionChoices(groups map[string]ServerGroup) bool {
+	if r.ActionChoices == nil {
+		return true
+	}
+	if len(r.ActionChoices) < 2 || len(r.ActionChoices) > 64 || r.Failure.Kind != "BLOCK" {
+		return false
+	}
+	seen := make(map[RouteAction]bool, len(r.ActionChoices))
+	checked := false
+	for _, a := range r.ActionChoices {
+		if seen[a] {
+			return false
+		}
+		seen[a] = true
+		switch a.Kind {
+		case "DIRECT":
+			if a.TargetID != "" {
+				return false
+			}
+		case "GROUP":
+			g, ok := groups[a.TargetID]
+			if !ok {
+				return false
+			}
+			switch {
+			case g.Strategy == "fallback" && g.HealthCheck == HealthCheckHTTPS204:
+				checked = true
+			case g.Strategy == "select" && g.SelectedID != "":
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return checked && seen[r.Action]
 }
 
 var countryCode = regexp.MustCompile(`^[a-z]{2}$`)

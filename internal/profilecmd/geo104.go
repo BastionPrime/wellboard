@@ -85,15 +85,13 @@ func (s *geoSnapshot104) validate(p model.Profile) error {
 	if (len(ips) > 0) != (len(s.ip) > 0) || (len(sites) > 0) != (len(s.site) > 0) {
 		return model.ErrProfile
 	}
-	for tag := range ips {
-		if _, err := geodata.IPMatcher(s.ip, tag); err != nil {
+	if len(ips) > 0 {
+		if err := geodata.VisitIPMatchers(s.ip, categoryNames(ips), nil); err != nil {
 			return err
 		}
 	}
-	for tag := range sites {
-		if _, err := geodata.SiteMatcher(s.site, tag); err != nil {
-			return err
-		}
+	if len(sites) > 0 {
+		return geodata.VisitSiteMatchers(s.site, categoryNames(sites), nil)
 	}
 	return nil
 }

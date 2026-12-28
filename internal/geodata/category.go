@@ -2,7 +2,6 @@ package geodata
 
 import (
 	"errors"
-	"net/netip"
 	"sort"
 	"strings"
 
@@ -106,19 +105,69 @@ func selectedRecords(dat []byte, tags []string) (map[string][]byte, error) {
 	return entries, nil
 }
 
+func uniqueRecords(dat []byte, tags []string) (map[string][]byte, error) {
+	entries, err := selectedRecords(dat, tags)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) != len(tags) {
+		return nil, errCategory
+	}
+	return entries, nil
+}
+
+// CheckCategoryTags enforces the wire format before protobuf decoding can
+// collapse duplicate name fields or ignore unknown top-level records.
+func CheckCategoryTags(dat []byte, tags []string) error {
+	_, err := uniqueRecords(dat, tags)
+	return err
+}
+
+func visitMatchers[T any](dat []byte, tags []string, build func([]byte) (T, error), visit func(string, T)) error {
+	entries, err := uniqueRecords(dat, tags)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		m, err := build(entries[name])
+		if err != nil {
+			return err
+		}
+		if visit != nil {
+			visit(name, m)
+		}
+	}
+	return nil
+}
+
+// VisitSiteMatchers visits lowercase tags in sorted order. A nil visitor still
+// builds and validates every matcher. Discard visited results on error.
+func VisitSiteMatchers(dat []byte, tags []string, visit func(string, router.DomainMatcher)) error {
+	return visitMatchers(dat, tags, siteMatcher, visit)
+}
+
+// VisitIPMatchers follows the same contract as VisitSiteMatchers.
+func VisitIPMatchers(dat []byte, tags []string, visit func(string, router.IPMatcher)) error {
+	return visitMatchers(dat, tags, ipMatcher, visit)
+}
+
 func SiteMatcher(dat []byte, tag string) (router.DomainMatcher, error) {
 	raw, err := categoryRecord(dat, tag)
 	if err != nil {
 		return nil, err
 	}
+	return siteMatcher(raw)
+}
+
+func siteMatcher(raw []byte) (router.DomainMatcher, error) {
 	var site router.GeoSite
-	if proto.Unmarshal(raw, &site) != nil || len(site.Domain) == 0 {
+	if proto.Unmarshal(raw, &site) != nil || !router.ValidSiteCategory(&site) {
 		return nil, errCategory
-	}
-	for _, d := range site.Domain {
-		if d.Value == "" || d.Type < router.Domain_Plain || d.Type > router.Domain_Full {
-			return nil, errCategory
-		}
 	}
 	return router.NewSuccinctMatcherGroup(site.Domain)
 }
@@ -128,18 +177,13 @@ func IPMatcher(dat []byte, tag string) (router.IPMatcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ipMatcher(raw)
+}
+
+func ipMatcher(raw []byte) (router.IPMatcher, error) {
 	var group router.GeoIP
-	if proto.Unmarshal(raw, &group) != nil || len(group.Cidr) == 0 || group.ReverseMatch {
+	if proto.Unmarshal(raw, &group) != nil || !router.ValidIPCategory(&group) {
 		return nil, errCategory
-	}
-	for _, c := range group.Cidr {
-		a, ok := netip.AddrFromSlice(c.Ip)
-		if !ok || a.Is4In6() || c.Prefix > uint32(a.BitLen()) {
-			return nil, errCategory
-		}
-		if p := netip.PrefixFrom(a, int(c.Prefix)); p != p.Masked() {
-			return nil, errCategory
-		}
 	}
 	return router.NewGeoIPMatcher(group.Cidr)
 }

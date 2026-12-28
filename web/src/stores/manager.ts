@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { t, tr } from '../i18n'
-import { isImportedRuleSet, type Source } from '../features/routes/model'
+import { actionChoiceInventory, isImportedRuleSet, validActionChoices, type ActionChoice, type Source } from '../features/routes/model'
 import { useDraft } from './draft'
 import { groupForSave, groupsNeedingChoice, validLinkedGroup, updateTagGroups, validServerTags, type GroupChoice } from '../groupMembers'
 export interface Entity extends GroupChoice {
@@ -12,6 +12,7 @@ export interface Entity extends GroupChoice {
   enabled?: boolean
   device_ids?: string[]
   device_group_ids?: string[]
+  service_ids?: string[]
   wan_binding_id?: string
   interface?: string
   mac?: string
@@ -21,6 +22,7 @@ export interface Entity extends GroupChoice {
   expires_at?: number
   unavailable?: 'expired' | 'revoked'
   action?: { kind: string; target_id?: string }
+  action_choices?: ActionChoice[]
   failure?: { kind: string; target_id?: string }
   priority?: number
 }
@@ -52,6 +54,12 @@ declare global {
     L?: { require(name: string): Promise<Rpc> }
   }
 }
+function checkActionChoices(profile: Profile) {
+  if (!profile.rules?.some(r => r.action_choices !== undefined)) return
+  const inventory = actionChoiceInventory(profile)
+  if (profile.rules.some(r => !validActionChoices(inventory, r))) throw Error('invalid')
+}
+
 const draftKey = 'wellboard.draftRevision'
 function remember(revision?: number) {
   try {
@@ -537,6 +545,7 @@ export const useManager = defineStore('manager', {
       this.validated = null
       if (!draft || this.busy) throw Error('busy')
       if (this.draftGroupsNeedingChoice.length) throw Error('group_choice_required')
+      checkActionChoices(draft)
       const result = await this.call('config.validate', { profile: draft })
       if (draft !== this.draft) throw Error('conflict')
       if (!result.valid) throw Error('invalid')
@@ -595,6 +604,7 @@ export const useManager = defineStore('manager', {
       if (action === 'apply') {
         if (!this.can('config.transaction') || !this.can('config.validate')) throw Error('forbidden')
         if (!this.stable || !this.draft || draft !== this.draft || this.validated !== this.draft) throw Error('conflict')
+        checkActionChoices(this.draft)
         this.validated = null
       } else if (tx.state !== 'WAITING_CONFIRMATION' || (action === 'confirm' && !(Date.parse(tx.deadline || '') > Date.now()))) throw Error('timeout')
       this.busy = true
@@ -764,6 +774,7 @@ export const useManager = defineStore('manager', {
     },
     async save(profile: Profile) {
       if (this.busy) throw Error('busy')
+      checkActionChoices(profile)
       if (profile.servers?.some(s => !validServerTags(s.tags ?? []))) throw Error('invalid')
       if (profile.server_groups) {
         const server_groups = profile.server_groups.map(groupForSave)

@@ -14,6 +14,9 @@ func (l List[T]) MarshalJSON() ([]byte, error) {
 
 const ProfileSchema = 1
 
+// HealthCheckHTTPS204 identifies the managed HTTPS 204 check at 60-second intervals.
+const HealthCheckHTTPS204 = "https_204_60s"
+
 type Subscription struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -43,6 +46,7 @@ type ServerGroup struct {
 	Strategy       string       `json:"strategy"`
 	ServerIDs      List[string] `json:"server_ids"`
 	SelectedID     string       `json:"selected_id,omitempty"`
+	HealthCheck    string       `json:"health_check,omitempty"`
 	SubscriptionID string       `json:"subscription_id,omitempty"`
 	Tag            string       `json:"tag,omitempty"`
 }
@@ -89,17 +93,19 @@ type Condition struct {
 }
 
 type Rule struct {
-	Condition      *Condition    `json:"condition,omitempty"`
-	Exception      bool          `json:"exception,omitempty"`
-	ID             string        `json:"id"`
-	Name           string        `json:"name"`
-	Priority       int           `json:"priority"`
-	Enabled        bool          `json:"enabled"`
-	DeviceIDs      List[string]  `json:"device_ids"`
-	DeviceGroupIDs List[string]  `json:"device_group_ids"`
-	ServiceIDs     List[string]  `json:"service_ids"`
-	Action         RouteAction   `json:"action"`
-	Failure        FailurePolicy `json:"failure"`
+	Condition      *Condition   `json:"condition,omitempty"`
+	Exception      bool         `json:"exception,omitempty"`
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Priority       int          `json:"priority"`
+	Enabled        bool         `json:"enabled"`
+	DeviceIDs      List[string] `json:"device_ids"`
+	DeviceGroupIDs List[string] `json:"device_group_ids"`
+	ServiceIDs     List[string] `json:"service_ids"`
+	Action         RouteAction  `json:"action"`
+	// ActionChoices lists mutually exclusive alternatives in display order. Only Action is routed.
+	ActionChoices []RouteAction `json:"action_choices,omitempty"`
+	Failure       FailurePolicy `json:"failure"`
 }
 
 type RouteAction struct {

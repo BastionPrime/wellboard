@@ -35,25 +35,36 @@ func manualListReader(root string) func(string) ([]byte, error) {
 }
 
 func stageManualRoutes(root, sourceDir, dest string, feeds NikkiSources104) (Inventory104, error) {
+	return stageManualRoutesWithSelection(root, sourceDir, dest, feeds, nil)
+}
+
+func stageManualRoutesWithSelection(root, sourceDir, dest string, feeds NikkiSources104, selection *manualSelection) (Inventory104, error) {
 	var empty Inventory104
 	if root == "/etc" || !privateDir(root) || !bootDir104(filepath.Join(root, "nikki")) || !bootDir104(filepath.Join(root, "nikki/run")) {
 		return empty, ErrSnapshot
 	}
 	data, err := runtimeRules104(filepath.Join(root, "nikki/run/config.yaml"))
 	if err != nil {
-		return empty, err
+		return empty, routeFailure("runtime_file", 0, 0)
 	}
 	defer clear(data)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if dec.Decode(&doc) != nil || dec.Decode(new(yaml.Node)) != io.EOF {
-		return empty, ErrNikkiRules104
+		return empty, routeFailure("runtime_yaml", 0, 0)
 	}
 	policy, err := parsePolicyWithLists(data, manualListReader(root), true)
 	if err != nil {
-		return empty, ErrNikkiRules104
+		return empty, err
 	}
-	return stageManualCandidate(root, sourceDir, dest, feeds, policy)
+	inv, err := stageManualCandidate(root, sourceDir, dest, feeds, policy, selection)
+	if err == nil && selection != nil {
+		if selection.frozen && selection.projection != policy.projection {
+			return empty, routeFailure("selector_projection_changed", 0, len(policy.rows))
+		}
+		selection.projection = policy.projection
+	}
+	return inv, err
 }
 
 func manualPolicyUnchanged(root string, policy *nikkiPolicy104) bool {
@@ -82,10 +93,10 @@ func manualRouteProfile(stage string, policy *nikkiPolicy104, profile model.Prof
 	}
 	raw, err := json.Marshal(profile)
 	if err != nil || !model.StrictJSON(raw, &profile) || profile.Validate() != nil {
-		return empty, ErrNikkiRules104
+		return empty, routeFailure("input_profile", 0, len(policy.rows))
 	}
 	if len(profile.Subscriptions) == 0 {
-		return empty, ErrNikkiRules104
+		return empty, routeFailure("missing_sources", 0, len(policy.rows))
 	}
 	origins := make([]string, 0, len(urls)+len(policy.lists))
 	for _, raw := range urls {
@@ -98,13 +109,16 @@ func manualRouteProfile(stage string, policy *nikkiPolicy104, profile model.Prof
 	}
 	publicRule, err := nikki.PublicRuleFilter(origins)
 	if err != nil {
-		return empty, ErrNikkiRules104
+		return empty, routeFailure("rule_origin", 0, len(policy.rows))
 	}
 	safe := manualPrivateFilter(servers)
 	public := func(text string) bool { return safe(text) && publicRule(text) }
 	checked, err := policy.applyChecked(old, profile, stage, public)
-	if err != nil || !checked.Standalone() || len(checked.Rules)+1 != len(policy.rows) {
-		return empty, ErrNikkiRules104
+	if err != nil {
+		return empty, err
+	}
+	if !checked.Standalone() || len(checked.Rules)+1 != len(policy.rows) {
+		return empty, routeFailure("policy_incomplete", 0, len(policy.rows))
 	}
 	return checked, nil
 }

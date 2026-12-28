@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,6 +14,27 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+var ErrManualCacheChanged = fmt.Errorf("Nikki runtime cache differs from backup: %w", ErrManualTreeChanged)
+
+func manualCacheOnly(before, after manualTree) bool {
+	const cache = "nikki/run/cache.db"
+	old, a := before[cache]
+	now, b := after[cache]
+	if !a || !b || len(before) != len(after) || old.Mode != now.Mode || !old.Mode.IsRegular() || old.Mode.Perm()&0022 != 0 ||
+		old.Size <= 0 || now.Size <= 0 || old.Size > manualSelectorCacheMax || now.Size > manualSelectorCacheMax ||
+		old.Digest == "" || now.Digest == "" || old.Digest == now.Digest {
+		return false
+	}
+	for name, entry := range before {
+		if name != cache {
+			if current, ok := after[name]; !ok || current != entry {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 type ManualPairReport struct {
 	UCIFiles          int   `json:"uci_files"`
@@ -100,10 +122,11 @@ func checkManualPair(etc, archiveDir, keyDir string, create, allowCache bool) (M
 		}
 	}
 	report, err := verifyManualPair(etc, archive, dataKey, before, allowCache)
-	if err == nil {
-		var after ManualUCIReport
-		after, err = runManualUCI(etc, archiveDir, keyDir, false)
-		if err == nil && (before != after || !sameManualPair(archiveDir, keyDir, dataKey)) {
+	if err == nil || errors.Is(err, ErrManualCacheChanged) {
+		after, checkErr := runManualUCI(etc, archiveDir, keyDir, false)
+		if checkErr != nil {
+			err = checkErr
+		} else if before != after || !sameManualPair(archiveDir, keyDir, dataKey) {
 			err = ErrManualUCIChanged
 		}
 	}
@@ -147,11 +170,14 @@ func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, allo
 			delete(tree, cache)
 		}
 	}
-	if !maps.Equal(restored, current) {
-		return empty, ErrManualTreeChanged
-	}
 	if !uci.RestoreVerified {
 		return empty, ErrSnapshot
+	}
+	if !maps.Equal(restored, current) {
+		if !allowCache && manualCacheOnly(restored, current) {
+			return empty, ErrManualCacheChanged
+		}
+		return empty, ErrManualTreeChanged
 	}
 	return manualPairReport(restored, uci.Files), nil
 }

@@ -1,4 +1,4 @@
-export type GroupChoice = { server_ids?: string[]; strategy?: string; selected_id?: string; subscription_id?: string; tag?: string; tags?: string[] }
+export type GroupChoice = { server_ids?: string[]; strategy?: string; selected_id?: string; health_check?: string; subscription_id?: string; tag?: string; tags?: string[] }
 type Member = { id: string } & GroupChoice
 type Inventory = { servers: Member[]; server_groups: Member[] }
 
@@ -108,7 +108,7 @@ export function groupIndex(p: Inventory, edit?: Member) {
   const servers = new Set(p.servers.map(s => s.id))
   const groups = new Map(p.server_groups.map(g => [g.id, g]))
   if (edit) groups.set(edit.id, edit)
-  function expand(root: string) {
+  function expand(root: string, rejectNestedHealthCheck = false) {
     const seen = new Set<string>()
     const leaves: string[] = []
     function visit(id: string, depth: number, active: boolean): boolean {
@@ -120,6 +120,7 @@ export function groupIndex(p: Inventory, edit?: Member) {
       }
       const group = groups.get(id)
       return depth <= 16 && !!group?.server_ids?.length && validGroupChoice(group) &&
+        !(rejectNestedHealthCheck && depth > 1 && group.health_check) &&
         group.server_ids.every(child => visit(child, depth + 1, active && (!group.selected_id || child === group.selected_id)))
     }
     return visit(root, 1, true) ? leaves : null

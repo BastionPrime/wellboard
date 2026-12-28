@@ -48,6 +48,7 @@ func (h helper) verifyRebind(in io.Reader, returning bool) error {
 		return model.ErrProfile
 	}
 	build := func(inv lan.Inventory) ([]byte, network, error) {
+		h.geo = new(requestGeo)
 		c, err := h.compileInventory(p, req.Plan, inv)
 		if err != nil {
 			return nil, network{}, err

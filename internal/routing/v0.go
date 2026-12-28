@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wellboard/wellboard/internal/lan"
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 type wireFailure struct {
@@ -44,9 +45,12 @@ type wireProfile struct {
 		Binding      string `json:"wan_binding_id"`
 	}
 	Groups []struct {
-		ID, Strategy string
-		Members      []string `json:"server_ids"`
-		Selected     string   `json:"selected_id"`
+		ID, Strategy   string
+		Members        []string        `json:"server_ids"`
+		Selected       string          `json:"selected_id"`
+		SubscriptionID string          `json:"subscription_id"`
+		Tag            string          `json:"tag"`
+		HealthCheck    json.RawMessage `json:"health_check"`
 	} `json:"server_groups"`
 	Services []struct {
 		ID             string
@@ -102,6 +106,9 @@ func (a wireAction) lower(s Sources) (Action, error) {
 }
 
 func (f wireFailure) lower(a Action, s Sources) ([]Action, error) {
+	if s.healthCheck(a) != "" && (f.Kind != Block || f.Target != "" || f.Targets != nil || f.Final != "") {
+		return nil, fmt.Errorf("checked group requires terminal BLOCK")
+	}
 	var chain []Action
 	terminal := f.Kind
 	if f.Kind == "FALLBACK" {
@@ -116,7 +123,11 @@ func (f wireFailure) lower(a Action, s Sources) ([]Action, error) {
 			if _, ok := s.Groups[id]; ok {
 				kind = Group
 			}
-			chain = append(chain, Action{kind, id})
+			candidate := Action{kind, id}
+			if s.healthCheck(candidate) != "" {
+				return nil, fmt.Errorf("checked group cannot be a fallback target")
+			}
+			chain = append(chain, candidate)
 		}
 		terminal = f.Final
 	}
@@ -258,6 +269,12 @@ func CompileV0(data []byte, live Inventory, s Sources) CompileResult {
 	groups := map[string]Pool{}
 	for _, g := range w.Groups {
 		pool := Pool{Members: g.Members}
+		if g.HealthCheck != nil && !model.StrictJSON(g.HealthCheck, &pool.HealthCheck) {
+			return fail("invalid health_check in group %s", g.ID)
+		}
+		if pool.HealthCheck != "" && (g.Strategy != "fallback" || g.Selected != "" || g.SubscriptionID != "" || g.Tag != "") {
+			return fail("health_check requires a static fallback group: %s", g.ID)
+		}
 		switch g.Strategy {
 		case "ordered", "fallback":
 			if g.Selected != "" {
@@ -268,6 +285,9 @@ func CompileV0(data []byte, live Inventory, s Sources) CompileResult {
 			pool.Selected = g.Selected
 		default:
 			pool.Unsupported = g.Strategy
+		}
+		if prev, dup := groups[g.ID]; dup && (prev.HealthCheck != "" || pool.HealthCheck != "") {
+			return fail("duplicate checked group %s", g.ID)
 		}
 		groups[g.ID] = pool
 	}

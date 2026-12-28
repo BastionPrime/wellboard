@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -341,4 +342,90 @@ func TestOrderedWithSavedSelectFailover(t *testing.T) {
 	call(t, h, "resolve", encode(t, p), false)
 	p.ServerGroups[1].SelectedID = "neighbor"
 	check("explicit reselection after tag removal", "neighbor", "reserve")
+}
+
+func TestHealthCheckArtifact(t *testing.T) {
+	h := helper{current: t.TempDir(), vault: t.TempDir()}
+	dir := filepath.Join(h.current, "proxies")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := model.Profile{
+		ID: "profile", SchemaVersion: 1, Revision: 1,
+		DefaultAction: model.RouteAction{Kind: "BLOCK"},
+		ServerGroups: []model.ServerGroup{
+			{ID: "checked", Name: "Checked", Strategy: "fallback", HealthCheck: model.HealthCheckHTTPS204},
+			{ID: "plain", Name: "Plain", Strategy: "fallback", ServerIDs: []string{"edge-1", "edge-2"}},
+		},
+	}
+	for i := 1; i <= 14; i++ {
+		id := fmt.Sprintf("edge-%d", i)
+		p.Servers = append(p.Servers, model.ProfileServer{ID: id, Name: id, Type: "vless", SecretRef: id})
+		p.ServerGroups[0].ServerIDs = append(p.ServerGroups[0].ServerIDs, id)
+		write(t, filepath.Join(dir, id), fmt.Sprintf(`{"type":"vless","server":"192.0.2.%d","port":443,"uuid":"00000000-0000-4000-8000-000000000001"}`, i))
+	}
+	for i := 1; i <= 34; i++ {
+		id, group := fmt.Sprintf("rule-%d", i), "checked"
+		if i == 34 {
+			group = "plain"
+		}
+		p.Rules = append(p.Rules, model.Rule{
+			ID: id, Name: id, Priority: i, Enabled: true,
+			Condition: &model.Condition{Op: "domain", Value: id + ".example"},
+			Action:    model.RouteAction{Kind: "GROUP", TargetID: group},
+			Failure:   model.FailurePolicy{Kind: "BLOCK"},
+		})
+	}
+	raw := encode(t, p)
+	if !model.StrictJSON(raw, &p) || !p.Standalone() {
+		t.Fatal("invalid fixture profile")
+	}
+	c, err := h.compileInventory(p, apply.Plan{Profile: raw}, nil)
+	if err != nil {
+		t.Fatal(err, c.Errors)
+	}
+	pins := map[string]string{}
+	if err := h.pinProxies(p, pins, targets(c)); err != nil {
+		t.Fatal(err)
+	}
+	body, err := h.artifact(p, c, pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg coreArtifact
+	if err := json.Unmarshal(body, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Each domain predicate also emits a fail-closed rule for unknown evidence.
+	if len(cfg.Rules) != 69 || len(cfg.Routes) != 69 || len(cfg.Proxies) != 14 || len(cfg.Bindings) != 14 ||
+		bytes.Count(body, []byte(`"health_check":"https_204_60s"`)) != 33 || bytes.Count(body, []byte(`"health_check"`)) != 33 {
+		t.Fatalf("unexpected artifact counts: rules=%d routes=%d proxies=%d bindings=%d", len(cfg.Rules), len(cfg.Routes), len(cfg.Proxies), len(cfg.Bindings))
+	}
+	i := 0
+	for _, r := range cfg.Routes {
+		if r.Primary == "" {
+			if r.HealthCheck != "" || len(r.Fallback) != 0 {
+				t.Fatalf("terminal rule carries checked chain: %+v", r)
+			}
+			continue
+		}
+		if i >= len(p.Rules) {
+			t.Fatalf("unexpected proxy route: %+v", r)
+		}
+		members, mode := p.ServerGroups[0].ServerIDs, model.HealthCheckHTTPS204
+		if i == 33 {
+			members, mode = p.ServerGroups[1].ServerIDs, ""
+		}
+		if r.ID != p.Rules[i].ID || r.Primary != members[0] || !slices.Equal(r.Fallback, members[1:]) || r.HealthCheck != mode {
+			t.Fatalf("route %d: %+v", i, r)
+		}
+		i++
+	}
+	if i != len(p.Rules) {
+		t.Fatalf("got %d proxy routes", i)
+	}
+	delete(pins, "edge-14")
+	if _, err := h.artifact(p, c, pins); !errors.Is(err, model.ErrProfile) {
+		t.Fatalf("missing checked member pin: %v", err)
+	}
 }

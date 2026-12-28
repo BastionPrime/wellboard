@@ -3,6 +3,7 @@ package routing_test
 import (
 	. "github.com/wellboard/wellboard/internal/routing"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -109,6 +110,46 @@ func TestV0UnusedGroup(t *testing.T) {
 			if len(c.Errors) == 0 || len(c.CoreConfig.Rules) > 0 {
 				t.Errorf("%s in fallback was not rejected", strategy)
 			}
+		}
+	}
+}
+
+func TestV0HealthCheckGroup(t *testing.T) {
+	const raw = `{"schema_version":1,"id":"profile","revision":1,
+		"servers":[{"id":"fi"},{"id":"de"},{"id":"fr"}],
+		"server_groups":[{"id":"pool","strategy":"fallback","server_ids":["fi","de"],"health_check":"https_204_60s"}],
+		"default_action":{"kind":"GROUP","target_id":"pool"},"default_failover":{"kind":"BLOCK"}}`
+	_, _, s := scenario()
+	c := CompileV0([]byte(raw), nil, s)
+	if len(c.Errors) != 0 || !slices.Equal(c.CoreConfig.Rules, []string{"MATCH,fi"}) ||
+		!slices.Equal(c.CoreConfig.Fallback[0], []string{"de"}) || c.CoreConfig.HealthCheck[0] != "https_204_60s" {
+		t.Fatalf("checked group: %+v, %v", c.CoreConfig, c.Errors)
+	}
+	for _, plain := range []string{
+		strings.Replace(raw, `"https_204_60s"`, `""`, 1),
+		strings.Replace(raw, `,"health_check":"https_204_60s"`, "", 1),
+	} {
+		c := CompileV0([]byte(plain), nil, s)
+		if len(c.Errors) != 0 || !slices.Equal(c.CoreConfig.Fallback[0], []string{"de"}) || len(c.CoreConfig.HealthCheck) != 0 {
+			t.Fatalf("ordinary group: %+v, %v", c.CoreConfig, c.Errors)
+		}
+	}
+	for _, pair := range [][2]string{
+		{`"https_204_60s"`, `"HTTPS_204_60S"`},
+		{`"https_204_60s"`, `null`},
+		{`{"id":"de"}`, `{"id":"de","disabled":true}`},
+		{`{"id":"de"}`, `{"id":"de","missing":true}`},
+		{`["fi","de"]`, `["fi","no-such-server"]`},
+		{`["fi","de"]`, `["fi","fi"]`},
+		{`"strategy":"fallback"`, `"strategy":"ordered"`},
+		{`"strategy":"fallback"`, `"strategy":"fallback","tag":"tag"`},
+		{`"kind":"BLOCK"`, `"kind":"DIRECT"`},
+		{`"kind":"BLOCK"`, `"kind":"FALLBACK","target_id":"fr","final":"BLOCK"`},
+		{`"kind":"GROUP","target_id":"pool"},"default_failover":{"kind":"BLOCK"`, `"kind":"SERVER","target_id":"fr"},"default_failover":{"kind":"FALLBACK","target_id":"pool","final":"BLOCK"`},
+	} {
+		c := CompileV0([]byte(strings.Replace(raw, pair[0], pair[1], 1)), nil, s)
+		if len(c.Errors) == 0 || len(c.CoreConfig.Rules) != 0 || len(c.CoreConfig.HealthCheck) != 0 {
+			t.Errorf("accepted %s: %+v, %v", pair[1], c.CoreConfig, c.Errors)
 		}
 	}
 }

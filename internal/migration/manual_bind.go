@@ -14,6 +14,7 @@ type manualBindRequest struct {
 	root, control, id, backup, slot, scratch, kit string
 	programSHA, controllerSHA                     string
 	services                                      ManualServicePlan
+	selection                                     *manualSelection
 }
 
 func withManualBinding(req manualBindRequest, check func() error, action func(archive, key, receipt string, guard func() error) error) error {
@@ -47,6 +48,9 @@ func withManualBinding(req manualBindRequest, check func() error, action func(ar
 		cur, err := os.Lstat(req.control)
 		if err != nil || !os.SameFile(held, cur) {
 			return ErrSnapshot
+		}
+		if pending, err := pendingManualRefresh(req.control); err != nil || pending != "" {
+			return ErrManualRefreshInterrupted
 		}
 		a, k, err := preparedManualPaths(req.control, req.id)
 		if err != nil || a != archive || k != key {

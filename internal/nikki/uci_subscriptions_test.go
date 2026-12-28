@@ -1,6 +1,9 @@
 package nikki
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSubscriptionValues(t *testing.T) {
 	data := []byte(`{"values":{"a":{".type":"subscription","url":"https://example.invalid/sub/one","info_url":"https://info.invalid"},"b":{".type":"subscription","url":"https://example.invalid/sub/two"},"other":{".type":"config","url":"https://ignored.invalid"},"headers":{".type":"subscription_header","value":"https://ignored.invalid"}}}`)
@@ -142,5 +145,43 @@ func TestOfflineDuplicateRequiresSection(t *testing.T) {
 	var count int
 	if got, err := parseSubscriptionEntries(raw, &count); err == nil || len(got) != 0 {
 		t.Fatal("unmapped section ignored")
+	}
+}
+
+func TestUnambiguousFactorySource(t *testing.T) {
+	const factory = `config subscription 'subscription'
+	option name 'default'
+	option url 'http://example.com/default.yaml'
+	option user_agent 'clash'
+	option prefer 'remote'
+`
+	const other = `config subscription 'other'
+	option name 'Example'\''s feed'
+	option url 'https://other.invalid/feed'
+`
+	entries := []SubscriptionEntry{{URL: "https://other.invalid/feed", Sections: []string{"other"}}}
+	for _, tc := range []struct {
+		name, config string
+		ok           bool
+	}{
+		{"other profile", "config config 'config'\n option profile 'subscription:other'\n" + factory + other, true},
+		{"comment", factory + "# config subscription 'subscription'\n" + other, true},
+		{"overwritten option", strings.Replace(factory, "option name 'default'", "option name 'changed'\n option name 'default'", 1) + other, false},
+		{"duplicate option", factory + " option prefer 'remote'\n" + other, false},
+		{"duplicate section", factory + factory + other, false},
+		{"section redeclared", factory + "config subscription 'subscription'\n" + other, false},
+		{"extra option", factory + " option enabled '0'\n" + other, false},
+		{"list instead of option", strings.Replace(factory, "option prefer", "list prefer", 1) + other, false},
+		{"overwritten profile", "config config 'config'\n option profile 'subscription:subscription'\n option profile 'subscription:other'\n" + factory + other, false},
+		{"bare reference", factory + other + "config subscription_header 'hdr'\n option target 'subscription'\n", false},
+		{"list reference", factory + other + "config config 'config'\n list targets 'nikki.subscription'\n", false},
+		{"anonymous selector", factory + other + "config config 'config'\n option profile 'subscription:@subscription[0]'\n", false},
+		{"unresolved profile", factory + other + "config config 'config'\n option profile 'subscription:unknown'\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unambiguousFactorySource([]byte(tc.config), entries); got != tc.ok {
+				t.Fatalf("factory source proof: got %t, want %t", got, tc.ok)
+			}
+		})
 	}
 }

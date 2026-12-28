@@ -138,6 +138,10 @@ func stageFiles104(dest string, files map[string][]byte, b backup.Bundle, prepar
 	}()
 	report, err := prepare(stage, files, b)
 	if errors.Is(err, ErrNikkiRules104) {
+		var issue *routeIssue
+		if errors.As(err, &issue) && issue != nil {
+			return empty, errors.Join(ErrSnapshot, issue)
+		}
 		return empty, errors.Join(ErrSnapshot, ErrNikkiRules104)
 	}
 	if err != nil || sync104(stage) != nil {

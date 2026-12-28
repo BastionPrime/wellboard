@@ -46,6 +46,16 @@ func Run(args []string, in io.Reader, out io.Writer, socket string) int {
 		case errors.Is(err, migration.ErrNikkiSources104):
 			return fail("migration_nikki_sources_invalid")
 		case err != nil:
+			if reason, index, total := migration.NikkiRouteDiagnostic(err); reason != "" {
+				_ = json.NewEncoder(out).Encode(struct {
+					Error             c.Fault `json:"error"`
+					Reason            string  `json:"reason"`
+					Rule              int     `json:"rule,omitempty"`
+					RuleCount         int     `json:"rule_count,omitempty"`
+					InstallAuthorized bool    `json:"install_authorized"`
+				}{Error: c.Fault{Code: "migration_nikki_rules_invalid"}, Reason: reason, Rule: index, RuleCount: total})
+				return 1
+			}
 			return fail("migration_nikki_rules_invalid")
 		}
 		if json.NewEncoder(out).Encode(struct {

@@ -3,9 +3,9 @@ package router
 import (
 	"fmt"
 	"net/netip"
+	"sort"
 	"strings"
 
-	"github.com/metacubex/mihomo/component/cidr"
 	"github.com/metacubex/mihomo/component/geodata/strmatcher"
 	"github.com/metacubex/mihomo/component/trie"
 )
@@ -140,13 +140,14 @@ type IPMatcher interface {
 }
 
 type geoIPMatcher struct {
-	cidrSet *cidr.IpCidrSet
-	count   int
+	prefixes []netip.Prefix
+	count    int
 }
 
-// Match returns true if the given ip is included by the GeoIP.
 func (m *geoIPMatcher) Match(ip netip.Addr) bool {
-	return m.cidrSet.IsContain(ip)
+	ip = ip.WithZone("")
+	i := sort.Search(len(m.prefixes), func(i int) bool { return ip.Less(m.prefixes[i].Addr()) })
+	return i > 0 && m.prefixes[i-1].Contains(ip)
 }
 
 func (m *geoIPMatcher) Count() int {
@@ -154,26 +155,33 @@ func (m *geoIPMatcher) Count() int {
 }
 
 func NewGeoIPMatcher(cidrList []*CIDR) (IPMatcher, error) {
-	m := &geoIPMatcher{
-		cidrSet: cidr.NewIpCidrSet(),
-		count:   len(cidrList),
-	}
-	for _, cidr := range cidrList {
-		addr, ok := netip.AddrFromSlice(cidr.Ip)
-		if !ok {
-			return nil, fmt.Errorf("error when loading GeoIP: invalid IP: %s", cidr.Ip)
+	prefixes := make([]netip.Prefix, len(cidrList))
+	for i, c := range cidrList {
+		addr, ok := netip.AddrFromSlice(c.GetIp())
+		if !ok || c.Prefix > uint32(addr.BitLen()) {
+			return nil, fmt.Errorf("error when loading GeoIP: invalid IP or prefix")
 		}
-		err := m.cidrSet.AddIpCidr(netip.PrefixFrom(addr, int(cidr.Prefix)))
-		if err != nil {
-			return nil, fmt.Errorf("error when loading GeoIP: %w", err)
+		prefixes[i] = netip.PrefixFrom(addr, int(c.Prefix)).Masked()
+	}
+	less := func(i, j int) bool {
+		a, b := prefixes[i], prefixes[j]
+		if a.Addr() == b.Addr() {
+			return a.Bits() < b.Bits()
+		}
+		return a.Addr().Less(b.Addr())
+	}
+	if !sort.SliceIsSorted(prefixes, less) {
+		sort.Slice(prefixes, less)
+	}
+	// Aligned CIDRs are disjoint or nested. Sorting wider prefixes first at
+	// equal starts makes the last retained prefix the only possible parent.
+	disjoint := prefixes[:0]
+	for _, p := range prefixes {
+		if len(disjoint) == 0 || !disjoint[len(disjoint)-1].Contains(p.Addr()) {
+			disjoint = append(disjoint, p)
 		}
 	}
-	err := m.cidrSet.Merge()
-	if err != nil {
-		return nil, err
-	}
-
-	return m, nil
+	return &geoIPMatcher{prefixes: disjoint, count: len(cidrList)}, nil
 }
 
 type notIPMatcher struct {

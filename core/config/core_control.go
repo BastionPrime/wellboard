@@ -95,7 +95,8 @@ type binding struct {
 }
 type managedRoute struct {
 	C.RouteInfo
-	Fallback []string `json:"fallback,omitempty"`
+	Fallback    []string        `json:"fallback,omitempty"`
+	HealthCheck json.RawMessage `json:"health_check,omitempty"`
 }
 
 type artifact struct {
@@ -193,7 +194,7 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 	}
 	for _, p := range a.Proxies {
 		name, _ := p["name"].(string)
-		if !idPattern.MatchString(name) || name == "GLOBAL" || !managedEndpoint(p) || a.Bindings[name].apply(p) != nil {
+		if !idPattern.MatchString(name) || name == "GLOBAL" || !managedEndpoint(p) || !managedXHTTP(p) || a.Bindings[name].apply(p) != nil {
 			return nil, invalid
 		}
 	}
@@ -247,6 +248,14 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 		route.Revision = m.Revision
 		route.Devices = a.Devices
 		cr := &C.CompiledRule{ExpiresAt: deadlines, ArtifactSHA256: m.SHA256, RuleWrapper: r.(C.RuleWrapper), RouteInfo: route.RouteInfo}
+		if route.HealthCheck != nil {
+			var mode string
+			if json.Unmarshal(route.HealthCheck, &mode) != nil || mode != "https_204_60s" ||
+				len(route.Fallback) < 1 || len(route.Fallback) > 63 || target == "DIRECT" || target == "REJECT" {
+				return nil, invalid
+			}
+			cr.HealthCheck204 = true
+		}
 		if len(route.Fallback) > 0 {
 			if route.Primary != target || a.Bindings[target].WAN == "" {
 				return nil, invalid
@@ -254,6 +263,9 @@ func (m CoreConfig) compileWithVault(data []byte, root string) (*Config, error) 
 			seen := map[string]bool{target: true}
 			for j, name := range route.Fallback {
 				if seen[name] || cfg.Proxies[name] == nil {
+					return nil, invalid
+				}
+				if cr.HealthCheck204 && (name == "DIRECT" || name == "REJECT") {
 					return nil, invalid
 				}
 				if name == "DIRECT" {

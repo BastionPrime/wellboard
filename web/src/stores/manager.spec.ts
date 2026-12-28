@@ -1422,3 +1422,39 @@ it('does not send config.save when adding a tag duplicates a server in a parent 
   expect(request).not.toHaveBeenCalled()
   expect(draft.server_groups[0].server_ids).toEqual(['b'])
 })
+
+
+it('writes and recovers ordered rule alternatives and blocks broken inactive references before RPC', async () => {
+  const m = readyDraft()
+  const edited: Profile = {
+    ...m.draft!,
+    subscriptions: [{ id: 'sub', name: 'Subscription', enabled: true }],
+    servers: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' },
+      { id: 'c', name: 'C', subscription_id: 'sub' }],
+    server_groups: [
+      { id: 'auto', name: 'Auto', strategy: 'fallback', health_check: 'https_204_60s', server_ids: ['a', 'b'] },
+      { id: 'manual', name: 'Manual', strategy: 'select', server_ids: ['b', 'a'], selected_id: 'a' },
+      { id: 'linked', name: 'Linked', strategy: 'select', subscription_id: 'sub', server_ids: ['c'], selected_id: 'c' },
+    ],
+    rules: [{ id: 'route', name: 'Route', enabled: true, priority: 10, device_ids: [], device_group_ids: [], service_ids: [],
+      action: { kind: 'DIRECT' }, failure: { kind: 'BLOCK' }, action_choices: [
+        { kind: 'GROUP', target_id: 'auto' }, { kind: 'GROUP', target_id: 'manual' },
+        { kind: 'DIRECT' }, { kind: 'GROUP', target_id: 'linked' },
+      ],
+    }],
+  }
+  await expect(m.save({ ...edited, server_groups: edited.server_groups.filter(g => g.id !== 'manual') })).rejects.toThrow('invalid')
+  await expect(m.save({ ...edited, servers: edited.servers.map(s => s.id === 'c' ? { ...s, missing: true } : s) })).rejects.toThrow('invalid')
+  expect(request).not.toHaveBeenCalled()
+  request.mockResolvedValueOnce({ data: { revision: 6 } })
+  await m.save(edited)
+  const { profile } = JSON.parse(request.mock.calls[0][0])
+  expect(profile.rules).toEqual(edited.rules)
+  expect(profile.server_groups).toEqual(edited.server_groups)
+  m.setDraft(null)
+  m.pendingRevision = 6
+  request.mockResolvedValueOnce({ data: { active: { id: 'p', revision: 1 }, draft: { ...profile, revision: 6 } } })
+  await m.recoverDraft()
+  expect(m.draft?.rules).toEqual(edited.rules)
+  expect(m.draft?.server_groups).toEqual(edited.server_groups)
+})

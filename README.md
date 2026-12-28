@@ -6,7 +6,7 @@
 Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
 `make manifest` собирает по два ELF на архитектуру и записывает `dist/manifest.json`.
 В пакете `wellboard` — ссылка на `profile`: обработчик запускается отдельным процессом по прежнему пути `/usr/libexec/wellboard/profile`. `cmd/profile-helper` остаётся отдельной точкой входа для инструментов разработки.
-## WellBoard Client 1.0.5-r131 для Banana Pi BPI-R4
+## WellBoard Client 1.0.5-r132 для Banana Pi BPI-R4
 
 Это предварительная сборка для OpenWrt 25.12.6, mediatek/filogic,
 `aarch64_cortex-a53`. Интерфейс открывается в LuCI → Службы → WellBoard.
@@ -20,25 +20,39 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 Просто остановить службу недостаточно. Установщик не переносит подписки,
 правила и активные подключения. Не удаляйте действующие пакеты ради проверки.
 
-В RC131 можно подготовить отдельный профиль из восстановленной копии Nikki
-и WellBoard: перенести подписки, серверы и поддерживаемые правила. Для
-чтения UCI нужны `ucode` и `ucode-mod-uci`. Неоднозначные цели и группы
-с неподтверждённым выбором останавливают перенос. Подготовленный профиль
-включает оператор после проверки маршрутов и возврата к прежним службам.
-Сторонние пакеты для отката в комплект не входят.
+В RC132 отдельная программа восстановления (recovery) переносит из резервной
+копии Nikki и WellBoard подписки, серверы и поддерживаемые правила в отдельный
+профиль. Для чтения UCI нужны `ucode` и `ucode-mod-uci`. Если цель правила
+неоднозначна или выбор группы нельзя подтвердить, перенос останавливается.
+Сначала проверьте маршруты и возврат к прежним службам. Сторонние пакеты для
+отката в комплект не входят.
+
+В редакторе правил поле «Вариант маршрута» сохраняет выбор из Nikki. Например,
+в одном меню могут быть автоматический выбор доступного VPN, ручной выбор
+сервера, прямой выход через провайдера (`DIRECT`) и ручной выбор из подписки.
+Действует один вариант. Смена сервера внутри группы затрагивает все правила
+этой группы. `DIRECT` включается только по явному выбору.
+
+Если в автоматической группе недоступны все серверы, новые TCP- и UDP-соединения
+через эту группу блокируются (`BLOCK`). Опрос продолжается даже без трафика.
+При интервале 60 секунд и тайм-ауте 5 секунд клиент каждую минуту проверяет
+серверы, отводя до 5 секунд на ответ каждого. Как только проверка подтвердит
+доступность сервера, новые подключения через группу возобновятся автоматически.
 
 ### Переход с Nikki: отдельный recovery
 
-Для этой операции нужен `wellboard-recovery-1.0.5-r131-aarch64_cortex-a53`
+Для этой операции нужен `wellboard-recovery-1.0.5-r132-aarch64_cortex-a53`
 из того же предварительного выпуска. Он привязан к конкретным трём APK и
 `flock-2.41.5-r1.apk` из репозитория OpenWrt 25.12.6 для `aarch64_cortex-a53`
 (SHA256 `09baeb293e12f7bbae97a431a5ebf0da623dbc62e1920f19cb5476a20414c474`).
-В описании выпуска указаны две ревизии исходников: пакеты и recovery.
-Сборка recovery выполняется из второй ревизии с уже собранными пакетами,
-установщиком и подготовленными кэшами Go в `.build/gocache` и `.build/gopath`:
+Собирайте пакеты и recovery из одной ревизии исходников. Сначала подготовьте
+три APK и установщик в `$DIST` по инструкции «Сборка из исходников». Затем
+соберите recovery с этими файлами и кэшами Go в `.build/gocache` и `.build/gopath`.
+В `$FLOCK_APK` укажите путь к проверенному пакету `flock`, в `$NEW_OUTPUT` —
+путь к новому каталогу. Результат — `$NEW_OUTPUT/profile`:
 
 ```sh
-python3 scripts/build-recovery.py 1.0.5-r131 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
+python3 scripts/build-recovery.py 1.0.5-r132 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
 ```
 
 Режим предназначен для прежнего WellBoard, установленного вручную, и
@@ -58,6 +72,11 @@ python3 scripts/build-recovery.py 1.0.5-r131 "$DIST" "$NEW_OUTPUT" --manual-floc
    Нужны `restore_verified=true` и `backup_id` этой операции. Закрытый каталог
    `/root/wb-recovery` и комплекты восстановления сохраняют до приёмки.
 2. `migrate-manual-install-preflight` сверяет копию, пакеты, профиль и топологию.
+   Только при `error=backup_source_changed` и `reason=nikki_cache_only` можно
+   выполнить `migrate-manual-backup --refresh-cache=<backup_id>`. Recovery
+   повторно проверит, что изменился только кэш Nikki, и сохранит предыдущую
+   копию. Дождитесь `restore_verified=true` и повторите проверку с новым
+   `backup_id`. При других расхождениях сначала выясните, что изменилось.
    `migrate-manual-trial` с подтверждением временного переключения проверяет
    интернет с роутера и из LAN и возвращает прежние службы. Проверьте
    `before_verified=true`, `trial_verified=true` и `return_verified=true`.
@@ -113,7 +132,7 @@ WellBoard и указанный выше `flock`. Это разные закры
 3. В этом каталоге от имени `root` запустите проверку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r131-aarch64_cortex-a53.sh --check
+sh ./install-wellboard-1.0.5-r132-aarch64_cortex-a53.sh --check
 ```
 
 Проверка не устанавливает пакеты. Она сверяет архитектуру, версии и
@@ -125,7 +144,7 @@ nftables/TProxy и свободное место на общем корнево�
 Только если проверка прошла, запустите установку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r131-aarch64_cortex-a53.sh --install
+sh ./install-wellboard-1.0.5-r132-aarch64_cortex-a53.sh --install
 ```
 
 Скрипт повторяет проверки и устанавливает три пакета одной командой `apk`.
@@ -144,7 +163,7 @@ arch=aarch64_cortex-a53
 make verify-versions
 ./scripts/cross-compile.sh "$arch"
 for pkg in wellboard-core wellboard luci-app-wellboard; do
-  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 131 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 132 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
 done
 ```
 

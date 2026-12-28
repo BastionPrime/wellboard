@@ -34,7 +34,7 @@ func readManualCache(root string, feeds NikkiSources104, ids map[string]string) 
 		used[id] = true
 		var digest string
 		for _, section := range sections {
-			if len(section) == 0 || len(section) > 128 || strings.Trim(section, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" || seen[section] || len(seen) >= 1024 {
+			if !manualSection(section) || seen[section] || len(seen) >= 1024 {
 				return nil, ErrSnapshot
 			}
 			seen[section] = true

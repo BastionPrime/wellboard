@@ -2,9 +2,11 @@ package geodata
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/metacubex/mihomo/component/geodata/router"
 	C "github.com/metacubex/mihomo/constant"
+	"google.golang.org/protobuf/proto"
 )
 
 type loader struct {
@@ -13,22 +15,22 @@ type loader struct {
 
 func (l *loader) LoadGeoSite(list string) ([]*router.Domain, error) {
 	if snap := currentSnapshot.Load(); snap != nil {
-		loader, err := getGeoDataLoaderImplementation("standard")
-		if err != nil {
-			return nil, err
+		entry := snap.site[strings.ToLower(list)]
+		if entry == nil || !strings.EqualFold(entry.CountryCode, list) {
+			return nil, fmt.Errorf("list %s not found", list)
 		}
-		return loader.LoadSiteByBytes(snap.site, list)
+		return proto.Clone(entry).(*router.GeoSite).Domain, nil
 	}
 	return l.LoadSiteByPath(C.GeositeName, list)
 }
 
 func (l *loader) LoadGeoIP(country string) ([]*router.CIDR, error) {
 	if snap := currentSnapshot.Load(); snap != nil {
-		loader, err := getGeoDataLoaderImplementation("standard")
-		if err != nil {
-			return nil, err
+		entry := snap.ip[strings.ToLower(country)]
+		if entry == nil || !strings.EqualFold(entry.CountryCode, country) {
+			return nil, fmt.Errorf("country %s not found", country)
 		}
-		return loader.LoadIPByBytes(snap.ip, country)
+		return proto.Clone(entry).(*router.GeoIP).Cidr, nil
 	}
 	return l.LoadIPByPath(C.GeoipName, country)
 }

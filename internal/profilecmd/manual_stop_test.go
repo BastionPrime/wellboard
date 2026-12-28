@@ -244,7 +244,7 @@ func TestManualStopGuest(t *testing.T) {
 			return err
 		}
 		stopManualProcdWithContenders(t, ctx, locks, func() error {
-			return locks.stopManualProcd(ctx, before, check)
+			return locks.stopManualProcd(ctx, before, check, func() error { return nil })
 		})
 		t.Log("STOPPED_BOTH")
 		if t.Failed() {

@@ -96,6 +96,9 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
 	}
 	matcher, err, shared := loadGeoSiteMatcherSF.Do(matcherName, func() (router.DomainMatcher, error) {
 		log.Infoln("Load GeoSite rule: %s", matcherName)
+		if snap := currentSnapshot.Load(); snap != nil && attrs.IsEmpty() && geoSiteMatcher == "succinct" && snap.siteMatchers[listName] != nil {
+			return snap.siteMatchers[listName], nil
+		}
 		domains, err, shared := loadGeoSiteMatcherListSF.Do(listName, func() ([]*router.Domain, error) {
 			geoLoader, err := GetGeoDataLoader(geoLoaderName)
 			if err != nil {
@@ -169,6 +172,9 @@ func LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
 
 	matcher, err, shared := loadGeoIPMatcherSF.Do(country, func() (router.IPMatcher, error) {
 		log.Infoln("Load GeoIP rule: %s", country)
+		if snap := currentSnapshot.Load(); snap != nil && snap.ipMatchers[country] != nil {
+			return snap.ipMatchers[country], nil
+		}
 		geoLoader, err := GetGeoDataLoader(geoLoaderName)
 		if err != nil {
 			return nil, err

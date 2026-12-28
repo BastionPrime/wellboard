@@ -7,8 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/metacubex/mihomo/component/geodata/router"
+	"google.golang.org/protobuf/proto"
 )
 
 type Snapshot struct {
@@ -16,7 +20,40 @@ type Snapshot struct {
 	Site string `json:"site,omitempty"`
 }
 
-type snapshotData struct{ ip, site []byte }
+type snapshotData struct {
+	ip           map[string]*router.GeoIP
+	site         map[string]*router.GeoSite
+	ipMatchers   map[string]router.IPMatcher
+	siteMatchers map[string]router.DomainMatcher
+}
+
+func indexSnapshot(ip, site []byte) (*snapshotData, error) {
+	var ips router.GeoIPList
+	var sites router.GeoSiteList
+	bad := errors.New("invalid geodata snapshot index")
+	if proto.Unmarshal(ip, &ips) != nil || proto.Unmarshal(site, &sites) != nil {
+		return nil, bad
+	}
+	s := &snapshotData{
+		ip:   make(map[string]*router.GeoIP, len(ips.Entry)),
+		site: make(map[string]*router.GeoSite, len(sites.Entry)),
+	}
+	for _, entry := range ips.Entry {
+		key := strings.ToLower(entry.GetCountryCode())
+		if key == "" || s.ip[key] != nil {
+			return nil, bad
+		}
+		s.ip[key] = entry
+	}
+	for _, entry := range sites.Entry {
+		key := strings.ToLower(entry.GetCountryCode())
+		if key == "" || s.site[key] != nil {
+			return nil, bad
+		}
+		s.site[key] = entry
+	}
+	return s, nil
+}
 
 var parsing sync.Mutex
 var currentSnapshot atomic.Pointer[snapshotData]
@@ -62,6 +99,14 @@ func readSnapshot(root, key string) ([]byte, error) {
 
 // Serialize parsing, not traffic. The compiled rules retain the matchers.
 func BeginSnapshot(root string, pins *Snapshot) (func(), error) {
+	return BeginPreparedSnapshot(root, pins, nil)
+}
+
+// Always reopen and verify both pins, even if the caller already built their index.
+func BeginPreparedSnapshot(root string, pins *Snapshot, prepared *PreparedSnapshot) (func(), error) {
+	if prepared != nil && (prepared.data == nil || pins == nil || prepared.pins != *pins) {
+		return nil, errors.New("geodata snapshot generation changed")
+	}
 	parsing.Lock()
 	finish := func() { currentSnapshot.Store(nil); ClearGeoSiteCache(); ClearGeoIPCache(); parsing.Unlock() }
 	if pins != nil {
@@ -75,7 +120,16 @@ func BeginSnapshot(root string, pins *Snapshot) (func(), error) {
 			finish()
 			return nil, err
 		}
-		currentSnapshot.Store(&snapshotData{ip, site})
+		if prepared != nil {
+			currentSnapshot.Store(prepared.data)
+		} else {
+			index, err := indexSnapshot(ip, site)
+			if err != nil {
+				finish()
+				return nil, err
+			}
+			currentSnapshot.Store(index)
+		}
 	}
 	ClearGeoSiteCache()
 	ClearGeoIPCache()

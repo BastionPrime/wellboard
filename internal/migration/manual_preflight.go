@@ -14,13 +14,15 @@ type ManualProfileCheck func(stage, geoDir string, profile model.Profile) error
 
 // InspectManualInstall never authorizes a later transition. The installer must
 // repeat preflight under its locks before stopping any service.
-func InspectManualInstall(id, backup, programSHA, controllerSHA, kit, candidate string, read func() (ServicePIDs104, error), guard func() error, compile ManualProfileCheck) error {
+func InspectManualInstall(id, backup, programSHA, controllerSHA, kit, candidate string, read func() (ServicePIDs104, error), guard func() error, compile ManualProfileCheck) (ManualProjection, error) {
 	req, err := manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate)
 	if err != nil {
-		return err
+		return ManualProjection{}, err
 	}
-	_, err = checkManualInstall(req, candidate, read, guard, false, compile)
-	return err
+	if _, err = checkManualInstall(req, candidate, read, guard, false, compile); err != nil {
+		return ManualProjection{}, err
+	}
+	return req.selection.projection, nil
 }
 
 func manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate string) (manualBindRequest, error) {
@@ -41,7 +43,7 @@ func manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate 
 		}
 	}
 	slot, scratch := manualInstallDirs(control, id)
-	req := manualBindRequest{root: "/", control: control, id: id, backup: backup, programSHA: programSHA, controllerSHA: controllerSHA, kit: kit, slot: slot, scratch: scratch}
+	req := manualBindRequest{root: "/", control: control, id: id, backup: backup, programSHA: programSHA, controllerSHA: controllerSHA, kit: kit, slot: slot, scratch: scratch, selection: &manualSelection{}}
 	return req, nil
 }
 
@@ -110,7 +112,14 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 			return err
 		}
 		if req.root == "/" {
-			if err := checkManualProfile(archive, key, compile, check); err != nil {
+			if req.selection == nil || req.selection.frozen || req.selection.captured != nil || req.selection.read != nil {
+				return ErrSnapshot
+			}
+			req.selection.pid = first.Nikki
+			if err := checkManualProfile(archive, key, compile, check, req.selection); err != nil {
+				return err
+			}
+			if err := req.selection.verify(); err != nil {
 				return err
 			}
 			current, err := manualReceiptBinding(archive, key, req.programSHA, req.controllerSHA)
@@ -133,8 +142,9 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 	return req, nil
 }
 
-// Only the sealed pair is read. No plaintext profile may outlive preflight.
-func checkManualProfile(archive, key string, compile ManualProfileCheck, guard func() error) (result error) {
+// The sealed pair supplies the profile. A live selector may only confirm a
+// choice within its exact group. No plaintext profile may outlive preflight.
+func checkManualProfile(archive, key string, compile ManualProfileCheck, guard func() error, selection *manualSelection) (result error) {
 	if compile == nil || guard == nil || guard() != nil {
 		return ErrSnapshot
 	}
@@ -159,10 +169,14 @@ func checkManualProfile(archive, key string, compile ManualProfileCheck, guard f
 	if err != nil {
 		return err
 	}
-	return compileManualRoutes(root, feeds, compile, guard)
+	return compileManualRoutesWithSelection(root, feeds, compile, guard, selection)
 }
 
 func compileManualRoutes(root string, feeds NikkiSources104, compile ManualProfileCheck, guard func() error) error {
+	return compileManualRoutesWithSelection(root, feeds, compile, guard, nil)
+}
+
+func compileManualRoutesWithSelection(root string, feeds NikkiSources104, compile ManualProfileCheck, guard func() error, selection *manualSelection) error {
 	if compile == nil || guard == nil || guard() != nil {
 		return ErrSnapshot
 	}
@@ -176,7 +190,7 @@ func compileManualRoutes(root string, feeds NikkiSources104, compile ManualProfi
 	if src.Subscriptions < 1 || guard() != nil {
 		return ErrSnapshot
 	}
-	inv, err := stageManualRoutes(root, sources, routes, feeds)
+	inv, err := stageManualRoutesWithSelection(root, sources, routes, feeds, selection)
 	if err != nil {
 		return err
 	}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/metacubex/mihomo/component/geodata"
 	C "github.com/metacubex/mihomo/constant"
@@ -29,7 +30,10 @@ import (
 
 var errProtocol = contracts.ErrUnsupportedProtocol
 
-type helper struct{ current, vault, artifacts, leases string }
+type helper struct {
+	current, vault, artifacts, leases string
+	geo                               *requestGeo
+}
 
 func configureGeo(dir string) {
 	log.SetLevel(log.SILENT)
@@ -58,12 +62,15 @@ func Main(version string) {
 		if len(os.Args) != 8 {
 			os.Exit(1)
 		}
-		err := manualInstallPreflight(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7])
+		var stats manualCompileStats
+		projection, err := manualInstallPreflight(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], &stats)
 		if err != nil {
 			code := "invalid_install_inventory"
 			switch {
 			case errors.Is(err, errManualBusy):
 				code = "busy"
+			case errors.Is(err, migration.ErrManualRefreshInterrupted):
+				code = "backup_refresh_incomplete"
 			case errors.Is(err, migration.ErrRollbackExists):
 				code = "recovery_pending"
 			case errors.Is(err, migration.ErrAPKSolver):
@@ -72,27 +79,60 @@ func Main(version string) {
 				code = "invalid_package_kit"
 			case errors.Is(err, migration.ErrNikkiRules104):
 				code = "invalid_import_routes"
+			case errors.Is(err, migration.ErrNikkiSources104):
+				code = "invalid_import_sources"
 			case errors.Is(err, errManualNetwork):
 				code = "network_unavailable_or_changed"
 			case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
 				code = "backup_source_changed"
 			}
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": code, "install_authorized": false})
+			reply := map[string]any{"error": code, "install_authorized": false}
+			if code == "backup_source_changed" {
+				switch {
+				case errors.Is(err, migration.ErrManualUCIChanged):
+					reply["reason"] = "uci_changed"
+				case errors.Is(err, migration.ErrManualCacheChanged):
+					reply["reason"] = "nikki_cache_only"
+				default:
+					reply["reason"] = "data_changed"
+				}
+			}
+			if stats.Phase != "" {
+				reply["compile"] = stats
+			}
+			if reason, index, total := migration.NikkiRouteDiagnostic(err); reason != "" && code == "invalid_import_routes" {
+				reply["reason"], reply["rule"], reply["rule_count"] = reason, index, total
+				if detail := migration.NikkiFallbackDiagnostic(err); detail != nil {
+					reply["fallback"] = detail
+				}
+				if detail := migration.NikkiBuiltinDiagnostic(err); detail != nil {
+					reply["builtin"] = detail
+				}
+			}
+			_ = json.NewEncoder(os.Stdout).Encode(reply)
 			os.Exit(1)
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"backup_id": os.Args[2], "inventory_only": true, "install_authorized": false})
+		reply := map[string]any{"backup_id": os.Args[2], "inventory_only": true, "install_authorized": false}
+		if projection.SelectedBranches != 0 {
+			reply["projection"] = projection
+			reply["compile"] = stats
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(reply)
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "migrate-manual-backup" {
-		if len(os.Args) != 2 {
+		expected, ok := parseManualBackupArgs(os.Args[2:])
+		if !ok {
 			os.Exit(1)
 		}
-		report, err := manualBackup()
+		report, err := manualBackup(expected)
 		if err != nil {
 			code := "backup_failed"
 			switch {
 			case errors.Is(err, errManualBusy):
 				code = "busy"
+			case errors.Is(err, migration.ErrManualRefreshInterrupted):
+				code = "backup_refresh_incomplete"
 			case errors.Is(err, migration.ErrRollbackExists):
 				code = "recovery_pending"
 			case errors.Is(err, migration.ErrManualBackupUnconfirmed):
@@ -159,7 +199,7 @@ func Main(version string) {
 		}
 		return
 	}
-	h := helper{"/etc/wellboard/sources", "/etc/wellboard/profiles", "/var/run/wellboard/artifacts", lan.LeaseFile}
+	h := helper{current: "/etc/wellboard/sources", vault: "/etc/wellboard/profiles", artifacts: "/var/run/wellboard/artifacts", leases: lan.LeaseFile}
 	configureGeo(h.current)
 	if len(os.Args) > 1 && (os.Args[1] == "migrate104-switch" || os.Args[1] == "migrate104-revert" || strings.HasPrefix(os.Args[1], "migrate104-uci-") || strings.HasPrefix(os.Args[1], "migrate104-recovery-")) {
 		os.Exit(h.runExchange(os.Args[1:], os.Stdin, os.Stdout))
@@ -189,12 +229,28 @@ func Main(version string) {
 	}
 }
 
+func parseManualBackupArgs(args []string) (string, bool) {
+	if len(args) == 0 {
+		return "", true
+	}
+	if len(args) == 1 {
+		id, ok := strings.CutPrefix(args[0], "--refresh-cache=")
+		if ok && validWatchID(id) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
 func (h helper) run(op string, in io.Reader, out io.Writer) error {
 	if op == "verify-rebind" || op == "verify-dhcp-return" {
 		return h.verifyRebind(in, op == "verify-dhcp-return")
 	}
 	if op == "explain" {
 		return h.explain(in, out)
+	}
+	if op != "resolve" {
+		h.geo = new(requestGeo)
 	}
 	if op == "validate" {
 		// Stage pins privately, never publish artifacts or change the live vault.
@@ -408,8 +464,13 @@ func (h helper) check(a artifacts, body []byte) error {
 	if len(body) > 8<<20 || json.Unmarshal(body, &cfg) != nil || len(cfg.Rules) == 0 || len(cfg.Rules) != len(m.RuleIDs) || m.SHA256 != store.Digest(body) || m.ConfigRef != m.SHA256 || m.SocketRef != "core" || !model.ValidID(m.ProfileID) || m.Revision == 0 || m.Revision > 9007199254740991 || n.ProfileID != m.ProfileID || n.Revision != m.Revision || !n.FailClosed || n.WAN == nil || n.Bypass == nil || n.Owned != 983040 || n.MWAN != 16128 || n.Mesh != 255 || n.MeshMode != "legacy_exact" {
 		return model.ErrProfile
 	}
-	if cfg.Geo != nil {
-		finish, err := geodata.BeginSnapshot(h.vault, cfg.Geo)
+	var prepared *geodata.PreparedSnapshot
+	if h.geo != nil {
+		prepared = h.geo.prepared
+		h.geo.prepared = nil
+	}
+	if cfg.Geo != nil || prepared != nil {
+		finish, err := geodata.BeginPreparedSnapshot(h.vault, cfg.Geo, prepared)
 		if err != nil {
 			return err
 		}
@@ -438,8 +499,15 @@ func (h helper) check(a artifacts, body []byte) error {
 }
 
 func (h helper) resolveProfile(p model.Profile) (map[string]string, routing.CompileResult, error) {
+	return h.timedResolveProfile(p, &manualCompileStats{})
+}
+
+func (h helper) timedResolveProfile(p model.Profile, stats *manualCompileStats) (map[string]string, routing.CompileResult, error) {
 	var empty routing.CompileResult
+	stats.Phase = "sources"
+	begin := time.Now()
 	pins, err := h.resolve(p)
+	stats.Sources = time.Since(begin).Milliseconds()
 	if err != nil {
 		return nil, empty, err
 	}
@@ -447,11 +515,18 @@ func (h helper) resolveProfile(p model.Profile) (map[string]string, routing.Comp
 	if err != nil || len(raw) > 524288 {
 		return nil, empty, model.ErrProfile
 	}
+	stats.Phase = "routing"
+	begin = time.Now()
 	c, err := h.compile(p, apply.Plan{Profile: raw, Sources: pins})
+	stats.Routing = time.Since(begin).Milliseconds()
 	if err != nil {
 		return nil, empty, err
 	}
-	if err := h.pinProxies(p, pins, targets(c)); err != nil {
+	stats.Phase = "proxy_pins"
+	begin = time.Now()
+	err = h.pinProxies(p, pins, targets(c))
+	stats.ProxyPins = time.Since(begin).Milliseconds()
+	if err != nil {
 		return nil, empty, err
 	}
 	return pins, c, nil

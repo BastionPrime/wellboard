@@ -60,6 +60,50 @@ rejects(api, dict(base, wan_channels=[channel] * 3), status)
 cases = load('model/profile-cases.json')
 for case in cases.values():
     (check if case['valid'] else rejects)('model/profile.schema.json', case['profile'])
+profile_schema = 'model/profile.schema.json'
+group_schema = load(profile_schema)['$defs']['ServerGroup']
+checked = dict(id='pool', name='Pool', strategy='fallback', health_check='https_204_60s', server_ids=['a', 'b'])
+check(profile_schema, checked, group_schema)
+check(profile_schema, dict(checked, server_ids=[f's{i}' for i in range(64)]), group_schema)
+check(profile_schema, dict(checked, strategy='ordered', health_check=''), group_schema)
+for change in [dict(health_check=None), dict(health_check='custom'), dict(strategy='ordered'),
+               dict(selected_id='a'), dict(subscription_id='sub'), dict(tag='tag'),
+               dict(server_ids=['a']), dict(server_ids=['a', 'a']), dict(server_ids=[f's{i}' for i in range(65)])]:
+    rejects(profile_schema, dict(checked, **change), group_schema)
+rule_schema = 'model/rule.schema.json'
+rule = dict(id='nikki_89', name='Nikki 89', priority=89, enabled=True,
+            condition=dict(op='protocol', value='tcp'), device_ids=[], device_group_ids=[], service_ids=[],
+            action=dict(kind='GROUP', target_id='pool'), failure=dict(kind='BLOCK'))
+direct = dict(kind='DIRECT')
+choices = [rule['action'], dict(kind='GROUP', target_id='manual'), direct,
+           dict(kind='GROUP', target_id='subscription')]
+check(rule_schema, rule)
+for action in choices:
+    check(rule_schema, dict(rule, action=action, action_choices=choices))
+check(rule_schema, dict(rule, action_choices=choices[:2]))
+max_choices = choices + [dict(kind='GROUP', target_id=f'pool{i}') for i in range(60)]
+check(rule_schema, dict(rule, action_choices=max_choices))
+for invalid in [None, {}, [], choices[:1], max_choices + [dict(kind='GROUP', target_id='overflow')],
+                choices + [choices[0]], choices + [direct], [direct, direct],
+                choices + [None], choices + [dict(kind='GROUP')],
+                choices + [dict(kind='GROUP', target_id='bad id')],
+                choices + [dict(kind='GROUP', target_id='pool', extra=True)],
+                choices + [dict(kind='DIRECT', target_id='')],
+                choices + [dict(kind='DIRECT', target_id=None)],
+                choices + [dict(kind='SERVER', target_id='a')],
+                choices + [dict(kind='GEO_AUTO', target_id='geo')],
+                choices + [dict(kind='MESH', target_id='mesh')],
+                choices + [dict(kind='BYPASS')], choices + [dict(kind='BLOCK')]]:
+    rejects(rule_schema, dict(rule, action_choices=invalid))
+for change in [dict(action=dict(kind='SERVER', target_id='a')), dict(action=dict(kind='BLOCK')),
+               dict(action=direct, action_choices=choices[:2]), dict(failure=dict(kind='DIRECT')),
+               dict(failure=dict(kind='FALLBACK', target_id='a', final='BLOCK')),
+               dict(failure=dict(kind='BLOCK', targets=[]))]:
+    rejects(rule_schema, {**rule, 'action_choices': choices, **change})
+profile_example = load('fixtures/acceptance-profile.json')
+check(profile_schema, dict(profile_example, rules=[dict(rule, action_choices=choices)]))
+rejects(profile_schema, dict(profile_example, rules=[dict(rule, action_choices=[])]))
+
 route = examples['routes.explain']['response']['data']
 for key in doc['$defs']['Route']['required']:
     rejects(api, {k: v for k, v in route.items() if k != key}, doc['$defs']['Route'])

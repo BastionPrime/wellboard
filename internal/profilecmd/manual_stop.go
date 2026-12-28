@@ -59,8 +59,8 @@ func stopManualServices(want migration.ServicePIDs104, read func() (migration.Se
 	return verify()
 }
 
-func (l serviceLocks104) stopManualProcd(ctx context.Context, want migration.ServicePIDs104, authorized func() error) error {
-	if ctx == nil || authorized == nil || l["wellboard-install"] == nil || l["procd_wellboard-core"] == nil {
+func (l serviceLocks104) stopManualProcd(ctx context.Context, want migration.ServicePIDs104, authorized, verifySelection func() error) error {
+	if ctx == nil || authorized == nil || verifySelection == nil || l["wellboard-install"] == nil || l["procd_wellboard-core"] == nil {
 		return errSetupConflict
 	}
 	plan, err := want.ManualPlan()
@@ -103,6 +103,11 @@ func (l serviceLocks104) stopManualProcd(ctx context.Context, want migration.Ser
 		cmd.ExtraFiles[procdFD-3] = file
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		if name == "nikki" {
+			if err := verifySelection(); err != nil {
+				return err
+			}
+		}
 		if err := cmd.Run(); err != nil {
 			if c.Err() != nil {
 				return c.Err()
@@ -180,13 +185,13 @@ func switchWithManualWatch(ctx context.Context, input migration.ManualInstallInp
 			return err
 		}
 		network := manualNetwork{inspect: inspectManualTopology}
-		return migration.WithActiveManual(input, func() (migration.ServicePIDs104, error) { return runningServicesContext104(ctx) }, check, ready, func(want migration.ServicePIDs104, authorized func() error) error {
+		return migration.WithActiveManual(input, func() (migration.ServicePIDs104, error) { return runningServicesContext104(ctx) }, check, ready, func(want migration.ServicePIDs104, authorized, verifySelection func() error) error {
 			return locks.stopManualProcd(ctx, want, func() error {
 				if err := authorized(); err != nil {
 					return err
 				}
 				return network.verify(ctx)
-			})
+			}, verifySelection)
 		}, manualServicesStopped, network.compile, network.installed, func(candidateReady func() error, identity func(bool) (string, error)) error {
 			verified := func() error {
 				if err := candidateReady(); err != nil {

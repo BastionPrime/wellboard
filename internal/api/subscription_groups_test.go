@@ -241,3 +241,15 @@ func submitGroupEdit(t *testing.T, m *Manager, method string, current model.Prof
 	}
 	return c.Reply{Error: task.Error, Data: task.Result}
 }
+
+func TestSameServerGroupsHealthCheck(t *testing.T) {
+	original := []model.ServerGroup{{ID: "pool", Strategy: "fallback", ServerIDs: []string{"a", "b"}, HealthCheck: model.HealthCheckHTTPS204}}
+	updated := slices.Clone(original)
+	if !sameServerGroups(original, updated) {
+		t.Fatal("identical checked groups differ")
+	}
+	updated[0].HealthCheck = ""
+	if sameServerGroups(original, updated) {
+		t.Fatal("lost health_check was not detected")
+	}
+}

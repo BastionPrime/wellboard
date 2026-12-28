@@ -51,9 +51,11 @@ func UCISubscriptionEntries(ctx context.Context) ([]SubscriptionEntry, error) {
 }
 
 // A bare package name also loads pending changes from /tmp/.uci.
-const offlineSubscriptions = `
+const offlineSubscriptionCursor = `
 let cursor = require("uci").cursor("/proc/self/fd");
-if (!cursor.load("/proc/self/fd/3")) exit(1);
+if (!cursor.load("/proc/self/fd/3")) exit(1);`
+
+const offlineSubscriptions = offlineSubscriptionCursor + `
 let values = {};
 let count = 0;
 let ok = cursor.foreach("3", "subscription", function(row) {
@@ -63,44 +65,78 @@ if (!ok || !count) exit(1);
 print(sprintf("%J", { values: values }));`
 
 func OfflineSubscriptionEntries(ctx context.Context, dir string) ([]SubscriptionEntry, int, error) {
+	entries, count, _, err := offlineSubscriptionEntries(ctx, dir, false)
+	return entries, count, err
+}
+
+func offlineSubscriptionEntries(ctx context.Context, dir string, manual bool) ([]SubscriptionEntry, int, bool, error) {
 	if !filepath.IsAbs(dir) || dir != filepath.Clean(dir) || dir == "/etc/config" {
-		return nil, 0, errUCI
+		return nil, 0, false, errUCI
 	}
 	fd, err := unix.Openat2(unix.AT_FDCWD, filepath.Join(dir, "nikki"), &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS})
 	if err != nil {
-		return nil, 0, errUCI
+		return nil, 0, false, errUCI
 	}
 	file := os.NewFile(uintptr(fd), "nikki")
 	defer file.Close()
 	var before, after unix.Stat_t
 	if unix.Fstat(fd, &before) != nil || before.Mode&unix.S_IFMT != unix.S_IFREG || before.Mode&0022 != 0 || before.Nlink != 1 || before.Uid != uint32(os.Geteuid()) || before.Size < 1 || before.Size > uciLimit {
-		return nil, 0, errUCI
+		return nil, 0, false, errUCI
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/ucode", "-e", offlineSubscriptions)
+	script := offlineSubscriptions
+	if manual {
+		script = manualOfflineSubscriptions
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/ucode", "-e", script)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
 	cmd.ExtraFiles = []*os.File{file}
-	var count int
-	entries, err := readSubscriptionCommand(cmd, &count)
-	if err != nil || len(entries) == 0 || unix.Fstat(fd, &after) != nil || before.Ctim != after.Ctim {
-		return nil, 0, errUCI
+	data, err := subscriptionCommandData(cmd)
+	defer clear(data)
+	if err != nil {
+		return nil, 0, false, errUCI
 	}
-	return entries, count, nil
+	var omitted bool
+	if manual {
+		var reply struct {
+			Omitted *bool `json:"omitted"`
+		}
+		if json.Unmarshal(data, &reply) != nil || reply.Omitted == nil {
+			return nil, 0, false, errUCI
+		}
+		omitted = *reply.Omitted
+	}
+	var count int
+	entries, err := parseSubscriptionEntries(data, &count)
+	if err != nil || len(entries) == 0 || (omitted && !verifyFactorySourceText(file, before.Size, entries)) ||
+		unix.Fstat(fd, &after) != nil || before.Ctim != after.Ctim {
+		return nil, 0, false, errUCI
+	}
+	return entries, count, omitted, nil
 }
 
 func readSubscriptionCommand(cmd *exec.Cmd, count *int) ([]SubscriptionEntry, error) {
+	data, err := subscriptionCommandData(cmd)
+	defer clear(data)
+	if err != nil {
+		return nil, err
+	}
+	return parseSubscriptionEntries(data, count)
+}
+
+func subscriptionCommandData(cmd *exec.Cmd) ([]byte, error) {
 	pipe, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, errUCI
 	}
 	data, readErr := io.ReadAll(io.LimitReader(pipe, uciLimit+1))
 	pipe.Close()
-	defer clear(data)
 	if cmd.Wait() != nil || readErr != nil || len(data) > uciLimit {
+		clear(data)
 		return nil, errUCI
 	}
-	return parseSubscriptionEntries(data, count)
+	return data, nil
 }
 
 func UCISubscriptions(ctx context.Context) ([]string, error) {

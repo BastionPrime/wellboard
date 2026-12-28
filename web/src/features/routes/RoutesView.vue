@@ -17,6 +17,7 @@ import {
 } from './model'
 import Condition from './Condition.vue'
 import Target from './Target.vue'
+import ActionChoices from './ActionChoices.vue'
 import { t } from './i18n'
 const Graph = defineAsyncComponent(() => import('../graph/GraphView.vue'))
 const d = useDraft(),
@@ -77,12 +78,13 @@ function stage(x: Rule) {
 }
 function batch(op: string, ids = e.checked) {
   const list = d.profile.rules.filter((x) => ids.includes(x.id))
-  if (op === 'BLOCK' && list.some((x) => !routed(x.action))) {
+  const withoutFailure = (x: Rule) => x.action_choices === undefined && !routed(x.action)
+  if (op === 'BLOCK' && list.some(withoutFailure)) {
     alert(
       t('inactive') +
         ': ' +
         list
-          .filter((x) => !routed(x.action))
+          .filter(withoutFailure)
           .map((x) => x.name)
           .join(', '),
     )
@@ -224,7 +226,7 @@ function key(ev: KeyboardEvent) {
                 </td>
                 <td :data-label="t('failure')">
                   {{
-                    routed(x.action)
+                    (routed(x.action) || x.action_choices !== undefined)
                       ? [
                           x.failure.kind,
                           x.failure.targets?.join(' → ') ?? x.failure.target_id,
@@ -306,16 +308,19 @@ function key(ev: KeyboardEvent) {
           >
         </div>
         <p>{{ text(r.condition) }}</p>
-        <div class="bar">
-          <b>{{ t('then') }}</b
-          ><Target :a="r.action" />
-        </div>
-        <small v-if="r.action.kind === 'BYPASS'">{{ t('bypass') }}</small>
-        <div v-if="routed(r.action)" class="bar">
-          {{ t('failure')
-          }}<Target :a="r.failure" :failure="r.name || r.id" />
-        </div>
-        <small v-else>{{ t('inactive') }}</small>
+        <ActionChoices v-if="r.action_choices !== undefined" :rule="r" />
+        <template v-else>
+          <div class="bar">
+            <b>{{ t('then') }}</b
+            ><Target :a="r.action" />
+          </div>
+          <small v-if="r.action.kind === 'BYPASS'">{{ t('bypass') }}</small>
+          <div v-if="routed(r.action)" class="bar">
+            {{ t('failure')
+            }}<Target :a="r.failure" :failure="r.name || r.id" />
+          </div>
+          <small v-else>{{ t('inactive') }}</small>
+        </template>
         <div class="bar">
           <button @click="add(r)">{{ t('copy') }}</button
           ><button @click="reposition(r)">{{ t('move') }}</button

@@ -56,17 +56,57 @@ func dialRoute[T any](ctx context.Context, primary C.Proxy, rule C.Rule, udp boo
 			return original(limited, p)
 		}
 	}
+	measured := managed && r.HealthCheck204
+	if measured && (!isManagedHealthProxy(primary) || primary.Name() != r.Primary || len(r.Fallback) == 0) {
+		return zero, errNoCandidate
+	}
 	if !managed || len(r.Fallback) == 0 || primary.Name() != r.Primary {
 		return retry(ctx, func(c context.Context) (T, error) { return dial(c, primary) }, func(e error) { report(primary, e) })
 	}
+
+	fallback := r.Fallback
+	first := -1
+	if measured {
+		// Budget the dial only across candidates that can actually be tried.
+		var available [63]C.Proxy
+		fallback = available[:0]
+		now := time.Now()
+		eligible := func(p C.Proxy) (bool, string) {
+			switch {
+			case !isManagedHealthProxy(p):
+				return false, "unreachable"
+			case udp && !p.SupportUDP():
+				return false, "udp_unsupported"
+			case r.ExpiresAt[p.Name()] > 0 && !now.Before(time.Unix(r.ExpiresAt[p.Name()], 0)):
+				return false, "expired"
+			case !p.AliveForTestUrl(C.DefaultTestURL):
+				return false, "unreachable"
+			}
+			return true, ""
+		}
+		if ok, reason := eligible(primary); !ok {
+			first = 0
+			if cause != nil {
+				*cause = reason
+			}
+		}
+		for _, p := range r.Fallback {
+			if ok, _ := eligible(p); ok {
+				fallback = append(fallback, p)
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return zero, ctx.Err()
+	}
 	err = errNoCandidate
-	for i := -1; i < len(r.Fallback); i++ {
+	for i := first; i < len(fallback); i++ {
 		if ctx.Err() != nil {
 			return zero, ctx.Err()
 		}
 		p := primary
 		if i >= 0 {
-			p = r.Fallback[i]
+			p = fallback[i]
 		}
 		if udp && !p.SupportUDP() {
 			if i < 0 && cause != nil {
@@ -76,8 +116,8 @@ func dialRoute[T any](ctx context.Context, primary C.Proxy, rule C.Rule, udp boo
 		}
 		attempt := ctx
 		var cancel context.CancelFunc
-		if deadline, ok := ctx.Deadline(); ok && i < len(r.Fallback)-1 {
-			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(r.Fallback)-i))
+		if deadline, ok := ctx.Deadline(); ok && i < len(fallback)-1 {
+			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(fallback)-i))
 		}
 		conn, e := dial(attempt, p)
 		if e != nil && i < 0 && cause != nil {

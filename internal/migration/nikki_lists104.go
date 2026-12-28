@@ -64,43 +64,61 @@ func (p *nikkiPolicy104) captureLists(defs map[string]nikkiProvider104, read fun
 		if row.Type != "RULE-SET" || seen[use] {
 			continue
 		}
+		fail := func(reason string) error { return routeFailure(reason, row.Index, len(p.rows)) }
 		def, ok := defs[row.Value]
-		if !ok || !model.ValidID(row.Value) || (def.Format != "" && def.Format != "yaml") || len(seen) >= 512 {
-			return ErrNikkiRules104
+		if !ok {
+			return fail("list_missing")
+		}
+		if !model.ValidID(row.Value) || len(seen) >= 512 {
+			return fail("list_id_or_limit")
+		}
+		switch def.Format {
+		case "", "yaml":
+		case "mrs":
+			return fail("list_mrs")
+		case "text":
+			return fail("list_text")
+		default:
+			return fail("list_format")
 		}
 		switch def.Type {
 		case "file":
 			if def.URL != "" {
-				return ErrNikkiRules104
+				return fail("list_file_origin")
 			}
 		case "http":
-			if !model.ValidSubscriptionURL(def.URL) || len(def.Extra) != 0 || def.Interval < 0 || def.Interval > 31*86400 || def.Interval > 0 && def.Interval < 60 {
-				return ErrNikkiRules104
+			if !model.ValidSubscriptionURL(def.URL) {
+				return fail("list_origin")
+			}
+			if len(def.Extra) != 0 || def.Interval < 0 || def.Interval > 31*86400 || def.Interval > 0 && def.Interval < 60 {
+				return fail("list_options")
 			}
 		default:
-			return ErrNikkiRules104
+			return fail("list_type")
 		}
 		kind := "domain"
 		switch def.Behavior {
 		case "domain":
 			if row.NoResolve {
-				return ErrNikkiRules104
+				return fail("list_modifier")
 			}
 		case "ipcidr":
 			kind = "ip"
 			if row.NoResolve {
 				kind = "cidr_no_resolve"
 			}
+		case "classical":
+			return fail("list_classical")
 		default:
-			return ErrNikkiRules104
+			return fail("list_behavior")
 		}
 		raw, err := read(def.Path)
 		if err != nil || len(raw) > remaining {
-			return ErrNikkiRules104
+			return fail("list_file_or_size")
 		}
 		data, err := parseList104(raw, kind)
 		if err != nil || len(data) > remaining {
-			return ErrNikkiRules104
+			return fail("list_content_or_size")
 		}
 		remaining -= max(len(raw), len(data))
 		p.lists = append(p.lists, nikkiList104{name: row.Value, kind: kind, path: def.Path, url: def.URL, interval: def.Interval, digest: store.Digest(raw), data: data})

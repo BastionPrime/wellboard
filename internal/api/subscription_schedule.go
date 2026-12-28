@@ -196,6 +196,7 @@ func sameProfileServers(a, b []model.ProfileServer) bool {
 
 func sameServerGroups(a, b []model.ServerGroup) bool {
 	return slices.EqualFunc(a, b, func(x, y model.ServerGroup) bool {
-		return x.ID == y.ID && x.Name == y.Name && x.Strategy == y.Strategy && x.SubscriptionID == y.SubscriptionID && x.SelectedID == y.SelectedID && x.Tag == y.Tag && slices.Equal(x.ServerIDs, y.ServerIDs)
+		return x.ID == y.ID && x.Name == y.Name && x.Strategy == y.Strategy && x.SubscriptionID == y.SubscriptionID && x.SelectedID == y.SelectedID && x.Tag == y.Tag &&
+			x.HealthCheck == y.HealthCheck && slices.Equal(x.ServerIDs, y.ServerIDs)
 	})
 }

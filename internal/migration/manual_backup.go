@@ -20,8 +20,19 @@ type ManualBackupReport struct {
 }
 
 func PrepareManualBackup(read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
+	return systemManualBackup("", read, guard)
+}
+
+func RefreshManualBackup(expected string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
+	if !validManualBackupID(expected) {
+		return ManualBackupReport{}, ErrSnapshot
+	}
+	return systemManualBackup(expected, read, guard)
+}
+
+func systemManualBackup(expected string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
 	var empty ManualBackupReport
-	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != os.Getegid() || guard == nil {
+	if os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != os.Getegid() || guard == nil || read == nil {
 		return empty, ErrSnapshot
 	}
 	if _, _, err := manualBuildPins(); err != nil {
@@ -38,7 +49,24 @@ func PrepareManualBackup(read func() (ServicePIDs104, error), guard func() error
 	if flock, err := manualInventory(first.db, first.world); err != nil || flock {
 		return empty, ErrAPKInventory
 	}
-	return prepareManualBackup("/root", "/etc", read, func() error {
+	if expected != "" {
+		services := read
+		var owner *selectorProcess
+		read = func() (ServicePIDs104, error) {
+			pids, err := services()
+			if err != nil {
+				return ServicePIDs104{}, err
+			}
+			if owner == nil {
+				owner, err = pinSelectorProcess(pids.Nikki)
+			}
+			if err != nil || owner.pid != pids.Nikki || !owner.valid() || !owner.ownsCache() {
+				return ServicePIDs104{}, ErrSnapshot
+			}
+			return pids, nil
+		}
+	}
+	return prepareManualBackupAt("/root", "/etc", expected, read, func() error {
 		if err := guard(); err != nil {
 			return err
 		}
@@ -168,8 +196,12 @@ func retireClosedPreparation(control, id string, lock *os.File, check func() err
 }
 
 func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
+	return prepareManualBackupAt(home, etc, "", read, guard)
+}
+
+func prepareManualBackupAt(home, etc, expected string, read func() (ServicePIDs104, error), guard func() error) (ManualBackupReport, error) {
 	var empty ManualBackupReport
-	if guard == nil || read == nil || guard() != nil || !manualUCIDir(etc) {
+	if expected != "" && !validManualBackupID(expected) || guard == nil || read == nil || guard() != nil || !manualUCIDir(etc) {
 		return empty, ErrSnapshot
 	}
 	before, err := read()
@@ -180,7 +212,7 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	if err != nil {
 		return empty, err
 	}
-	control, err := manualWorkspace(home, true)
+	control, err := manualWorkspace(home, expected == "")
 	if err != nil {
 		return empty, err
 	}
@@ -197,17 +229,32 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	if err != nil {
 		return empty, err
 	}
-	if current != "" {
-		retired, err := retireClosedPreparation(control, current, lock, func() error {
-			if err := guard(); err != nil {
-				return err
-			}
-			now, err := read()
-			if err != nil || now != before {
-				return ErrSnapshot
-			}
-			return nil
-		})
+	if expected != "" && (current != expected || !plan.Nikki) {
+		return empty, ErrSnapshot
+	}
+	stable := func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		now, err := read()
+		if err != nil || now != before {
+			return ErrSnapshot
+		}
+		return nil
+	}
+	pending, err := pendingManualRefresh(control)
+	if err != nil {
+		return empty, err
+	}
+	if pending != "" {
+		if err := resumeManualRefresh(lock, etc, current, pending, expected != "", plan, stable); err != nil {
+			return empty, errors.Join(ErrManualRefreshInterrupted, err)
+		}
+	}
+	if expected != "" {
+		current = ""
+	} else if current != "" {
+		retired, err := retireClosedPreparation(control, current, lock, stable)
 		if err != nil {
 			return empty, err
 		}
@@ -258,24 +305,44 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	if err != nil {
 		return empty, err
 	}
+	var refresh *manualRefresh
+	if expected != "" {
+		refresh, err = beginManualRefresh(lock, etc, expected, plan, stamps)
+		if err != nil {
+			return empty, err
+		}
+		defer refresh.prepared.Close()
+		if err := check(); err != nil {
+			return empty, err
+		}
+	}
 	create := current == ""
 	if create {
 		if _, err := inspectManualData(etc); err != nil {
 			return empty, err
 		}
-		if err := os.Mkdir(archive, 0700); err != nil {
-			return empty, ErrSnapshot
-		}
-		if err := os.Mkdir(key, 0700); err != nil {
-			os.Remove(archive)
-			return empty, ErrSnapshot
-		}
-		defer func() {
-			if create {
-				os.RemoveAll(archive)
-				os.RemoveAll(key)
+		for _, dir := range []string{archive, key} {
+			if err := os.Mkdir(dir, 0700); err != nil {
+				return empty, ErrSnapshot
 			}
-		}()
+			held, err := keepBootOpen(dir, true)
+			if err != nil {
+				return empty, err
+			}
+			defer held.Close()
+			defer func() {
+				if create && keepBootSameDir(held, true) {
+					names := []string{"uci.wbk", "data.wbk"}
+					if held.Name() == key {
+						names = []string{"uci.key", "services.wbk"}
+					}
+					for _, name := range names {
+						unix.Unlinkat(int(held.Fd()), name, 0)
+					}
+					os.Remove(held.Name())
+				}
+			}()
+		}
 		if _, err := runManualUCI(etc, archive, key, true); err != nil {
 			return empty, err
 		}
@@ -299,6 +366,11 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	}
 	if !report.RestoreVerified || report.InstallAuthorized {
 		return empty, ErrSnapshot
+	}
+	if refresh != nil {
+		if err := refresh.pinPair(id); err != nil {
+			return empty, err
+		}
 	}
 	if err := check(); err != nil {
 		return empty, err
@@ -326,6 +398,15 @@ func prepareManualBackup(home, etc string, read func() (ServicePIDs104, error), 
 	}
 	if sync104(base) != nil || check() != nil {
 		return empty, ErrSnapshot
+	}
+	if refresh != nil {
+		if err := refresh.publish(id, check, &create); err != nil {
+			if !create {
+				return ManualBackupReport{ID: id}, ErrManualBackupUnconfirmed
+			}
+			return empty, err
+		}
+		return ManualBackupReport{ManualPairReport: report, ID: id}, nil
 	}
 	if create {
 		tmp, err := os.MkdirTemp(control, ".prepare-*")

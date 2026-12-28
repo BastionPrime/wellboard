@@ -23,6 +23,10 @@ func StageNikkiRules(base model.Profile, rows []nikki.ExternalRule, targets map[
 }
 
 func stageNikkiRules104(base model.Profile, rows []nikki.ExternalRule, targets map[string]model.RouteAction, lists map[listUse104]string) (model.Profile, error) {
+	return stageNikkiPolicy104(base, rows, targets, lists, nil)
+}
+
+func stageNikkiPolicy104(base model.Profile, rows []nikki.ExternalRule, targets map[string]model.RouteAction, lists map[listUse104]string, firstMatch *model.Condition) (model.Profile, error) {
 	if base.Validate() != nil || len(base.Rules) != 0 || base.DefaultFailover != nil || len(rows) == 0 {
 		return model.Profile{}, fmt.Errorf("need a valid empty routing policy and source rules")
 	}
@@ -53,6 +57,10 @@ func stageNikkiRules104(base model.Profile, rows []nikki.ExternalRule, targets m
 			}
 		}
 		if r.Type == "MATCH" {
+			if firstMatch != nil && pos == len(rows)-1 && action.Kind == "GROUP" && r.Value == "" && strings.Count(r.Raw, ",") == 1 {
+				p.Rules = append(p.Rules, nikkiRule104(pos, firstMatch, action))
+				continue
+			}
 			if pos != len(rows) || r.Value != "" || strings.Count(r.Raw, ",") != 1 {
 				return fail("expected final MATCH")
 			}
@@ -108,10 +116,14 @@ func stageNikkiRules104(base model.Profile, rows []nikki.ExternalRule, targets m
 		if op == "protocol" {
 			value = strings.ToLower(value)
 		}
-		p.Rules = append(p.Rules, model.Rule{ID: fmt.Sprintf("nikki_%d", pos), Name: fmt.Sprintf("Nikki %d", pos), Priority: pos, Enabled: true, Condition: &model.Condition{Op: op, Value: value}, DeviceIDs: model.List[string]{}, DeviceGroupIDs: model.List[string]{}, ServiceIDs: model.List[string]{}, Action: action, Failure: model.FailurePolicy{Kind: "BLOCK"}})
+		p.Rules = append(p.Rules, nikkiRule104(pos, &model.Condition{Op: op, Value: value}, action))
 	}
 	if err := p.Validate(); err != nil {
 		return model.Profile{}, err
 	}
 	return p, nil
+}
+
+func nikkiRule104(pos int, condition *model.Condition, action model.RouteAction) model.Rule {
+	return model.Rule{ID: fmt.Sprintf("nikki_%d", pos), Name: fmt.Sprintf("Nikki %d", pos), Priority: pos, Enabled: true, Condition: condition, DeviceIDs: model.List[string]{}, DeviceGroupIDs: model.List[string]{}, ServiceIDs: model.List[string]{}, Action: action, Failure: model.FailurePolicy{Kind: "BLOCK"}}
 }

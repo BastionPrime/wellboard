@@ -78,7 +78,18 @@ func decodeRequired(raw []byte, dst any, keys ...string) error {
 
 func (v *Rule) UnmarshalJSON(raw []byte) error {
 	type wire Rule
-	return decodeRequired(raw, (*wire)(v), "id", "name", "priority", "enabled", "device_ids", "device_group_ids", "service_ids", "action", "failure")
+	var w struct {
+		wire
+		ActionChoices json.RawMessage `json:"action_choices"`
+	}
+	if err := decodeRequired(raw, &w, "id", "name", "priority", "enabled", "device_ids", "device_group_ids", "service_ids", "action", "failure"); err != nil {
+		return err
+	}
+	if w.ActionChoices != nil && (json.Unmarshal(w.ActionChoices, &w.wire.ActionChoices) != nil || len(w.wire.ActionChoices) == 0) {
+		return ErrProfile
+	}
+	*v = Rule(w.wire)
+	return nil
 }
 
 func (v *Subscription) UnmarshalJSON(raw []byte) error {
@@ -107,6 +118,7 @@ func (v *ServerGroup) UnmarshalJSON(raw []byte) error {
 	var w struct {
 		wire
 		SelectedID     json.RawMessage `json:"selected_id"`
+		HealthCheck    json.RawMessage `json:"health_check"`
 		SubscriptionID json.RawMessage `json:"subscription_id"`
 		Tag            json.RawMessage `json:"tag"`
 	}
@@ -120,6 +132,9 @@ func (v *ServerGroup) UnmarshalJSON(raw []byte) error {
 		return ErrProfile
 	}
 	if w.Tag != nil && (json.Unmarshal(w.Tag, &w.wire.Tag) != nil || !validTag(w.wire.Tag)) {
+		return ErrProfile
+	}
+	if w.HealthCheck != nil && (!StrictJSON(w.HealthCheck, &w.wire.HealthCheck) || !validHealthCheck(w.wire.HealthCheck)) {
 		return ErrProfile
 	}
 	*v = ServerGroup(w.wire)

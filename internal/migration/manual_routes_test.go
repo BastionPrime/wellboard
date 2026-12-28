@@ -101,6 +101,15 @@ func TestStageManualRoutes(t *testing.T) {
 				if err == nil {
 					t.Fatal("accepted a runtime proxy that does not match the cache")
 				}
+				want := map[string]string{
+					"runtime port mismatch":       "server_mismatch",
+					"unsupported fallback probe":  "fallback_options",
+					"sensitive rule operand":      "private_operand",
+					"ambiguous identical servers": "server_ambiguous",
+				}[tc.name]
+				if reason, pos, total := NikkiRouteDiagnostic(err); reason != want || pos != 1 || total != 3 {
+					t.Fatalf("diagnostic: got %q at %d/%d, want %q at 1/3", reason, pos, total, want)
+				}
 				manualUCINotCreated(t, dest)
 				return
 			}

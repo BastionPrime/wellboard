@@ -11,6 +11,9 @@ import (
 )
 
 func Compile(p Profile, inv Inventory, s Sources) CompileResult {
+	if err := s.validateHealthChecks(); err != nil {
+		return CompileResult{Errors: []string{err.Error()}}
+	}
 	s.GeoIP = maps.Clone(s.GeoIP)
 	s.GeoSite = maps.Clone(s.GeoSite)
 	s.IPCategories = maps.Clone(s.IPCategories)
@@ -163,6 +166,12 @@ func (c *CompileResult) add(r Rule, n *node) {
 				c.CoreConfig.Fallback = make(map[int][]string)
 			}
 			c.CoreConfig.Fallback[len(c.CoreConfig.Rules)] = slices.Clone(route.fallback)
+		}
+		if route.healthCheck != "" {
+			if c.CoreConfig.HealthCheck == nil {
+				c.CoreConfig.HealthCheck = make(map[int]string)
+			}
+			c.CoreConfig.HealthCheck[len(c.CoreConfig.Rules)] = route.healthCheck
 		}
 		id := fmt.Sprintf("core:%d", len(c.CoreConfig.Rules))
 		c.RuleMap[id] = r.ID

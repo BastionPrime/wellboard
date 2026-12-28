@@ -521,6 +521,7 @@ func updateIPTables(cfg *config.Config) {
 }
 
 func Shutdown() {
+	tunnel.ShutdownManagedHealth()
 	listener.Cleanup()
 	tproxy.CleanupTProxyIPTables()
 	resolver.StoreFakePoolState()

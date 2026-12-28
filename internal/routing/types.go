@@ -87,6 +87,7 @@ type Endpoint struct {
 	Country, WAN, Adapter string
 }
 type Pool struct {
+	HealthCheck string
 	Unsupported string
 	Selected    string
 	Members     []string
@@ -145,8 +146,9 @@ type NetworkPlan struct {
 	PolicyRoutes map[string]string
 }
 type CoreConfig struct {
-	Rules    []string         `yaml:"rules" json:"rules"`
-	Fallback map[int][]string `yaml:"-" json:"-"`
+	Rules       []string         `yaml:"rules" json:"rules"`
+	Fallback    map[int][]string `yaml:"-" json:"-"`
+	HealthCheck map[int]string   `yaml:"-" json:"-"`
 }
 type CompileResult struct {
 	CoreConfig                 CoreConfig

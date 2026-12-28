@@ -18,6 +18,7 @@ import {
 } from '../../stores/manager'
 import { groupIndex, groupStrategies, setGroupMembers, setGroupStrategy, validGroupChoice, linkedGroupStrategies, setGroupSource, linkedGroupMembers,
   subscriptionDependents, validLinkedGroup, maxServerTags, validServerTag, updateTagGroups } from '../../groupMembers'
+import { referencesActionChoice } from '../../features/routes/model'
 import Sheet from '../../components/Sheet.vue'
 const route = useRoute(),
   router = useRouter(),
@@ -254,6 +255,7 @@ const deps = computed(() => {
   ].filter(
     (x) =>
       x.action?.target_id === id ||
+      (sg && referencesActionChoice(x, id)) ||
       x.failure?.target_id === id ||
       [x.server_ids, x.device_ids, x.device_group_ids].some((ids) =>
         ids?.includes(id),

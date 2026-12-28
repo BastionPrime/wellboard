@@ -52,7 +52,7 @@ func call(t *testing.T, h helper, op string, b []byte, success bool) []byte {
 	return out.Bytes()
 }
 func fixture(t *testing.T) (helper, []byte) {
-	h := helper{t.TempDir(), t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "leases")}
+	h := helper{current: t.TempDir(), vault: t.TempDir(), artifacts: t.TempDir(), leases: filepath.Join(t.TempDir(), "leases")}
 	write(t, h.leases, "0 02:00:00:00:00:01 192.168.1.1 * *\n0 02:00:00:00:00:02 192.168.1.2 * *\n")
 	raw := read(t, "../../contracts/fixtures/acceptance-profile.json")
 	return h, raw

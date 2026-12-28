@@ -90,10 +90,10 @@ func manualLabelsSafe(profile model.Profile, servers map[string][]model.Server, 
 }
 
 func stageManualInventory(root, sourceDir, dest string, feeds NikkiSources104) (Inventory104, error) {
-	return stageManualCandidate(root, sourceDir, dest, feeds, nil)
+	return stageManualCandidate(root, sourceDir, dest, feeds, nil, nil)
 }
 
-func stageManualCandidate(root, sourceDir, dest string, feeds NikkiSources104, policy *nikkiPolicy104) (Inventory104, error) {
+func stageManualCandidate(root, sourceDir, dest string, feeds NikkiSources104, policy *nikkiPolicy104, selection *manualSelection) (Inventory104, error) {
 	var empty Inventory104
 	if !privateDir(root) || root == "/etc" || filepath.Dir(root) != filepath.Dir(sourceDir) || filepath.Dir(root) != filepath.Dir(dest) || root == sourceDir || !privateDir(filepath.Join(root, "config")) {
 		return empty, ErrSnapshot
@@ -115,6 +115,14 @@ func stageManualCandidate(root, sourceDir, dest string, feeds NikkiSources104, p
 	}
 	if !manualNamesSafe(profile, servers) {
 		return empty, ErrSnapshot
+	}
+	if policy != nil {
+		if err := policy.bindRouteMenu(feeds, ids, servers); err != nil {
+			return empty, err
+		}
+		if err := selection.bind(root, policy); err != nil {
+			return empty, err
+		}
 	}
 	urls := make(map[string]string, len(ids))
 	for url, id := range ids {

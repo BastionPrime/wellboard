@@ -206,6 +206,10 @@ type trialCapture struct {
 }
 
 func (h helper) profileFiles(preview setupPreview, p model.Profile, capture *trialCapture) (map[string]any, error) {
+	return h.timedProfileFiles(preview, p, capture, &manualCompileStats{})
+}
+
+func (h helper) timedProfileFiles(preview setupPreview, p model.Profile, capture *trialCapture, stats *manualCompileStats) (map[string]any, error) {
 	if preview.mwan && preview.WAN2 != "" {
 		p.WanBindings = []model.WanBinding{
 			{ID: preview.WAN, Interface: preview.devices[0], Strict: true},
@@ -216,13 +220,24 @@ func (h helper) profileFiles(preview setupPreview, p model.Profile, capture *tri
 	if e != nil || !model.StrictJSON(raw, &p) || p.Validate() != nil {
 		return nil, model.ErrProfile
 	}
-	pins, c, e := h.resolveProfile(p)
+	h.geo = new(requestGeo)
+	pins, c, e := h.timedResolveProfile(p, stats)
 	if e != nil {
 		return nil, e
 	}
+	stats.Phase = "artifact"
+	begin := time.Now()
 	a, body, e := h.project(p, c, pins)
+	stats.Artifact = time.Since(begin).Milliseconds()
 	defer clear(body)
-	if e != nil || !a.Network.Standalone || h.check(a, body) != nil {
+	if e != nil || !a.Network.Standalone {
+		return nil, model.ErrProfile
+	}
+	stats.Phase = "rule_check"
+	begin = time.Now()
+	e = h.check(a, body)
+	stats.RuleCheck = time.Since(begin).Milliseconds()
+	if e != nil {
 		return nil, model.ErrProfile
 	}
 	if capture != nil {

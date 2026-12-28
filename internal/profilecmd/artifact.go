@@ -19,10 +19,11 @@ import (
 )
 
 type route struct {
-	ID       string   `json:"rule_id"`
-	Name     string   `json:"rule_name"`
-	Primary  string   `json:"primary_server"`
-	Fallback []string `json:"fallback,omitempty"`
+	ID          string   `json:"rule_id"`
+	Name        string   `json:"rule_name"`
+	Primary     string   `json:"primary_server"`
+	Fallback    []string `json:"fallback,omitempty"`
+	HealthCheck string   `json:"health_check,omitempty"`
 }
 type binding struct {
 	WAN       string `json:"wan"`
@@ -252,12 +253,25 @@ func (h helper) artifact(p model.Profile, c routing.CompileResult, pins map[stri
 			return nil, model.ErrProfile
 		}
 		chain := c.CoreConfig.Fallback[i]
+		mode := c.CoreConfig.HealthCheck[i]
+		if mode != "" {
+			if mode != model.HealthCheckHTTPS204 || target == "" || len(chain) < 1 || len(chain) > 63 {
+				return nil, model.ErrProfile
+			}
+			seen := map[string]bool{target: true}
+			for _, name := range chain {
+				if name == "DIRECT" || seen[name] {
+					return nil, model.ErrProfile
+				}
+				seen[name] = true
+			}
+		}
 		for _, name := range chain {
 			if name != "DIRECT" && a.Bindings[name].WAN == "" {
 				return nil, model.ErrProfile
 			}
 		}
-		a.Routes = append(a.Routes, route{id, names[id], target, chain})
+		a.Routes = append(a.Routes, route{ID: id, Name: names[id], Primary: target, Fallback: chain, HealthCheck: mode})
 	}
 	return json.Marshal(a)
 }

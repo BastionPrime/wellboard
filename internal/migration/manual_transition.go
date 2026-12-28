@@ -12,18 +12,23 @@ type ManualInstallInput struct {
 	ID, Backup, ProgramSHA, ControllerSHA, Kit, Candidate string
 }
 
-func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop func(ServicePIDs104, func() error) error, off func() error, compile, validateInstalled ManualProfileCheck, action func(func() error, func(bool) (string, error)) error, beforeStop func(ServicePIDs104, func() error) error) error {
-	if off == nil || compile == nil || validateInstalled == nil || action == nil || beforeStop == nil {
+func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, error), guard func() error, ready func(string) error, stop func(ServicePIDs104, func() error, func() error) error, off func() error, compile, validateInstalled ManualProfileCheck, action func(func() error, func(bool) (string, error)) error, beforeStop func(ServicePIDs104, func() error) error) error {
+	if stop == nil || off == nil || compile == nil || validateInstalled == nil || action == nil || beforeStop == nil {
 		return ErrSnapshot
 	}
 	req, err := manualInstallRequest(input.ID, input.Backup, input.ProgramSHA, input.ControllerSHA, input.Kit, input.Candidate)
 	if err != nil {
 		return err
 	}
-	journal, err := stopPreparedManualWithBeforeStop(req, input.Candidate, compile, read, guard, ready, stop, beforeStop)
+	verifiedStop := func(want ServicePIDs104, authorized func() error) error {
+		return stop(want, authorized, req.selection.verify)
+	}
+	journal, err := stopPreparedManualWithBeforeStop(req, input.Candidate, compile, read, guard, ready, verifiedStop, beforeStop)
 	if err != nil {
 		return err
 	}
+	req.selection.frozen = true
+	req.selection.read = nil
 	record, err := stoppingManualRecord(req.control)
 	if err != nil || record.KeyDir != filepath.Join(filepath.Dir(req.control), "wb-keys-"+input.ID) {
 		return ErrSnapshot
@@ -92,7 +97,7 @@ func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, err
 		}
 		return stageTrialProfile(stage, record.KeyDir, journal.Pin, candidateReady)
 	}
-	if err := checkManualProfile(journal.Archive, record.KeyDir, prepare, active); err != nil {
+	if err := checkManualProfile(journal.Archive, record.KeyDir, prepare, active, req.selection); err != nil {
 		return err
 	}
 	if err := candidateReady(); err != nil {
@@ -250,6 +255,12 @@ func stopPreparedManualWithSteps(
 	if stableErr != nil {
 		return empty, stableErr
 	}
+	if prepared.selection != req.selection {
+		return empty, ErrSnapshot
+	}
+	if err := prepared.selection.verify(); err != nil {
+		return empty, err
+	}
 	prepared.candidate = candidate
 	journal, err := stage(prepared, stable)
 	if err != nil {
@@ -301,6 +312,9 @@ func stopPreparedManualWithSteps(
 		return empty, err
 	}
 	if err := authorized(); err != nil {
+		return empty, err
+	}
+	if err := prepared.selection.verify(); err != nil {
 		return empty, err
 	}
 	if err := stop(before, authorized); err != nil {

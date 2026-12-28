@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 type outcome struct {
@@ -11,6 +13,7 @@ type outcome struct {
 	adapter, wan string
 	primary      bool
 	fallback     []string
+	healthCheck  string
 }
 type compiledRule struct {
 	Rule
@@ -19,6 +22,56 @@ type compiledRule struct {
 }
 
 var reject = Action{Kind: Block}
+
+func (s Sources) healthCheck(a Action) string {
+	if a.Kind == Group {
+		return s.Groups[a.Target].HealthCheck
+	}
+	return ""
+}
+
+func (s Sources) validateHealthChecks() error {
+	for _, id := range keys(s.Groups) {
+		pool := s.Groups[id]
+		if pool.HealthCheck != "" {
+			if pool.HealthCheck != model.HealthCheckHTTPS204 {
+				return fmt.Errorf("unknown health_check in group %s", id)
+			}
+			if !pool.Ordered || pool.Unsupported != "" || pool.Selected != "" || len(pool.Members) < 2 || len(pool.Members) > 64 {
+				return fmt.Errorf("invalid checked group %s", id)
+			}
+			_, server := s.Servers[id]
+			if id == "" || server {
+				return fmt.Errorf("invalid checked group ID %s", id)
+			}
+		}
+		seen := make(map[string]bool)
+		for _, member := range pool.Members {
+			child, nested := s.Groups[member]
+			if child.HealthCheck != "" {
+				return fmt.Errorf("checked group %s cannot be nested", member)
+			}
+			if pool.HealthCheck != "" {
+				if _, ok := s.Servers[member]; !ok || member == "" || nested || seen[member] {
+					return fmt.Errorf("invalid checked group member %s in %s", member, id)
+				}
+				seen[member] = true
+			}
+		}
+	}
+	for _, id := range keys(s.Geo) {
+		g := s.Geo[id]
+		if s.Groups[g.Pool].HealthCheck != "" || s.healthCheck(g.Unknown) != "" {
+			return fmt.Errorf("checked group cannot be used in geography %s", id)
+		}
+		for _, a := range g.Routes {
+			if s.healthCheck(a) != "" {
+				return fmt.Errorf("checked group cannot be used in geography %s", id)
+			}
+		}
+	}
+	return nil
+}
 
 func (s Sources) expand(a Action) (map[string]Action, error) {
 	if a.Kind != GeoAuto {
@@ -78,7 +131,14 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 			}
 		}
 	}
+	mode := c.sources.healthCheck(r.Action)
+	if mode != "" && (len(r.Failover) > 1 || len(r.Failover) == 1 && r.Failover[0] != reject) {
+		return nil, fmt.Errorf("checked group requires terminal BLOCK with no additional fallback")
+	}
 	for _, a := range r.Failover {
+		if c.sources.healthCheck(a) != "" {
+			return nil, fmt.Errorf("checked group cannot be a fallback target")
+		}
 		switch a.Kind {
 		case Server, Group, Block, Direct:
 		default:
@@ -156,6 +216,9 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 				if ep.Unsupported != "" {
 					unsupported = ep.Unsupported
 				}
+				if mode != "" && (!ep.Available || ep.Unsupported != "") {
+					return nil, fmt.Errorf("unavailable checked group member %s", a.Target)
+				}
 				if !ep.Available {
 					c.Warnings = append(c.Warnings, r.ID+": unavailable "+a.Target)
 				}
@@ -178,6 +241,7 @@ func (c *CompileResult) resolve(r Rule) (map[string]outcome, error) {
 		if !chosen && unsupported != "" {
 			return nil, fmt.Errorf("%s не поддерживается Core v0", unsupported)
 		}
+		result.healthCheck = mode
 		out[cc] = result
 	}
 	return out, nil
