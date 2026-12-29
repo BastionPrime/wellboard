@@ -206,7 +206,7 @@ func completeRestoredManual(root, control, name, expectedID string, check, stopp
 			return ErrSnapshotPublished
 		}
 		if resuming {
-			if err := verifyStoppedOrigin(j, keyDir, guard, j.Services.Nikki); err != nil {
+			if err := verifyStoppedOrigin(j, keyDir, guard, true); err != nil {
 				return err
 			}
 		}
@@ -252,7 +252,11 @@ func completeRestoredManual(root, control, name, expectedID string, check, stopp
 			if err := stopped(); err != nil {
 				return err
 			}
-			report, err := checkManualPair(filepath.Join(root, "etc"), j.Archive, keyDir, false, resuming && j.Services.Nikki)
+			rules, err := restartPairRules(j, keyDir, resuming)
+			if err != nil {
+				return err
+			}
+			report, err := checkManualPairWith(filepath.Join(root, "etc"), j.Archive, keyDir, false, rules)
 			if err != nil || !report.RestoreVerified {
 				return ErrSnapshot
 			}

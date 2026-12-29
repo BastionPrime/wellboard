@@ -22,26 +22,32 @@ type manualJournal struct {
 	Services                                           ManualServicePlan
 	Root, Backup, Slot, Archive, Scratch, Kit, Receipt string
 	ProgramSHA, ControllerSHA, Pin                     string
+	TrackShutdown                                      bool `json:",omitempty"`
 }
 
 func (j manualJournal) valid(keyDir string) bool {
 	return j.Services.Valid() && validReceiptHash(j.ProgramSHA) && validReceiptHash(j.ControllerSHA) && validReceiptHash(j.Pin) && privateDir(j.Receipt) && manualReceiptLayout(j.Root, j.Receipt, j.Backup, j.Slot, j.Archive, keyDir, j.Scratch, j.Kit)
 }
 
-type manualJournalRecord struct {
-	KeyDir  string
-	Journal manualJournal
+type manualRecord interface {
+	comparable
+	validRecord(string, string) bool
 }
 
-func validManualRecord(j manualJournal, keyDir, product string) bool {
+type manualJournalRecord[T manualRecord] struct {
+	KeyDir  string
+	Journal T
+}
+
+func (j manualJournal) validRecord(keyDir, product string) bool {
 	if product == serviceProduct {
 		return j.Services.Valid() && j == (manualJournal{Services: j.Services})
 	}
-	return product == journalProduct && j.valid(keyDir)
+	return product == journalProduct && j.valid(keyDir) && (!j.TrackShutdown || j.Services.WellBoard)
 }
 
-func openManualJournal(path, keyDir string, key []byte, product string) (manualJournal, error) {
-	var empty manualJournal
+func openManualJournal[T manualRecord](path, keyDir string, key []byte, product string) (T, error) {
+	var empty T
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode() != 0600 {
 		return empty, ErrSnapshot
@@ -59,8 +65,8 @@ func openManualJournal(path, keyDir string, key []byte, product string) (manualJ
 	if bundle.Schema != 1 || bundle.Product != product || len(bundle.Secrets) != 0 || len(bundle.Dependencies) != 0 {
 		return empty, ErrSnapshot
 	}
-	var record manualJournalRecord
-	if json.Unmarshal(bundle.Entities, &record) != nil || record.KeyDir != keyDir || !validManualRecord(record.Journal, keyDir, product) {
+	var record manualJournalRecord[T]
+	if json.Unmarshal(bundle.Entities, &record) != nil || record.KeyDir != keyDir || !record.Journal.validRecord(keyDir, product) {
 		return empty, ErrSnapshot
 	}
 	canonical, err := json.Marshal(record)
@@ -71,7 +77,7 @@ func openManualJournal(path, keyDir string, key []byte, product string) (manualJ
 }
 
 func readManualJournal(keyDir string) (manualJournal, error) {
-	j, err := readManualRecord(keyDir, journalProduct, "journal.wbk")
+	j, err := readManualRecord[manualJournal](keyDir, journalProduct, "journal.wbk")
 	if err != nil {
 		return manualJournal{}, err
 	}
@@ -82,16 +88,17 @@ func readManualJournal(keyDir string) (manualJournal, error) {
 	return j, nil
 }
 
-func readManualRecord(keyDir, product, name string) (manualJournal, error) {
+func readManualRecord[T manualRecord](keyDir, product, name string) (T, error) {
+	var empty T
 	if !privateDir(keyDir) {
-		return manualJournal{}, ErrSnapshot
+		return empty, ErrSnapshot
 	}
 	key, err := manualKey(filepath.Join(keyDir, "uci.key"))
 	if err != nil {
-		return manualJournal{}, err
+		return empty, err
 	}
 	defer clear(key)
-	return openManualJournal(filepath.Join(keyDir, name), keyDir, key, product)
+	return openManualJournal[T](filepath.Join(keyDir, name), keyDir, key, product)
 }
 
 func writeManualJournal(keyDir string, j manualJournal) error {
@@ -112,13 +119,13 @@ func writeManualJournalWithSync(keyDir string, j manualJournal, syncDir func(str
 	})
 }
 
-func writeManualRecord(keyDir string, j manualJournal, product, name string, syncDir func(string) error, beforePublish func() error) error {
-	if beforePublish == nil || syncDir == nil || !privateDir(keyDir) || !validManualRecord(j, keyDir, product) {
+func writeManualRecord[T manualRecord](keyDir string, j T, product, name string, syncDir func(string) error, beforePublish func() error) error {
+	if beforePublish == nil || syncDir == nil || !privateDir(keyDir) || !j.validRecord(keyDir, product) {
 		return ErrSnapshot
 	}
 	dest := filepath.Join(keyDir, name)
 	if _, err := os.Lstat(dest); err == nil {
-		saved, e := readManualRecord(keyDir, product, name)
+		saved, e := readManualRecord[T](keyDir, product, name)
 		if e != nil || saved != j || beforePublish() != nil {
 			return ErrSnapshot
 		}
@@ -134,7 +141,7 @@ func writeManualRecord(keyDir string, j manualJournal, product, name string, syn
 		return err
 	}
 	defer clear(key)
-	raw, err := json.Marshal(manualJournalRecord{KeyDir: keyDir, Journal: j})
+	raw, err := json.Marshal(manualJournalRecord[T]{KeyDir: keyDir, Journal: j})
 	if err != nil {
 		return ErrSnapshot
 	}
@@ -152,7 +159,7 @@ func writeManualRecord(keyDir string, j manualJournal, product, name string, syn
 	if write104(path, data) != nil {
 		return ErrSnapshot
 	}
-	if saved, err := openManualJournal(path, keyDir, key, product); err != nil || saved != j {
+	if saved, err := openManualJournal[T](path, keyDir, key, product); err != nil || saved != j {
 		return ErrSnapshot
 	}
 	if err := beforePublish(); err != nil {
@@ -164,7 +171,7 @@ func writeManualRecord(keyDir string, j manualJournal, product, name string, syn
 	if errors.Join(syncDir(tmp), syncDir(keyDir)) != nil {
 		return ErrSnapshotPublished
 	}
-	if saved, err := readManualRecord(keyDir, product, name); err != nil || saved != j {
+	if saved, err := readManualRecord[T](keyDir, product, name); err != nil || saved != j {
 		return ErrSnapshotPublished
 	}
 	return nil
@@ -190,5 +197,9 @@ func rollbackManualJournal(root, keyDir string, stopped func() error, firewall f
 	if j.Root != root {
 		return ErrSnapshot
 	}
-	return rollbackBoundManual(root, j.Backup, j.Slot, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Scratch, j.Kit, j.Receipt, j.Pin, stopped, firewall)
+	guard, err := pinShutdown(j, keyDir, stopped)
+	if err != nil {
+		return err
+	}
+	return rollbackBoundManual(root, j.Backup, j.Slot, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Scratch, j.Kit, j.Receipt, j.Pin, guard, firewall)
 }

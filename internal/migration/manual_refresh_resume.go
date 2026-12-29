@@ -83,11 +83,12 @@ func resumeManualRefresh(lock *os.File, etc, current, pending string, refresh bo
 		return err
 	}
 	defer prepared.Close()
-	r := &manualRefresh{control: lock, prepared: prepared, etc: etc, old: current, files: refreshPins{}}
+	r := &manualRefresh{control: lock, prepared: prepared, old: current, files: refreshPins{}}
 	if r.marker, err = refreshStamp(prepared.Name()); err != nil {
 		return err
 	}
-	if r.uci, err = manualUCIStamps(filepath.Join(etc, "config")); err != nil {
+	stamps, err := manualUCIStamps(filepath.Join(etc, "config"))
+	if err != nil {
 		return err
 	}
 	if err := r.pinHistory(pending); err != nil {
@@ -100,6 +101,9 @@ func resumeManualRefresh(lock *os.File, etc, current, pending string, refresh bo
 		if err := r.pinEmpty(id); err != nil {
 			return err
 		}
+	}
+	if err := r.pinLive(etc, stamps); err != nil {
+		return err
 	}
 	check := func(at string) error {
 		if err := guard(); err != nil {

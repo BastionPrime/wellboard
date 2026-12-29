@@ -23,13 +23,20 @@ func manualRecordIdentity(control, keyDir string) (manualActive, error) {
 	if !privateDir(control) || !privateDir(keyDir) || control == keyDir || filepath.Dir(control) != filepath.Dir(keyDir) {
 		return empty, ErrSnapshot
 	}
-	path := filepath.Join(keyDir, "journal.wbk")
-	data, err := readLegacy(path, journalLimit, true)
+	digest, err := manualJournalDigest(keyDir)
 	if err != nil {
 		return empty, err
 	}
+	return manualActive{KeyDir: keyDir, Journal: digest}, nil
+}
+
+func manualJournalDigest(keyDir string) (string, error) {
+	data, err := readLegacy(filepath.Join(keyDir, "journal.wbk"), journalLimit, true)
+	if err != nil {
+		return "", err
+	}
 	defer clear(data)
-	return manualActive{KeyDir: keyDir, Journal: store.Digest(data)}, nil
+	return store.Digest(data), nil
 }
 
 func manualClosedPath(control, keyDir string) string {

@@ -249,10 +249,10 @@ func captureManualReceipt(root, dest, backupDir, slot, programSHA, controllerSHA
 }
 
 func verifiedManualInstallation(root, backupDir, programSHA, controllerSHA, archiveDir, keyDir, kit string, check func() error) (manualState, string, error) {
-	return verifyManualOrigin(root, backupDir, programSHA, controllerSHA, archiveDir, keyDir, kit, check, false)
+	return verifyManualOrigin(root, backupDir, programSHA, controllerSHA, archiveDir, keyDir, kit, check, manualPairRules{})
 }
 
-func verifyManualOrigin(root, backupDir, programSHA, controllerSHA, archiveDir, keyDir, kit string, check func() error, allowCache bool) (manualState, string, error) {
+func verifyManualOrigin(root, backupDir, programSHA, controllerSHA, archiveDir, keyDir, kit string, check func() error, rules manualPairRules) (manualState, string, error) {
 	if check == nil || check() != nil {
 		return manualState{}, "", ErrSnapshot
 	}
@@ -270,7 +270,7 @@ func verifyManualOrigin(root, backupDir, programSHA, controllerSHA, archiveDir, 
 	if _, err := inspectManualProgram(root, backupDir, programSHA, controllerSHA); err != nil {
 		return manualState{}, "", err
 	}
-	report, err := checkManualPair(filepath.Join(root, "etc"), archiveDir, keyDir, false, allowCache)
+	report, err := checkManualPairWith(filepath.Join(root, "etc"), archiveDir, keyDir, false, rules)
 	if err != nil {
 		return manualState{}, "", errors.Join(ErrSnapshot, err)
 	}

@@ -72,7 +72,11 @@ func rollbackManualInstall(root, backupDir, slot, programSHA, controllerSHA, arc
 		return err
 	}
 	if !same {
-		if err := verifyManualRollbackPair(archiveDir, keyDir, scratch, baseline); err != nil {
+		change, err := returnShutdown(filepath.Join(root, "etc"), archiveDir, keyDir, scratch)
+		if err != nil {
+			return err
+		}
+		if err := verifyManualRollbackPair(archiveDir, keyDir, scratch, baseline, change); err != nil {
 			return err
 		}
 		if err := stopped(); err != nil {
@@ -137,7 +141,7 @@ func rollbackManualInstall(root, backupDir, slot, programSHA, controllerSHA, arc
 	return nil
 }
 
-func verifyManualRollbackPair(archive, keyDir, scratch string, baseline manualState) (result error) {
+func verifyManualRollbackPair(archive, keyDir, scratch string, baseline manualState, change manualShutdown) (result error) {
 	key, err := manualKey(filepath.Join(keyDir, "uci.key"))
 	if err != nil {
 		return err
@@ -170,7 +174,7 @@ func verifyManualRollbackPair(archive, keyDir, scratch string, baseline manualSt
 			result = ErrSnapshot
 		}
 	}()
-	if err := restoreManualTreeSelected(filepath.Join(archive, "data.wbk"), filepath.Join(tmp, "verify"), dataKey, func(manualTree) (map[string]bool, error) { return nil, nil }); err != nil {
+	if err := processStoppedTree(filepath.Join(archive, "data.wbk"), filepath.Join(tmp, "verify"), dataKey, func(manualTree) (map[string]bool, error) { return nil, nil }, false, change); err != nil {
 		return err
 	}
 	if !sameManualPair(archive, keyDir, dataKey) {

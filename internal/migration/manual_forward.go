@@ -162,9 +162,13 @@ func verifyParkedSettings(j manualJournal, keyDir string) error {
 	if entries, e := os.ReadDir(j.Scratch); e != nil || len(entries) != 2 {
 		return ErrSnapshot
 	}
-	if err := processManualTree(filepath.Join(j.Archive, "data.wbk"), data, binding, func(manualTree) (map[string]bool, error) {
+	change, err := readShutdown(j, keyDir)
+	if err != nil {
+		return err
+	}
+	if err := processStoppedTree(filepath.Join(j.Archive, "data.wbk"), data, binding, func(manualTree) (map[string]bool, error) {
 		return map[string]bool{"nikki": true, "wellboard": true}, nil
-	}, true); err != nil {
+	}, true, change); err != nil {
 		return err
 	}
 	if !sameManualPair(j.Archive, keyDir, binding) {

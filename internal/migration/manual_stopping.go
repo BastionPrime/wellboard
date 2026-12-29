@@ -72,24 +72,39 @@ func activateManualStop(control, candidate string, want manualJournal, stopped f
 		if err := VerifyManualCandidateKit(candidate); err != nil {
 			return err
 		}
-		if err := verifyStoppedOrigin(j, rec.KeyDir, stopped, false); err != nil {
-			return err
-		}
-		if err := VerifyManualCandidateKit(candidate); err != nil {
-			return err
-		}
-		if got, err := stoppingManualRecord(control); err != nil || got != rec {
-			return ErrSnapshot
-		}
-		return stopped()
+		return sealStoppedOrigin(j, rec, func() error {
+			if got, err := stoppingManualRecord(control); err != nil || got != rec {
+				return ErrSnapshot
+			}
+			return stopped()
+		}, func(rules manualPairRules, guard func() error) error {
+			if err := checkStoppedOrigin(j, rec.KeyDir, guard, rules); err != nil {
+				return err
+			}
+			return VerifyManualCandidateKit(candidate)
+		})
 	}, sync104)
 }
 
-func verifyStoppedOrigin(j manualJournal, key string, check func() error, allowCache bool) error {
+func verifyStoppedOrigin(j manualJournal, key string, check func() error, resuming bool) error {
+	var rules manualPairRules
+	if resuming {
+		var err error
+		rules, err = restartPairRules(j, key, true)
+		if err != nil {
+			return err
+		}
+	} else if !keepMissing(filepath.Join(key, shutdownFile)) {
+		return ErrRollbackExists
+	}
+	return checkStoppedOrigin(j, key, check, rules)
+}
+
+func checkStoppedOrigin(j manualJournal, key string, check func() error, rules manualPairRules) error {
 	if entries, err := os.ReadDir(j.Slot); err != nil || len(entries) != 0 {
 		return ErrSnapshot
 	}
-	state, binding, err := verifyManualOrigin(j.Root, j.Backup, j.ProgramSHA, j.ControllerSHA, j.Archive, key, j.Kit, check, allowCache)
+	state, binding, err := verifyManualOrigin(j.Root, j.Backup, j.ProgramSHA, j.ControllerSHA, j.Archive, key, j.Kit, check, rules)
 	if err != nil {
 		return err
 	}
@@ -114,7 +129,7 @@ func cancelManualStop(root, control string, check func() error) error {
 		return ErrSnapshot
 	}
 	return advanceStoppingManual(control, rec.KeyDir, true, func() error {
-		if err := verifyStoppedOrigin(j, rec.KeyDir, check, j.Services.Nikki); err != nil {
+		if err := verifyStoppedOrigin(j, rec.KeyDir, check, true); err != nil {
 			return err
 		}
 		if got, err := stoppingManualRecord(control); err != nil || got != rec {

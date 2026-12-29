@@ -1,9 +1,9 @@
 package migration
 
 import (
-	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -41,10 +41,10 @@ func (pins refreshPins) valid() bool {
 
 type manualRefresh struct {
 	control, prepared *os.File
-	etc, old          string
-	uci               [5]manualUCIStamp
-	tree              manualTree
-	sources, files    refreshPins
+	old               string
+	sources           manualSourcePins
+	files             refreshPins
+	dirs              map[string][]string
 	marker            manualUCIStamp
 	history           int
 }
@@ -99,9 +99,9 @@ func (r *manualRefresh) pinHistory(pending string) error {
 	return nil
 }
 
-func (r *manualRefresh) pinDir(dir string, names ...string) error {
+func checkRefreshDir(dir string, names []string) error {
 	st, err := os.Lstat(dir)
-	if err != nil || st.Mode() != os.ModeDir|0700 || !privateDir(dir) || r.files.add(dir) != nil {
+	if err != nil || st.Mode() != os.ModeDir|0700 || !privateDir(dir) {
 		return ErrSnapshot
 	}
 	entries, err := os.ReadDir(dir)
@@ -109,17 +109,52 @@ func (r *manualRefresh) pinDir(dir string, names ...string) error {
 		return ErrRollbackExists
 	}
 	for i, name := range names {
-		path := filepath.Join(dir, name)
-		if entries[i].Name() != name || r.files.add(path) != nil {
+		if entries[i].Name() != name {
 			return ErrSnapshot
 		}
-		f, err := keepFile(path)
+		f, err := keepFile(filepath.Join(dir, name))
 		if err != nil {
 			return err
 		}
 		f.Close()
 	}
 	return nil
+}
+
+func (r *manualRefresh) pinDir(dir string, names ...string) error {
+	if _, pinned := r.dirs[dir]; pinned || r.files.add(dir) != nil {
+		return ErrSnapshot
+	}
+	if err := checkRefreshDir(dir, names); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := r.files.add(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	if r.dirs == nil {
+		r.dirs = make(map[string][]string)
+	}
+	r.dirs[dir] = slices.Clone(names)
+	return nil
+}
+
+func (r *manualRefresh) validFiles() bool {
+	for dir, names := range r.dirs {
+		if checkRefreshDir(dir, names) != nil {
+			return false
+		}
+	}
+	return r.files.valid()
+}
+
+func (r *manualRefresh) pinLive(etc string, stamps [5]manualUCIStamp) error {
+	tree, err := scanManualTree(etc)
+	if err != nil {
+		return err
+	}
+	return r.sources.pinSources(etc, tree, stamps)
 }
 
 func (r *manualRefresh) pinPair(id string) error {
@@ -144,8 +179,11 @@ func (r *manualRefresh) check(next string, staged, published bool) error {
 	if !keepBootSameDir(r.control, true) || !privateDir(base) || !r.files.valid() {
 		return ErrSnapshot
 	}
+	if err := r.sources.checkSources(); err != nil {
+		return err
+	}
 	for _, name := range []string{ManualStartupPending, "wellboard/.startup-pending"} {
-		if !keepMissing(filepath.Join(r.etc, name)) {
+		if !keepMissing(filepath.Join(r.sources.etc, name)) {
 			return ErrRollbackExists
 		}
 	}
@@ -171,11 +209,8 @@ func (r *manualRefresh) check(next string, staged, published bool) error {
 	if !keepSameFile(r.prepared, oldPath) || !refreshMarker(oldPath, r.old) {
 		return ErrSnapshot
 	}
-	if now, err := manualUCIStamps(filepath.Join(r.etc, "config")); err != nil || now != r.uci {
-		return ErrManualUCIChanged
-	}
-	if !r.sources.valid() {
-		return ErrManualTreeChanged
+	if !r.validFiles() {
+		return ErrSnapshot
 	}
 	return nil
 }
@@ -192,7 +227,7 @@ func beginManualRefresh(lock *os.File, etc, id string, plan ManualServicePlan, u
 	if err != nil {
 		return nil, err
 	}
-	r := &manualRefresh{control: lock, prepared: prepared, etc: etc, old: id, uci: uci, sources: refreshPins{}, files: refreshPins{}}
+	r := &manualRefresh{control: lock, prepared: prepared, old: id, files: refreshPins{}}
 	ok := false
 	defer func() {
 		if !ok {
@@ -211,20 +246,14 @@ func beginManualRefresh(lock *os.File, etc, id string, plan ManualServicePlan, u
 	if err := r.pinPair(id); err != nil {
 		return nil, err
 	}
+	if err := r.pinLive(etc, uci); err != nil {
+		return nil, err
+	}
 	if err := r.check("", false, false); err != nil {
 		return nil, err
 	}
 	if saved, err := savedManualServices(key); err != nil || saved != plan {
 		return nil, ErrSnapshot
-	}
-	r.tree, err = scanManualTree(etc)
-	if err != nil {
-		return nil, err
-	}
-	for name := range r.tree {
-		if err := r.sources.add(filepath.Join(etc, name)); err != nil {
-			return nil, ErrManualTreeChanged
-		}
 	}
 	if _, err := runManualPair(etc, archive, key, false); err != ErrManualCacheChanged {
 		if err == nil {
@@ -283,9 +312,6 @@ func (r *manualRefresh) publish(id string, guard func() error, create *bool) err
 	cleanup = path
 	if r.control.Sync() != nil || sync104(base) != nil {
 		return ErrSnapshot
-	}
-	if tree, e := scanManualTree(r.etc); e != nil || !maps.Equal(tree, r.tree) {
-		return ErrManualTreeChanged
 	}
 	if err := guard(); err != nil {
 		return err

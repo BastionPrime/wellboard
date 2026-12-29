@@ -6,7 +6,7 @@
 Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
 `make manifest` собирает по два ELF на архитектуру и записывает `dist/manifest.json`.
 В пакете `wellboard` — ссылка на `profile`: обработчик запускается отдельным процессом по прежнему пути `/usr/libexec/wellboard/profile`. `cmd/profile-helper` остаётся отдельной точкой входа для инструментов разработки.
-## WellBoard Client 1.0.5-r132 для Banana Pi BPI-R4
+## WellBoard Client 1.0.5-r133 для Banana Pi BPI-R4
 
 Это предварительная сборка для OpenWrt 25.12.6, mediatek/filogic,
 `aarch64_cortex-a53`. Интерфейс открывается в LuCI → Службы → WellBoard.
@@ -20,7 +20,7 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 Просто остановить службу недостаточно. Установщик не переносит подписки,
 правила и активные подключения. Не удаляйте действующие пакеты ради проверки.
 
-В RC132 отдельная программа восстановления (recovery) переносит из резервной
+В RC133 отдельная программа восстановления (recovery) переносит из резервной
 копии Nikki и WellBoard подписки, серверы и поддерживаемые правила в отдельный
 профиль. Для чтения UCI нужны `ucode` и `ucode-mod-uci`. Если цель правила
 неоднозначна или выбор группы нельзя подтвердить, перенос останавливается.
@@ -41,7 +41,14 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 
 ### Переход с Nikki: отдельный recovery
 
-Для этой операции нужен `wellboard-recovery-1.0.5-r132-aarch64_cortex-a53`
+При штатной остановке прежний WellBoard может дописать в журнал строку
+`shutting down`. Перед заменой пакетов recovery сверяет исходные байты журнала
+и фиксирует результат остановки в защищённом файле `shutdown.wbk` рядом с
+`journal.wbk`. При возврате он восстанавливает журнал вместе с этой строкой.
+Исходный архив сохраняется отдельно. Если изменились другие строки или кэш
+Nikki, проверка перед заменой пакетов останавливает переход.
+
+Для этой операции нужен `wellboard-recovery-1.0.5-r133-aarch64_cortex-a53`
 из того же предварительного выпуска. Он привязан к конкретным трём APK и
 `flock-2.41.5-r1.apk` из репозитория OpenWrt 25.12.6 для `aarch64_cortex-a53`
 (SHA256 `09baeb293e12f7bbae97a431a5ebf0da623dbc62e1920f19cb5476a20414c474`).
@@ -52,7 +59,7 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 путь к новому каталогу. Результат — `$NEW_OUTPUT/profile`:
 
 ```sh
-python3 scripts/build-recovery.py 1.0.5-r132 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
+python3 scripts/build-recovery.py 1.0.5-r133 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
 ```
 
 Режим предназначен для прежнего WellBoard, установленного вручную, и
@@ -109,6 +116,17 @@ WellBoard и указанный выше `flock`. Это разные закры
 Если связь прервалась, проверьте состояние служб и журнал в
 `/root/wb-recovery/control`. Дождитесь завершения уже запущенного восстановления.
 
+- Если остался `stopping.json`, замена APK ещё не началась и обе прежние службы
+  уже работают, проверьте `migrate-manual-inspect-stop <backup_id>`. Для конфигурации
+  с локальной панелью на `127.0.0.1:8090`, автоматической группой, сохранённым
+  выбором маршрута и правилами GeoIP предусмотрена дополнительная проверка:
+  `migrate-manual-check-stopped-return <backup_id> <gatewayIPv4> --geoip-sha256=<sha256>`.
+  Возьмите SHA256 из независимо проверенной копии той же базы GeoIP.
+  При `paths_verified=true` и `closed=false` можно подтвердить уже состоявшийся
+  возврат командой `migrate-manual-confirm-stopped-return` с теми же аргументами
+  и последним параметром `--confirm-restored-services=<backup_id>`.
+  Она заново проверяет исходное состояние и обе сети. Для закрытия нужны
+  `closed=true` и `return_verified=true`. При отказе сохраните журнал и архивы.
 - При `checking.json` выполните `migrate-manual-confirm-return <backup_id> <gatewayIPv4>`.
   Команда проверит доступ в интернет с роутера и из LAN и закроет журнал при успехе.
 - Если роутер перезагрузился **во время подтверждённого возврата** после снятия
@@ -132,7 +150,7 @@ WellBoard и указанный выше `flock`. Это разные закры
 3. В этом каталоге от имени `root` запустите проверку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r132-aarch64_cortex-a53.sh --check
+sh ./install-wellboard-1.0.5-r133-aarch64_cortex-a53.sh --check
 ```
 
 Проверка не устанавливает пакеты. Она сверяет архитектуру, версии и
@@ -144,7 +162,7 @@ nftables/TProxy и свободное место на общем корнево�
 Только если проверка прошла, запустите установку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r132-aarch64_cortex-a53.sh --install
+sh ./install-wellboard-1.0.5-r133-aarch64_cortex-a53.sh --install
 ```
 
 Скрипт повторяет проверки и устанавливает три пакета одной командой `apk`.
@@ -163,7 +181,7 @@ arch=aarch64_cortex-a53
 make verify-versions
 ./scripts/cross-compile.sh "$arch"
 for pkg in wellboard-core wellboard luci-app-wellboard; do
-  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 132 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 133 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
 done
 ```
 

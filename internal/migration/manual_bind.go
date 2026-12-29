@@ -96,7 +96,10 @@ func stageManualStop(req manualBindRequest, stable func() error) (manualJournal,
 		if err != nil {
 			return err
 		}
-		j := manualJournal{Candidate: req.candidate, Services: req.services, Root: req.root, Backup: req.backup, Slot: req.slot, Archive: archive, Scratch: req.scratch, Kit: req.kit, Receipt: receipt, ProgramSHA: req.programSHA, ControllerSHA: req.controllerSHA, Pin: pin}
+		j := manualJournal{Candidate: req.candidate, Services: req.services, Root: req.root, Backup: req.backup, Slot: req.slot, Archive: archive, Scratch: req.scratch, Kit: req.kit, Receipt: receipt, ProgramSHA: req.programSHA, ControllerSHA: req.controllerSHA, Pin: pin, TrackShutdown: req.services.WellBoard}
+		if !keepMissing(filepath.Join(key, shutdownFile)) {
+			return ErrRollbackExists
+		}
 		if err := guard(); err != nil {
 			return err
 		}

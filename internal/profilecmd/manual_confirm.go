@@ -40,6 +40,12 @@ func ManualRecoveryCommand(args []string, out io.Writer) (int, bool) {
 			return 1, true
 		}
 		return manualWatchExit(runReturnWatcher(args[1], args[2])), true
+	case "migrate-manual-inspect-stop":
+		return manualInspectStopCLI(args[1:], out, inspectManualStop), true
+	case "migrate-manual-inspect-runtime":
+		return manualRuntimeCLI(args[1:], out), true
+	case manualCheckAbortCommand, manualConfirmAbortCommand:
+		return manualAbortCLI(args[1:], out, args[0] == manualConfirmAbortCommand, runManualAbort), true
 	case manualConfirmCommand:
 		return manualConfirmCLI(args[1:], out, confirmManualReturn), true
 	case manualPeerCommand:

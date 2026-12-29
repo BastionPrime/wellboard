@@ -108,6 +108,11 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		}
 	}
 	const control = "/tmp/wb-recovery/control"
+	cycle := os.Getenv("WB_TEST_INDEXED_CYCLE")
+	logPath := filepath.Join(etc, legacyManagerLog)
+	if cycle == "installed" {
+		manualUCIMust(t, write104(logPath, []byte(legacyLogStart)))
+	}
 	cmd := exec.Command("/helper", "test-manual-backup")
 	cmd.Dir = "/tmp"
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL=C"}
@@ -297,7 +302,6 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		t.Log("recovered preparation cuts and rejected late change")
 	}
 	const newKit = "/tmp/preflight-home/wb-candidate"
-	cycle := os.Getenv("WB_TEST_INDEXED_CYCLE")
 	var journal manualJournal
 	if cycle == "stopping" || cycle == "stopped-both" {
 		input := request
@@ -487,12 +491,34 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		return
 	}
 	var runningWatch ManualStopWatch
+	var stoppedLog os.FileInfo
+	var sealedInputs map[string]string
 	if cycle == "installed" {
 		manualUCIMust(t, runningWatch.observeStage(control, report.ID))
+		sealedInputs = make(map[string]string)
+		for _, path := range []string{archive + "/data.wbk", archive + "/uci.wbk", keys + "/journal.wbk", receipt + "/receipt.json"} {
+			data, e := os.ReadFile(path)
+			manualUCIMust(t, e)
+			sealedInputs[path] = store.Digest(data)
+		}
+		f, e := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY|unix.O_NOFOLLOW, 0)
+		manualUCIMust(t, e)
+		_, e = f.WriteString(legacyLogStop)
+		manualUCIMust(t, errors.Join(e, f.Sync(), f.Close()))
+		stoppedLog, err = os.Lstat(logPath)
+		manualUCIMust(t, err)
 	}
 	manualUCIMust(t, activateManualStop(control, newKit, journal, stopped))
 	if cycle == "installed" {
 		manualUCIMust(t, runningWatch.observeStage(control, report.ID))
+		proof, e := readShutdown(journal, keys)
+		if e != nil || proof.Line != legacyLogStop || proof.Before.Digest != store.Digest([]byte(legacyLogStart)) || proof.After.Digest != store.Digest([]byte(legacyLogStart+legacyLogStop)) {
+			t.Fatal("wrong Manager shutdown record", e)
+		}
+		data, e := os.ReadFile(filepath.Join(keys, shutdownFile))
+		manualUCIMust(t, e)
+		sealedInputs[filepath.Join(keys, shutdownFile)] = store.Digest(data)
+		before.DataBytes += int64(len(legacyLogStop))
 	}
 	manualUCINotCreated(t, control+"/stopping.json")
 	if journal.Archive != archive || journal.Receipt != receipt || journal.Services != plan {
@@ -796,6 +822,25 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 			manualUCIMust(t, err)
 			refuse("tampered parked second subscription", installRecord, journal, stopped)
 		}()
+		if cycle == "installed" {
+			logs, e := filepath.Glob(filepath.Join(journal.Scratch, ".wb-return-*", legacyManagerLog))
+			manualUCIMust(t, e)
+			if len(logs) != 1 {
+				t.Fatal("expected exactly one parked Manager log")
+			}
+			info, e := os.Lstat(logs[0])
+			if e != nil || !os.SameFile(info, stoppedLog) {
+				t.Fatal("wrong parked Manager log")
+			}
+			altered := strings.Replace(legacyLogStart+legacyLogStop, "01:02:03", "01:02:04", 1)
+			manualUCIMust(t, os.WriteFile(logs[0], []byte(altered), 0600))
+			refuse("substituted shutdown time", installRecord, journal, stopped)
+			if data, e := os.ReadFile(logs[0]); e != nil || string(data) != altered {
+				t.Fatal("refusal altered the parked log")
+			}
+			manualUCIMust(t, os.WriteFile(logs[0], []byte(legacyLogStart+legacyLogStop), 0600))
+			t.Log("rejected a substituted shutdown line before APK mutation")
+		}
 		journalCheck("original")
 		t.Log("verified active journal before APK mutation")
 	}
@@ -1360,7 +1405,26 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		if err != nil || report.Files != 62 || report.Links != 2 {
 			t.Fatalf("program: %+v %v", report, err)
 		}
-		restored, err := runManualPair(etc, archive, keys, false)
+		var rules manualPairRules
+		if cycle == "installed" {
+			for path, digest := range sealedInputs {
+				data, e := os.ReadFile(path)
+				if e != nil || store.Digest(data) != digest {
+					t.Fatalf("protected input changed: %s", filepath.Base(path))
+				}
+			}
+			info, e := os.Lstat(logPath)
+			if e != nil || !os.SameFile(info, stoppedLog) || info.Mode() != stoppedLog.Mode() {
+				t.Fatal("original shutdown log was replaced")
+			}
+			if data, e := os.ReadFile(logPath); e != nil || string(data) != legacyLogStart+legacyLogStop {
+				t.Fatal("shutdown line lost, replaced or duplicated after package return")
+			}
+			rules.change, err = readShutdown(journal, keys)
+			manualUCIMust(t, err)
+			t.Logf("rollback %d: verified original Manager log and exactly one shutdown record", attempt)
+		}
+		restored, err := checkManualPairWith(etc, archive, keys, false, rules)
 		if err != nil || before != restored {
 			t.Fatalf("settings: %+v %v", restored, err)
 		}

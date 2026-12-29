@@ -258,6 +258,10 @@ func restoreManualTreeSelected(archive, dest string, password []byte, selectRoot
 }
 
 func processManualTree(archive, dest string, password []byte, selectRoots func(manualTree) (map[string]bool, error), verifyOnly bool) error {
+	return processStoppedTree(archive, dest, password, selectRoots, verifyOnly, manualShutdown{})
+}
+
+func processStoppedTree(archive, dest string, password []byte, selectRoots func(manualTree) (map[string]bool, error), verifyOnly bool, change manualShutdown) error {
 	if !restorePassword104(password) || !manualUCIOutput(archive) || !manualUCIOutput(dest) || dest == "/etc" || strings.HasPrefix(dest, "/etc/") {
 		return ErrSnapshot
 	}
@@ -303,14 +307,26 @@ func processManualTree(archive, dest string, password []byte, selectRoots func(m
 	if err != nil {
 		return err
 	}
-	selected := tree
+	// Block sizes and digests always come from the original authenticated manifest.
+	target := tree
+	if change.Line != "" {
+		if !change.validAppend() || tree[legacyManagerLog] != change.Before {
+			return ErrManualTreeChanged
+		}
+		target = maps.Clone(tree)
+		target[legacyManagerLog] = change.After
+		if _, err := target.paths(); err != nil {
+			return err
+		}
+	}
+	selected := target
 	if selectRoots != nil {
-		roots, err := selectRoots(tree)
+		roots, err := selectRoots(target)
 		if err != nil {
 			return err
 		}
 		selected = manualTree{}
-		for name, item := range tree {
+		for name, item := range target {
 			root, _, _ := strings.Cut(name, "/")
 			if roots[root] {
 				selected[name] = item
@@ -329,6 +345,12 @@ func processManualTree(archive, dest string, password []byte, selectRoots func(m
 		var empty Inventory104
 		for _, name := range names {
 			item := tree[name]
+			if name == legacyManagerLog && change.Line != "" {
+				if err := change.processLog(stream, in, stage, !resume && selected[name] == change.After); err != nil {
+					return empty, err
+				}
+				continue
+			}
 			if _, write := selected[name]; resume || !write {
 				if !item.Mode.IsDir() {
 					h := sha256.New()

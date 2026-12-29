@@ -53,7 +53,11 @@ func verifyRestoredManual(root, control string, stopped func() error) (string, e
 	if err := advanceManualMarker(control, keyDir, manualRestored, sync104); err != nil {
 		return "", err
 	}
-	state, binding, err := verifiedManualInstallation(root, j.Backup, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Kit, check)
+	change, err := readShutdown(j, keyDir)
+	if err != nil {
+		return "", err
+	}
+	state, binding, err := verifyManualOrigin(root, j.Backup, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Kit, check, manualPairRules{change: change})
 	if err != nil {
 		return "", err
 	}

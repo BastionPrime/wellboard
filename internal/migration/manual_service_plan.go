@@ -56,7 +56,7 @@ func captureManualServices(keyDir string, read func() (ServicePIDs104, error), g
 }
 
 func savedManualServices(keyDir string) (ManualServicePlan, error) {
-	rec, err := readManualRecord(keyDir, serviceProduct, "services.wbk")
+	rec, err := readManualRecord[manualJournal](keyDir, serviceProduct, "services.wbk")
 	if err != nil {
 		return ManualServicePlan{}, err
 	}

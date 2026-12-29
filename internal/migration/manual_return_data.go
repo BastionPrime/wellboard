@@ -171,6 +171,10 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 		return err
 	}
 	defer clear(dataKey)
+	change, err := returnShutdown(etc, archiveDir, keyDir, scratch)
+	if err != nil {
+		return err
+	}
 	// The name binds a fully staged tree to this UCI/data pair across restarts.
 	stage := manualDataStage(scratch, dataKey)
 	bundle, err := openManualUCI(filepath.Join(archiveDir, "uci.wbk"), key)
@@ -230,7 +234,7 @@ func returnManualData(etc, archiveDir, keyDir, scratch string, stopped func() er
 		}
 		return needed, nil
 	}
-	if err := restoreManualTreeSelected(filepath.Join(archiveDir, "data.wbk"), stage, dataKey, selectRoots); err != nil {
+	if err := processStoppedTree(filepath.Join(archiveDir, "data.wbk"), stage, dataKey, selectRoots, false, change); err != nil {
 		return err
 	}
 	if !sameManualPair(archiveDir, keyDir, dataKey) {

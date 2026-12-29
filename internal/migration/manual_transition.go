@@ -45,7 +45,7 @@ func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, err
 	if err := activateManualStop(req.control, input.Candidate, journal, check); err != nil {
 		return err
 	}
-	active := func() error {
+	active, err := pinShutdown(journal, record.KeyDir, func() error {
 		if err := check(); err != nil {
 			return err
 		}
@@ -54,8 +54,8 @@ func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, err
 			return ErrSnapshotPublished
 		}
 		return nil
-	}
-	if err := active(); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	if err := parkActiveProgram(req.control, record, journal, active); err != nil {

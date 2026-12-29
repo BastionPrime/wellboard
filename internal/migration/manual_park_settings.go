@@ -107,11 +107,12 @@ func parkActiveSettings(control string, record manualActive, j manualJournal, ch
 	if err != nil || !matchManualUCI(config, bundle) {
 		return ErrManualUCIChanged
 	}
-	tree, err := scanManualTree(etc)
+	var tree manualTree
+	change, err := readShutdown(j, record.KeyDir)
 	if err != nil {
 		return err
 	}
-	if report, e := runManualPair(etc, j.Archive, record.KeyDir, false); e != nil || !report.RestoreVerified {
+	if report, e := checkManualPairWith(etc, j.Archive, record.KeyDir, false, manualPairRules{change: change, verified: &tree}); e != nil || !report.RestoreVerified {
 		return ErrManualTreeChanged
 	}
 	if !sameManualPair(j.Archive, record.KeyDir, binding) {

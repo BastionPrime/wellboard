@@ -80,11 +80,24 @@ func sameManualPair(archiveDir, keyDir string, want []byte) bool {
 }
 
 func runManualPair(etc, archiveDir, keyDir string, create bool) (ManualPairReport, error) {
-	return checkManualPair(etc, archiveDir, keyDir, create, false)
+	return checkManualPair(etc, archiveDir, keyDir, create, nil)
 }
 
-func checkManualPair(etc, archiveDir, keyDir string, create, allowCache bool) (ManualPairReport, error) {
-	if create && allowCache {
+type manualPairRules struct {
+	resume   *ManualServicePlan
+	capture  *manualShutdown
+	change   manualShutdown
+	verified *manualTree
+}
+
+func checkManualPair(etc, archiveDir, keyDir string, create bool, resume *ManualServicePlan) (ManualPairReport, error) {
+	return checkManualPairWith(etc, archiveDir, keyDir, create, manualPairRules{resume: resume})
+}
+
+func checkManualPairWith(etc, archiveDir, keyDir string, create bool, rules manualPairRules) (ManualPairReport, error) {
+	if create && rules != (manualPairRules{}) || rules.resume != nil && !rules.resume.Valid() ||
+		rules.capture != nil && (rules.change != (manualShutdown{}) || rules.resume != nil) ||
+		rules.verified != nil && (rules.capture != nil || rules.resume != nil) {
 		return ManualPairReport{}, ErrSnapshot
 	}
 	var empty ManualPairReport
@@ -121,7 +134,7 @@ func checkManualPair(etc, archiveDir, keyDir string, create, allowCache bool) (M
 			return empty, err
 		}
 	}
-	report, err := verifyManualPair(etc, archive, dataKey, before, allowCache)
+	report, err := verifyManualPair(etc, archive, dataKey, before, rules)
 	if err == nil || errors.Is(err, ErrManualCacheChanged) {
 		after, checkErr := runManualUCI(etc, archiveDir, keyDir, false)
 		if checkErr != nil {
@@ -139,14 +152,14 @@ func checkManualPair(etc, archiveDir, keyDir string, create, allowCache bool) (M
 	return report, nil
 }
 
-func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, allowCache bool) (ManualPairReport, error) {
+func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, rules manualPairRules) (ManualPairReport, error) {
 	var empty ManualPairReport
 	tmp, err := os.MkdirTemp("/tmp", "wb-pair-check-*")
 	if err != nil {
 		return empty, ErrSnapshot
 	}
 	dest := filepath.Join(tmp, "offline")
-	err = restoreManualTree(archive, dest, key)
+	err = processStoppedTree(archive, dest, key, nil, false, rules.change)
 	var restored manualTree
 	if err == nil {
 		restored, err = scanManualTree(dest)
@@ -161,6 +174,15 @@ func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, allo
 	if err != nil {
 		return empty, err
 	}
+	resume := rules.resume
+	allowAppend := rules.capture != nil || resume != nil && resume.WellBoard && rules.change == (manualShutdown{})
+	if allowAppend && restored[legacyManagerLog] != current[legacyManagerLog] {
+		if !captureShutdownLine(etc, restored[legacyManagerLog], current[legacyManagerLog], rules.capture) {
+			return empty, ErrManualTreeChanged
+		}
+		current[legacyManagerLog] = restored[legacyManagerLog]
+	}
+	allowCache := resume != nil && resume.Nikki
 	if allowCache {
 		const cache = "nikki/run/cache.db"
 		for _, tree := range []manualTree{restored, current} {
@@ -178,6 +200,9 @@ func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, allo
 			return empty, ErrManualCacheChanged
 		}
 		return empty, ErrManualTreeChanged
+	}
+	if rules.verified != nil {
+		*rules.verified = restored
 	}
 	return manualPairReport(restored, uci.Files), nil
 }
