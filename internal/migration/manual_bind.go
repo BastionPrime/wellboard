@@ -15,6 +15,7 @@ type manualBindRequest struct {
 	programSHA, controllerSHA                     string
 	services                                      ManualServicePlan
 	selection                                     *manualSelection
+	history                                       *shutdownHistory
 }
 
 func withManualBinding(req manualBindRequest, check func() error, action func(archive, key, receipt string, guard func() error) error) error {

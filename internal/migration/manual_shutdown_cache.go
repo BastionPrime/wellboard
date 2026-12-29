@@ -45,9 +45,13 @@ func replayShutdownOffset(original []byte) []byte {
 	return replayShutdownCursor(original, netip.Prefix{})
 }
 
-// Derive the write solely from the archive. Never take the next address or
-// any other row from the database presented by the stopped service.
-func replayShutdownCursor(original []byte, advance netip.Prefix) (result []byte) {
+func replayShutdownCursor(original []byte, advance netip.Prefix) []byte {
+	return replayShutdownPosition(original, advance, netip.Addr{})
+}
+
+// Derive the write solely from sealed archives. Never take the next address
+// or any other row from the database presented by the stopped service.
+func replayShutdownPosition(original []byte, advance netip.Prefix, reused netip.Addr) (result []byte) {
 	previous := debug.SetPanicOnFault(true)
 	defer debug.SetPanicOnFault(previous)
 	defer func() {
@@ -111,10 +115,20 @@ func replayShutdownCursor(original []byte, advance netip.Prefix) (result []byte)
 			return ErrManualCacheChanged
 		}
 		if advance.IsValid() {
-			ip, ok = shutdownPoolEnd(pool, advance, ip)
+			end, ok := shutdownPoolEnd(pool, advance, ip)
 			if !ok {
 				return ErrManualCacheChanged
 			}
+			if reused.IsValid() {
+				if !advance.Contains(reused) || !ip.Less(reused) || end.Less(reused) {
+					return ErrManualCacheChanged
+				}
+				ip = reused
+			} else {
+				ip = end
+			}
+		} else if reused.IsValid() {
+			return ErrManualCacheChanged
 		}
 		return pool.Put(key, ip.AsSlice())
 	})
@@ -135,7 +149,31 @@ func replayShutdownCursor(original []byte, advance netip.Prefix) (result []byte)
 	return out
 }
 
-func captureShutdownCache(dest, etc string, saved, live manualTree, s *manualShutdown) bool {
+type shutdownCacheConfig struct {
+	Profile struct {
+		Persist bool `yaml:"store-fake-ip"`
+	} `yaml:"profile"`
+	DNS struct {
+		Enable bool   `yaml:"enable"`
+		Mode   string `yaml:"enhanced-mode"`
+		Range  string `yaml:"fake-ip-range"`
+	} `yaml:"dns"`
+}
+
+func shutdownConfig(raw []byte) (shutdownCacheConfig, bool) {
+	var cfg shutdownCacheConfig
+	cfg.DNS.Range = "198.18.0.1/16"
+	d := yaml.NewDecoder(bytes.NewReader(raw))
+	ok := d.Decode(&cfg) == nil && cfg.Profile.Persist && d.Decode(new(yaml.Node)) == io.EOF
+	return cfg, ok
+}
+
+func (cfg shutdownCacheConfig) network() (netip.Prefix, bool) {
+	prefix, err := netip.ParsePrefix(cfg.DNS.Range)
+	return prefix, err == nil && cfg.DNS.Enable && cfg.DNS.Mode == "fake-ip" && prefix.Addr().Is4()
+}
+
+func captureShutdownCache(dest, etc string, saved, live manualTree, s *manualShutdown, history *shutdownHistory) bool {
 	before, after := saved[shutdownCachePath], live[shutdownCachePath]
 	if s == nil || s.hasCache() || !s.validAppend() || before.Size != after.Size || before.Size%cacheBlock != 0 ||
 		before.Mode != after.Mode || before.Digest == after.Digest || !validReceiptHash(after.Digest) {
@@ -147,19 +185,8 @@ func captureShutdownCache(dest, etc string, saved, live manualTree, s *manualShu
 		return false
 	}
 	defer clear(raw)
-	var cfg struct {
-		Profile struct {
-			Persist bool `yaml:"store-fake-ip"`
-		} `yaml:"profile"`
-		DNS struct {
-			Enable bool   `yaml:"enable"`
-			Mode   string `yaml:"enhanced-mode"`
-			Range  string `yaml:"fake-ip-range"`
-		} `yaml:"dns"`
-	}
-	cfg.DNS.Range = "198.18.0.1/16"
-	d := yaml.NewDecoder(bytes.NewReader(raw))
-	if d.Decode(&cfg) != nil || !cfg.Profile.Persist || d.Decode(new(yaml.Node)) != io.EOF {
+	cfg, ok := shutdownConfig(raw)
+	if !ok {
 		return false
 	}
 	original, err := stopRuntimeFile(dest, shutdownCachePath, before, manualSelectorCacheMax)
@@ -167,18 +194,27 @@ func captureShutdownCache(dest, etc string, saved, live manualTree, s *manualShu
 		return false
 	}
 	defer clear(original)
-	replay := replayShutdownOffset(original)
-	if len(replay) != len(original) {
-		clear(replay)
-		return false
-	}
-	if store.Digest(replay) != after.Digest {
-		clear(replay)
-		prefix, err := netip.ParsePrefix(cfg.DNS.Range)
-		if err != nil || !cfg.DNS.Enable || cfg.DNS.Mode != "fake-ip" || !prefix.Addr().Is4() {
+	var replay []byte
+	if history != nil && history.position.IsValid() {
+		prefix, ok := cfg.network()
+		if !ok || history.cache != before || history.config != saved[config] || !history.valid() {
 			return false
 		}
-		replay = replayShutdownCursor(original, prefix)
+		replay = replayShutdownPosition(original, prefix, history.position)
+	} else {
+		replay = replayShutdownOffset(original)
+		if len(replay) != len(original) {
+			clear(replay)
+			return false
+		}
+		if store.Digest(replay) != after.Digest {
+			clear(replay)
+			prefix, ok := cfg.network()
+			if !ok {
+				return false
+			}
+			replay = replayShutdownCursor(original, prefix)
+		}
 	}
 	defer clear(replay)
 	if len(replay) != len(original) || store.Digest(replay) != after.Digest {

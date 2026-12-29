@@ -4,7 +4,7 @@ WB_ROOT ?= $(abspath $(realpath $(CURDIR))/../..)
 PREBUILT_DIR ?= $(WB_ROOT)/.build
 PKG_NAME:=wellboard
 PKG_VERSION:=$(strip $(shell cat $(WB_ROOT)/VERSION))
-PKG_RELEASE:=135
+PKG_RELEASE:=136
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=WellBoard project <dev@wellboard.local>
 

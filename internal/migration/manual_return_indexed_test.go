@@ -391,10 +391,10 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 	if _, err := stoppingManualRecord(control); err != nil {
 		t.Fatal(err)
 	}
-	if err := activateManualStop(control, newKit, journal, func() error { return ErrSnapshot }); err == nil {
+	if err := activateManualStop(control, newKit, journal, func() error { return ErrSnapshot }, nil); err == nil {
 		t.Fatal("activated before stop")
 	}
-	if err := activateManualStop(control, "/tmp/saved", journal, stopped); err == nil {
+	if err := activateManualStop(control, "/tmp/saved", journal, stopped, nil); err == nil {
 		t.Fatal("accepted missing packages")
 	}
 	if cycle == "stopping" || cycle == "stopped-both" {
@@ -407,7 +407,7 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		}
 		cache := etc + "/nikki/run/cache.db"
 		manualUCIMust(t, os.WriteFile(cache, []byte("new runtime cache"), 0600))
-		if err := activateManualStop(control, newKit, journal, stopped); !errors.Is(err, ErrManualTreeChanged) {
+		if err := activateManualStop(control, newKit, journal, stopped, nil); !errors.Is(err, ErrManualTreeChanged) {
 			t.Fatalf("unexpected result activating after cache change: %v", err)
 		}
 		var prior os.FileInfo
@@ -508,7 +508,7 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		stoppedLog, err = os.Lstat(logPath)
 		manualUCIMust(t, err)
 	}
-	manualUCIMust(t, activateManualStop(control, newKit, journal, stopped))
+	manualUCIMust(t, activateManualStop(control, newKit, journal, stopped, nil))
 	if cycle == "installed" {
 		manualUCIMust(t, runningWatch.observeStage(control, report.ID))
 		proof, e := readShutdown(journal, keys)

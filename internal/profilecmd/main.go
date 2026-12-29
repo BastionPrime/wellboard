@@ -83,6 +83,10 @@ func Main(version string) {
 				code = "invalid_import_sources"
 			case errors.Is(err, errManualNetwork):
 				code = "network_unavailable_or_changed"
+			case errors.Is(err, migration.ErrUpgradeSpace104):
+				code = "backup_space_unavailable"
+			case errors.Is(err, migration.ErrManualStopArchive):
+				code = "archive_unverified"
 			case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
 				code = "backup_source_changed"
 			}

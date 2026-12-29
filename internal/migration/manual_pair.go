@@ -87,6 +87,7 @@ type manualPairRules struct {
 	resume   *ManualServicePlan
 	capture  *manualShutdown
 	cache    bool
+	history  *shutdownHistory
 	change   manualShutdown
 	verified *manualTree
 }
@@ -96,7 +97,7 @@ func checkManualPair(etc, archiveDir, keyDir string, create bool, resume *Manual
 }
 
 func checkManualPairWith(etc, archiveDir, keyDir string, create bool, rules manualPairRules) (ManualPairReport, error) {
-	if create && rules != (manualPairRules{}) || rules.resume != nil && !rules.resume.Valid() || rules.cache && rules.capture == nil ||
+	if create && rules != (manualPairRules{}) || rules.resume != nil && !rules.resume.Valid() || rules.cache && rules.capture == nil || rules.history != nil && !rules.cache ||
 		rules.capture != nil && (rules.change != (manualShutdown{}) || rules.resume != nil) ||
 		rules.verified != nil && (rules.capture != nil || rules.resume != nil) {
 		return ManualPairReport{}, ErrSnapshot
@@ -197,9 +198,12 @@ func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, rule
 	if !uci.RestoreVerified {
 		return empty, ErrSnapshot
 	}
+	if rules.history != nil && rules.history.position.IsValid() && restored[shutdownCachePath] == current[shutdownCachePath] {
+		return empty, ErrManualTreeChanged
+	}
 	if !maps.Equal(restored, current) {
 		if !allowCache && manualCacheOnly(restored, current) {
-			if rules.cache && rules.capture.validAppend() && captureShutdownCache(dest, etc, restored, current, rules.capture) {
+			if rules.cache && rules.capture.validAppend() && captureShutdownCache(dest, etc, restored, current, rules.capture, rules.history) {
 				return manualPairReport(restored, uci.Files), nil
 			}
 			return empty, ErrManualCacheChanged

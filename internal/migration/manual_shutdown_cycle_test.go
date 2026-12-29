@@ -111,7 +111,7 @@ func TestManualShutdownCycle(t *testing.T) {
 			manualUCIMust(t, err)
 			_, err = f.WriteString(tc.suffix)
 			manualUCIMust(t, errors.Join(err, f.Close()))
-			err = activateManualStop(control, candidate, journal, ok)
+			err = activateManualStop(control, candidate, journal, ok, nil)
 			if !tc.valid {
 				manualUCINotCreated(t, filepath.Join(key, shutdownFile))
 				if !errors.Is(err, ErrManualTreeChanged) {

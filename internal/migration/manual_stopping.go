@@ -56,7 +56,7 @@ func advanceStoppingManual(control, keyDir string, abort bool, verify func() err
 }
 
 // With the installer and procd locks held, only this path can grant the first package change.
-func activateManualStop(control, candidate string, want manualJournal, stopped func() error) error {
+func activateManualStop(control, candidate string, want manualJournal, stopped func() error, history *shutdownHistory) error {
 	if stopped == nil || stopped() != nil {
 		return ErrSnapshot
 	}
@@ -73,11 +73,14 @@ func activateManualStop(control, candidate string, want manualJournal, stopped f
 			return err
 		}
 		return sealStoppedOrigin(j, rec, func() error {
-			if got, err := stoppingManualRecord(control); err != nil || got != rec {
+			if got, err := stoppingManualRecord(control); err != nil || got != rec || !history.valid() {
 				return ErrSnapshot
 			}
 			return stopped()
 		}, func(rules manualPairRules, guard func() error) error {
+			if rules.cache {
+				rules.history = history
+			}
 			if err := checkStoppedOrigin(j, rec.KeyDir, guard, rules); err != nil {
 				return err
 			}

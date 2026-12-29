@@ -12,7 +12,7 @@ permissions:
 
 env:
   GO_IMAGE: golang@sha256:383395b794dffa5b53012a212365d40c8e37109a626ca30d6151c8348d380b5f
-  PKG_RELEASE: '135'
+  PKG_RELEASE: '136'
   OPENWRT_ARCH: aarch64_cortex-a53
 
 jobs:

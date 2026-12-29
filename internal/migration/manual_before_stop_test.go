@@ -31,6 +31,8 @@ func TestManualBeforeStop(t *testing.T) {
 	}{
 		{"missing_check", []error{ErrSnapshot}, 0, 0, 0},
 		{"foreign_plan", []error{ErrSnapshot}, 1, 0, 0},
+		{"history_space", []error{ErrUpgradeSpace104}, 1, 0, 0},
+		{"history_archive", []error{ErrManualStopArchive}, 1, 0, 0},
 		{"guard_before", []error{lostGuard}, 1, 0, 0},
 		{"guard_after", []error{lostGuard}, 2, 1, 0},
 		{"snapshot_after", []error{ErrSnapshot}, 3, 1, 0},
@@ -79,6 +81,9 @@ func TestManualBeforeStop(t *testing.T) {
 				}
 				got.services = plan
 				switch tc.name {
+				case "history_space", "history_archive":
+					preflightDone = true
+					return manualBindRequest{}, tc.want[0]
 				case "foreign_plan":
 					got.services.WellBoard = !plan.WellBoard
 				case "guard_before":

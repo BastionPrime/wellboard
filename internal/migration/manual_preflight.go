@@ -43,7 +43,7 @@ func manualInstallRequest(id, backup, programSHA, controllerSHA, kit, candidate 
 		}
 	}
 	slot, scratch := manualInstallDirs(control, id)
-	req := manualBindRequest{root: "/", control: control, id: id, backup: backup, programSHA: programSHA, controllerSHA: controllerSHA, kit: kit, slot: slot, scratch: scratch, selection: &manualSelection{}}
+	req := manualBindRequest{root: "/", control: control, id: id, backup: backup, programSHA: programSHA, controllerSHA: controllerSHA, kit: kit, slot: slot, scratch: scratch, selection: &manualSelection{}, history: &shutdownHistory{}}
 	return req, nil
 }
 
@@ -112,11 +112,11 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 			return err
 		}
 		if req.root == "/" {
-			if req.selection == nil || req.selection.frozen || req.selection.captured != nil || req.selection.read != nil {
+			if req.history == nil || req.selection == nil || req.selection.frozen || req.selection.captured != nil || req.selection.read != nil {
 				return ErrSnapshot
 			}
 			req.selection.pid = first.Nikki
-			if err := checkManualProfile(archive, key, compile, check, req.selection); err != nil {
+			if err := checkManualProfile(archive, key, compile, check, req.selection, req.history); err != nil {
 				return err
 			}
 			if err := req.selection.verify(); err != nil {
@@ -144,7 +144,7 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 
 // The sealed pair supplies the profile. A live selector may only confirm a
 // choice within its exact group. No plaintext profile may outlive preflight.
-func checkManualProfile(archive, key string, compile ManualProfileCheck, guard func() error, selection *manualSelection) (result error) {
+func checkManualProfile(archive, key string, compile ManualProfileCheck, guard func() error, selection *manualSelection, history *shutdownHistory) (result error) {
 	if compile == nil || guard == nil || guard() != nil {
 		return ErrSnapshot
 	}
@@ -165,6 +165,14 @@ func checkManualProfile(archive, key string, compile ManualProfileCheck, guard f
 		return ErrSnapshot
 	}
 	root := filepath.Join(scratch, "restored")
+	if history != nil {
+		if err := history.prepare(archive, key, root); err != nil {
+			return err
+		}
+		if err := guard(); err != nil {
+			return err
+		}
+	}
 	feeds, err := readManualSources(context.Background(), root)
 	if err != nil {
 		return err

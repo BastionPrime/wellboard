@@ -42,7 +42,7 @@ func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, err
 		}
 		return ready(input.ID)
 	}
-	if err := activateManualStop(req.control, input.Candidate, journal, check); err != nil {
+	if err := activateManualStop(req.control, input.Candidate, journal, check, req.history); err != nil {
 		return err
 	}
 	active, err := pinShutdown(journal, record.KeyDir, func() error {
@@ -97,7 +97,7 @@ func WithActiveManual(input ManualInstallInput, read func() (ServicePIDs104, err
 		}
 		return stageTrialProfile(stage, record.KeyDir, journal.Pin, candidateReady)
 	}
-	if err := checkManualProfile(journal.Archive, record.KeyDir, prepare, active, req.selection); err != nil {
+	if err := checkManualProfile(journal.Archive, record.KeyDir, prepare, active, req.selection, nil); err != nil {
 		return err
 	}
 	if err := candidateReady(); err != nil {
@@ -255,7 +255,7 @@ func stopPreparedManualWithSteps(
 	if stableErr != nil {
 		return empty, stableErr
 	}
-	if prepared.selection != req.selection {
+	if prepared.selection != req.selection || prepared.history != req.history || !req.history.valid() {
 		return empty, ErrSnapshot
 	}
 	if err := prepared.selection.verify(); err != nil {
@@ -316,6 +316,9 @@ func stopPreparedManualWithSteps(
 	}
 	if err := prepared.selection.verify(); err != nil {
 		return empty, err
+	}
+	if !req.history.valid() {
+		return empty, ErrManualTreeChanged
 	}
 	if err := stop(before, authorized); err != nil {
 		return empty, err
