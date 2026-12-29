@@ -42,6 +42,8 @@ func ManualRecoveryCommand(args []string, out io.Writer) (int, bool) {
 		return manualWatchExit(runReturnWatcher(args[1], args[2])), true
 	case "migrate-manual-inspect-stop":
 		return manualInspectStopCLI(args[1:], out, inspectManualStop), true
+	case "migrate-manual-inspect-closed-stop":
+		return manualInspectStopCLI(args[1:], out, inspectClosedStop), true
 	case "migrate-manual-inspect-runtime":
 		return manualRuntimeCLI(args[1:], out), true
 	case manualCheckAbortCommand, manualConfirmAbortCommand:

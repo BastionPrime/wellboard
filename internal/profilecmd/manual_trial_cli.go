@@ -25,6 +25,7 @@ type manualTrialResult struct {
 	TrialVerified     bool   `json:"trial_verified"`
 	ReturnVerified    bool   `json:"return_verified"`
 	InstallAuthorized bool   `json:"install_authorized"`
+	reason            string
 }
 
 func parseManualTrial(args []string) (migration.ManualInstallInput, netip.Addr, bool) {
@@ -79,7 +80,14 @@ func manualTrialCLI(args []string, out io.Writer, run func(migration.ManualInsta
 			result = manualTrialResult{Error: "trial_unverified"}
 		}
 	}
-	if json.NewEncoder(out).Encode(result) != nil || !success {
+	response := struct {
+		manualTrialResult
+		Reason string `json:"reason,omitempty"`
+	}{manualTrialResult: result}
+	if result.Error == "trial_unverified" {
+		response.Reason = result.reason
+	}
+	if json.NewEncoder(out).Encode(response) != nil || !success {
 		return 1
 	}
 	return 0
@@ -183,6 +191,8 @@ func finishManualTrial(result manualTrialResult, trialErr error, wait, confirm f
 				result.Error = "trial_connectivity_unverified"
 			} else if errors.Is(trialErr, errManualNetwork) {
 				result.Error = "trial_network_changed"
+			} else if errors.Is(trialErr, migration.ErrManualCacheChanged) {
+				result.reason = "nikki_cache_only"
 			}
 		}
 	}

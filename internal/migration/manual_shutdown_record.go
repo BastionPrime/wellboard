@@ -22,6 +22,9 @@ type manualShutdown struct {
 	Journal, Pin  string
 	Before, After manualTreeEntry
 	Line          string
+	CacheFrom     string `json:",omitempty"`
+	CacheTo       string `json:",omitempty"`
+	CachePatch    string `json:",omitempty"`
 }
 
 func (s manualShutdown) validAppend() bool {
@@ -36,9 +39,9 @@ func (s manualShutdown) validRecord(_ string, product string) bool {
 		return false
 	}
 	if s.Line == "" {
-		return s.Before == (manualTreeEntry{}) && s.After == (manualTreeEntry{})
+		return !s.hasCache() && s.Before == (manualTreeEntry{}) && s.After == (manualTreeEntry{})
 	}
-	return s.validAppend()
+	return s.validAppend() && (!s.hasCache() || s.validCache())
 }
 
 func readShutdown(j manualJournal, key string) (manualShutdown, error) {
@@ -52,7 +55,7 @@ func readShutdown(j manualJournal, key string) (manualShutdown, error) {
 		return empty, ErrSnapshot
 	}
 	s, err := readManualRecord[manualShutdown](key, shutdownProduct, shutdownFile)
-	if err != nil || s.Pin != j.Pin {
+	if err != nil || s.Pin != j.Pin || s.hasCache() && !j.Services.Nikki {
 		return empty, ErrSnapshot
 	}
 	digest, err := manualJournalDigest(key)
@@ -145,6 +148,16 @@ func sealStoppedOrigin(j manualJournal, rec manualActive, stopped func() error, 
 	if !absent && pins.add(log) != nil {
 		return ErrSnapshot
 	}
+	etc := filepath.Join(j.Root, "etc")
+	cache := filepath.Join(etc, shutdownCachePath)
+	trackCache := j.Services.Nikki && !absent && !keepMissing(cache)
+	if trackCache {
+		for _, path := range []string{filepath.Join(etc, "nikki"), filepath.Dir(cache), cache, filepath.Join(etc, "nikki/run/config.yaml")} {
+			if pins.add(path) != nil {
+				return ErrManualTreeChanged
+			}
+		}
+	}
 	guard := func() error {
 		if err := stopped(); err != nil {
 			return err
@@ -159,7 +172,7 @@ func sealStoppedOrigin(j manualJournal, rec manualActive, stopped func() error, 
 		return ErrSnapshot
 	}
 	change := manualShutdown{Journal: digest, Pin: j.Pin}
-	if err := verify(manualPairRules{capture: &change}, guard); err != nil {
+	if err := verify(manualPairRules{capture: &change, cache: trackCache}, guard); err != nil {
 		return err
 	}
 	if err := guard(); err != nil {

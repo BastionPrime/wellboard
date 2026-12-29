@@ -65,6 +65,19 @@ func inspectManualStop(ctx context.Context, id string) (migration.ManualStopRepo
 	return inspectStopWithGeo(ctx, id, nil, nil)
 }
 
+func inspectClosedStop(ctx context.Context, id string) (migration.ManualStopReport, error) {
+	var report migration.ManualStopReport
+	err := withRunningManualStop(ctx, id, func(read func() (migration.ServicePIDs104, error), check func() error) error {
+		var err error
+		report, err = migration.InspectClosedManualStop(id, read, check)
+		return err
+	})
+	if err != nil {
+		return migration.ManualStopReport{}, err
+	}
+	return report, nil
+}
+
 func withRunningManualStop(ctx context.Context, id string, action func(func() (migration.ServicePIDs104, error), func() error) error) error {
 	if ctx == nil || ctx.Err() != nil || !validWatchID(id) || action == nil || os.Getuid() != 0 || os.Geteuid() != 0 || os.Getgid() != os.Getegid() {
 		return errSetupConflict

@@ -143,7 +143,11 @@ func withManualStopInventory(root, control, id string, check func() error, inspe
 }
 
 func withPinnedManualStop(root, control, id string, check func() error, inspect func(manualJournal, string, func() error) error, commitSync func(*os.File) error) error {
-	if !validManualBackupID(id) || check == nil || inspect == nil || check() != nil {
+	return withStopMarker(root, control, id, check, inspect, false, commitSync)
+}
+
+func withStopMarker(root, control, id string, check func() error, inspect func(manualJournal, string, func() error) error, closedOnly bool, commitSync func(*os.File) error) error {
+	if closedOnly && commitSync != nil || !validManualBackupID(id) || check == nil || inspect == nil || check() != nil {
 		return ErrManualStopIdentity
 	}
 	ctl, err := keepBootOpen(control, true)
@@ -154,7 +158,11 @@ func withPinnedManualStop(root, control, id string, check func() error, inspect 
 	if unix.Flock(int(ctl.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
 		return ErrRollbackExists
 	}
-	const stage = "stopping.json"
+	stage := "stopping.json"
+	if closedOnly {
+		key := filepath.Join(filepath.Dir(control), "wb-keys-"+id)
+		stage = filepath.Base(manualClosedPath(control, key))
+	}
 	mark, err := keepFile(filepath.Join(control, stage))
 	if err != nil {
 		return ErrManualStopIdentity
@@ -186,13 +194,18 @@ func withPinnedManualStop(root, control, id string, check func() error, inspect 
 			return ErrRollbackExists
 		}
 	}
-	rec, err := stoppingManualRecord(control)
+	var rec manualActive
+	if closedOnly {
+		rec, err = readManualMarker(control, stage)
+	} else {
+		rec, err = stoppingManualRecord(control)
+	}
 	if err != nil || rec.KeyDir != key {
 		return ErrManualStopIdentity
 	}
 	j, err := readManualJournal(key)
 	slot, scratch := manualInstallDirs(control, id)
-	if err != nil || j.Root != root || j.Archive != archive || j.Receipt != filepath.Join(filepath.Dir(control), "wb-receipt-"+id) || j.Slot != slot || j.Scratch != scratch || !j.Services.Nikki || j.Candidate == "" ||
+	if err != nil || closedOnly && !j.TrackShutdown || j.Root != root || j.Archive != archive || j.Receipt != filepath.Join(filepath.Dir(control), "wb-receipt-"+id) || j.Slot != slot || j.Scratch != scratch || !j.Services.Nikki || j.Candidate == "" ||
 		!manualReceiptLayout(root, j.Receipt, j.Backup, slot, archive, key, scratch, j.Kit, j.Candidate) ||
 		!manualReceiptPath(root, control, j.Receipt, j.Backup, slot, archive, key, scratch, j.Kit, j.Candidate) ||
 		pins.pinDir(j.Receipt, "arch", "installed", "receipt.json", "world") != nil {
@@ -332,6 +345,10 @@ func InspectManualStop(id string, read func() (ServicePIDs104, error), check fun
 }
 
 func inspectStopInventory(id string, read func() (ServicePIDs104, error), check func() error, refs []string, tags ManualIPCheck) (ManualStopReport, error) {
+	return inspectStopStage(id, read, check, refs, tags, false)
+}
+
+func inspectStopStage(id string, read func() (ServicePIDs104, error), check func() error, refs []string, tags ManualIPCheck, closedOnly bool) (ManualStopReport, error) {
 	var empty, report ManualStopReport
 	var fs unix.Statfs_t
 	if os.Geteuid() != 0 || os.Getuid() != 0 || os.Getgid() != os.Getegid() || read == nil || unix.Statfs("/tmp", &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
@@ -341,7 +358,7 @@ func inspectStopInventory(id string, read func() (ServicePIDs104, error), check 
 	if err != nil {
 		return empty, err
 	}
-	err = withManualStopInventory("/", control, id, check, func(j manualJournal, key string, guard func() error) error {
+	err = withStopMarker("/", control, id, check, func(j manualJournal, key string, guard func() error) error {
 		first, err := read()
 		if err != nil {
 			return ErrManualStopServices
@@ -374,14 +391,14 @@ func inspectStopInventory(id string, read func() (ServicePIDs104, error), check 
 		if err := verify(); err != nil {
 			return err
 		}
-		if tags == nil {
+		if !closedOnly && tags == nil {
 			report, err = inspectManualStopData(j, key, verify)
 		} else {
 			report, err = inspectStopTrees(j, key, verify, func(saved, live manualTree) (*ManualStopEvidence, error) {
 				if !owned || plan != j.Services || saved["nikki/run/config.yaml"] != live["nikki/run/config.yaml"] {
 					return nil, ErrManualStopServices
 				}
-				return stopRuntimeEvidence(j, key, first, stable, saved, live, refs, tags)
+				return collectStopEvidence(j, key, first, stable, saved, live, refs, tags)
 			})
 		}
 		if err != nil {
@@ -394,7 +411,7 @@ func inspectStopInventory(id string, read func() (ServicePIDs104, error), check 
 		report.LANMatch = j.Services.NikkiLAN == plan.NikkiLAN
 		report.CacheOwned = owned
 		return stable()
-	})
+	}, closedOnly, nil)
 	if err != nil {
 		return empty, err
 	}

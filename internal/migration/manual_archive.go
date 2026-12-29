@@ -309,12 +309,19 @@ func processStoppedTree(archive, dest string, password []byte, selectRoots func(
 	}
 	// Block sizes and digests always come from the original authenticated manifest.
 	target := tree
-	if change.Line != "" {
+	if change.Line != "" || change.hasCache() {
 		if !change.validAppend() || tree[legacyManagerLog] != change.Before {
 			return ErrManualTreeChanged
 		}
 		target = maps.Clone(tree)
 		target[legacyManagerLog] = change.After
+		if change.hasCache() {
+			after, ok := change.cacheTarget(tree[shutdownCachePath])
+			if !ok {
+				return ErrManualTreeChanged
+			}
+			target[shutdownCachePath] = after
+		}
 		if _, err := target.paths(); err != nil {
 			return err
 		}
@@ -345,6 +352,12 @@ func processStoppedTree(archive, dest string, password []byte, selectRoots func(
 		var empty Inventory104
 		for _, name := range names {
 			item := tree[name]
+			if name == shutdownCachePath && change.hasCache() {
+				if err := change.processCache(stream, in, stage, item, !resume && selected[name] == target[name]); err != nil {
+					return empty, err
+				}
+				continue
+			}
 			if name == legacyManagerLog && change.Line != "" {
 				if err := change.processLog(stream, in, stage, !resume && selected[name] == change.After); err != nil {
 					return empty, err

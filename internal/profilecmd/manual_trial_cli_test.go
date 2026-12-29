@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -64,6 +65,63 @@ func TestManualTrialCLI(t *testing.T) {
 	if rc, handled := ManualRecoveryCommand([]string{manualTrialCommand}, &out); !handled || rc != 1 || !strings.Contains(out.String(), `"error":"invalid"`) {
 		t.Fatal("trial not dispatched safely")
 	}
+}
+
+func TestManualTrialCLIReason(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	args := []string{id, "/root/wb-program", strings.Repeat("b", 64), strings.Repeat("c", 64), "/root/wb-old", "/root/wb-new", "192.168.1.1", manualTrialConsent + id}
+	cache := migration.ErrManualCacheChanged
+	private := errors.New("/private/fixture 192.0.2.1")
+	wrapped := fmt.Errorf("%s: %w", private, cache)
+	ready := errManualAwaitingProbes
+	for _, tc := range []struct {
+		name                       string
+		before, returned           bool
+		trial, watch, confirmation error
+		code, reason               string
+	}{
+		{"cache", true, true, cache, ready, nil, "trial_unverified", "nikki_cache_only"},
+		{"wrapped", true, true, wrapped, ready, nil, "trial_unverified", "nikki_cache_only"},
+		{"joined after other error", true, true, errors.Join(private, wrapped), ready, nil, "trial_unverified", "nikki_cache_only"},
+		{"joined before other error", true, true, errors.Join(wrapped, private), ready, nil, "trial_unverified", "nikki_cache_only"},
+		{"joined pending is still unverified", true, true, errors.Join(errManualRollbackPending, cache), ready, nil, "trial_unverified", "nikki_cache_only"},
+		{"unknown", true, true, errors.Join(errManualRollbackPending, private), ready, nil, "trial_unverified", ""},
+		{"same text", true, true, errors.New(cache.Error()), ready, nil, "trial_unverified", ""},
+		{"before", false, false, cache, ready, nil, "preflight_failed", ""},
+		{"watch failed", true, false, cache, errors.Join(ready, private), nil, "return_unverified", ""},
+		{"confirmation failed", true, false, cache, ready, private, "return_unverified", ""},
+		{"uncertain return", true, false, cache, ready, errors.Join(errManualInternet, migration.ErrSnapshotPublished), "return_state_uncertain", ""},
+		{"cache only in watcher", true, false, private, errors.Join(ready, cache), nil, "return_unverified", ""},
+		{"cache only in confirmation", true, false, private, ready, cache, "return_unverified", ""},
+		{"trial network priority", true, true, errors.Join(cache, errManualNetwork), ready, nil, "trial_network_changed", ""},
+		{"trial connectivity priority", true, true, errors.Join(errManualNetwork, cache, errManualInternet), ready, nil, "trial_connectivity_unverified", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := finishManualTrial(manualTrialResult{BeforeVerified: tc.before}, tc.trial,
+				func(context.Context) error { return tc.watch }, func(context.Context) error { return tc.confirmation })
+			var out bytes.Buffer
+			rc := manualTrialCLI(args, &out, func(migration.ManualInstallInput, netip.Addr) manualTrialResult { return result })
+			want := fmt.Sprintf(`{"error":%q,"before_verified":%t,"trial_verified":false,"return_verified":%t,"install_authorized":false`, tc.code, tc.before, tc.returned)
+			if tc.reason != "" {
+				want += fmt.Sprintf(`,"reason":%q`, tc.reason)
+			}
+			if want += "}\n"; rc != 1 || out.String() != want {
+				t.Fatalf("exit=%d, JSON=%q; want exit=1, JSON=%q", rc, out.String(), want)
+			}
+		})
+	}
+	t.Run("install keeps existing JSON", func(t *testing.T) {
+		installArgs := slices.Clone(args)
+		installArgs[7] = manualKeepConsent + id
+		result := finishManualInstall(manualTrialResult{BeforeVerified: true}, cache,
+			func(context.Context) error { return ready }, func(context.Context) error { return nil })
+		var out bytes.Buffer
+		rc := manualInstallCLI(installArgs, &out, func(migration.ManualInstallInput, netip.Addr) manualTrialResult { return result })
+		const want = `{"error":"trial_unverified","before_verified":true,"trial_verified":false,"return_verified":true,"install_authorized":false,"installed":false}` + "\n"
+		if rc != 1 || out.String() != want {
+			t.Fatalf("exit=%d, JSON=%q; want exit=1, JSON=%q", rc, out.String(), want)
+		}
+	})
 }
 
 func TestFinishManualTrial(t *testing.T) {

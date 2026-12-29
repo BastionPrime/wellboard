@@ -21,6 +21,13 @@ type shutdownFixture struct {
 
 func newShutdownFixture(t *testing.T, origin string) shutdownFixture {
 	t.Helper()
+	return newShutdownFixtureWithCache(t, origin, func(path string) {
+		manualUCIMust(t, write104(path, []byte("selected")))
+	})
+}
+
+func newShutdownFixtureWithCache(t *testing.T, origin string, createCache func(string)) shutdownFixture {
+	t.Helper()
 	etc, _ := manualTreeFixture(t)
 	home := filepath.Dir(etc)
 	manualUCIMust(t, os.Chmod(home, 0700))
@@ -35,7 +42,7 @@ func newShutdownFixture(t *testing.T, origin string) shutdownFixture {
 	if origin != "" {
 		manualUCIMust(t, write104(log, []byte(origin)))
 	}
-	manualUCIMust(t, write104(filepath.Join(etc, "nikki/run/cache.db"), []byte("selected")))
+	createCache(filepath.Join(etc, "nikki/run/cache.db"))
 	key := private("keys")
 	j := manualJournal{
 		Root: home, Backup: private("backup"), Slot: private("slot"), Archive: private("archive"),

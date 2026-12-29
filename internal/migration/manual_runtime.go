@@ -49,6 +49,7 @@ type ManualStopEvidence struct {
 	AutomaticServers int  `json:"automatic_servers"`
 	MenuChoices      int  `json:"menu_choices"`
 	MenuTCPUDP       bool `json:"menu_tcp_udp"`
+	ManualCacheDiff
 }
 
 func InspectManualRuntime(id string, read func() (ServicePIDs104, error), check func() error, refs []string, tags ManualIPCheck) (ManualStopReport, error) {
@@ -148,7 +149,14 @@ func (r *ManualStopEvidence) checkCache(etc, temp string, selection *manualSelec
 }
 
 func stopRuntimeEvidence(j manualJournal, keyDir string, pids ServicePIDs104, guard func() error, saved, live manualTree, refs []string, tags ManualIPCheck) (result *ManualStopEvidence, resultErr error) {
-	if guard == nil || guard() != nil || tags == nil || j.Root != "/" || !manualLocalDirs(j.Archive, keyDir) {
+	if tags == nil {
+		return nil, ErrManualStopIdentity
+	}
+	return collectStopEvidence(j, keyDir, pids, guard, saved, live, refs, tags)
+}
+
+func collectStopEvidence(j manualJournal, keyDir string, pids ServicePIDs104, guard func() error, saved, live manualTree, refs []string, tags ManualIPCheck) (result *ManualStopEvidence, resultErr error) {
+	if guard == nil || guard() != nil || j.Root != "/" || !manualLocalDirs(j.Archive, keyDir) {
 		return nil, ErrManualStopIdentity
 	}
 	tmp, err := os.MkdirTemp("/tmp", "wb-restore-")
@@ -183,6 +191,9 @@ func stopRuntimeEvidence(j manualJournal, keyDir string, pids ServicePIDs104, gu
 	listener := pinLocalManager(pids.WellBoard)
 	selection := &manualSelection{pid: pids.Nikki}
 	compile := func(_, _ string, profile model.Profile) error {
+		if tags == nil {
+			return nil
+		}
 		const path = "nikki/run/GeoIP.dat"
 		if !keepMissing(filepath.Join(etc, "nikki/run/geoip.dat")) {
 			return ErrManualTreeChanged
@@ -204,6 +215,12 @@ func stopRuntimeEvidence(j manualJournal, keyDir string, pids ServicePIDs104, gu
 	}
 	if err := r.checkCache(etc, tmp, selection, live["nikki/run/cache.db"]); err != nil {
 		return nil, err
+	}
+	if tags == nil {
+		r.ManualCacheDiff, err = compareCacheCopies(tmp)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if guard() != nil || r.LogOwned != managerOwnsLog(pids.WellBoard, etc) {
 		return nil, ErrManualStopServices

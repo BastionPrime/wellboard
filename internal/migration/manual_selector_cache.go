@@ -21,6 +21,10 @@ const (
 )
 
 func readManualSelectorCache(root string, names []string) (map[string]string, error) {
+	return inspectSelectorCopy(root, names, nil)
+}
+
+func inspectSelectorCopy(root string, names []string, inspect func(*bolt.Tx) error) (map[string]string, error) {
 	if filepath.Clean(root) != root || filepath.Base(root) != "restored" || strings.HasPrefix(root, "/etc/") || !privateDir(root) {
 		return nil, ErrNikkiRules104
 	}
@@ -92,7 +96,7 @@ func readManualSelectorCache(root string, names []string) (map[string]string, er
 	if !unchanged() {
 		return nil, ErrNikkiRules104
 	}
-	return readManualSelectorBolt(fd, initial, unchanged, names)
+	return readSelectorSnapshot(fd, initial, unchanged, names, inspect)
 }
 
 func manualSelectorAbsent(parent int, name string) bool {
@@ -113,7 +117,11 @@ func manualSelectorSameFile(a, b unix.Stat_t) bool {
 		a.Uid == b.Uid && a.Size == b.Size && a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
 
-func readManualSelectorBolt(fd int, initial unix.Stat_t, unchanged func() bool, names []string) (result map[string]string, err error) {
+func readManualSelectorBolt(fd int, initial unix.Stat_t, unchanged func() bool, names []string) (map[string]string, error) {
+	return readSelectorSnapshot(fd, initial, unchanged, names, nil)
+}
+
+func readSelectorSnapshot(fd int, initial unix.Stat_t, unchanged func() bool, names []string, inspect func(*bolt.Tx) error) (result map[string]string, err error) {
 	// bbolt maps the file; concurrent truncation can fault even on a read-only fd.
 	previous := debug.SetPanicOnFault(true)
 	defer debug.SetPanicOnFault(previous)
@@ -155,6 +163,9 @@ func readManualSelectorBolt(fd int, initial unix.Stat_t, unchanged func() bool, 
 	}()
 	choices := make(map[string]string)
 	if !unchanged() || db.View(func(tx *bolt.Tx) error {
+		if inspect != nil {
+			return inspect(tx)
+		}
 		bucketName := []byte("selected")
 		selected := tx.Bucket(bucketName)
 		if selected == nil {

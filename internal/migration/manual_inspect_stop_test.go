@@ -44,6 +44,11 @@ func TestManualInspectStopDiff(t *testing.T) {
 
 func manualInspectStopFixture(t *testing.T) (root, control, id, key string, j manualJournal) {
 	t.Helper()
+	return manualInspectionFixture(t, false)
+}
+
+func manualInspectionFixture(t *testing.T, tracked bool) (root, control, id, key string, j manualJournal) {
+	t.Helper()
 	home := t.TempDir()
 	manualUCIMust(t, os.Chmod(home, 0700))
 	control, err := manualWorkspace(home, true)
@@ -53,7 +58,7 @@ func manualInspectStopFixture(t *testing.T) (root, control, id, key string, j ma
 	key = filepath.Join(base, "wb-keys-"+id)
 	root = filepath.Join(base, "live")
 	j = manualJournal{
-		Root: root, Backup: base + "/backup", Kit: base + "/kit", Candidate: base + "/candidate",
+		Root: root, Backup: base + "/backup", Kit: base + "/kit", Candidate: base + "/candidate", TrackShutdown: tracked,
 		Archive: base + "/wb-archive-" + id, Receipt: base + "/wb-receipt-" + id,
 		ProgramSHA: strings.Repeat("a", 64), ControllerSHA: strings.Repeat("b", 64), Pin: strings.Repeat("c", 64),
 	}

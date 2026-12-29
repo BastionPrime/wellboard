@@ -86,6 +86,7 @@ func runManualPair(etc, archiveDir, keyDir string, create bool) (ManualPairRepor
 type manualPairRules struct {
 	resume   *ManualServicePlan
 	capture  *manualShutdown
+	cache    bool
 	change   manualShutdown
 	verified *manualTree
 }
@@ -95,7 +96,7 @@ func checkManualPair(etc, archiveDir, keyDir string, create bool, resume *Manual
 }
 
 func checkManualPairWith(etc, archiveDir, keyDir string, create bool, rules manualPairRules) (ManualPairReport, error) {
-	if create && rules != (manualPairRules{}) || rules.resume != nil && !rules.resume.Valid() ||
+	if create && rules != (manualPairRules{}) || rules.resume != nil && !rules.resume.Valid() || rules.cache && rules.capture == nil ||
 		rules.capture != nil && (rules.change != (manualShutdown{}) || rules.resume != nil) ||
 		rules.verified != nil && (rules.capture != nil || rules.resume != nil) {
 		return ManualPairReport{}, ErrSnapshot
@@ -152,21 +153,22 @@ func checkManualPairWith(etc, archiveDir, keyDir string, create bool, rules manu
 	return report, nil
 }
 
-func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, rules manualPairRules) (ManualPairReport, error) {
+func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, rules manualPairRules) (result ManualPairReport, resultErr error) {
 	var empty ManualPairReport
 	tmp, err := os.MkdirTemp("/tmp", "wb-pair-check-*")
 	if err != nil {
 		return empty, ErrSnapshot
 	}
+	defer func() {
+		if os.RemoveAll(tmp) != nil {
+			result, resultErr = empty, ErrSnapshot
+		}
+	}()
 	dest := filepath.Join(tmp, "offline")
-	err = processStoppedTree(archive, dest, key, nil, false, rules.change)
-	var restored manualTree
-	if err == nil {
-		restored, err = scanManualTree(dest)
+	if err := processStoppedTree(archive, dest, key, nil, false, rules.change); err != nil {
+		return empty, err
 	}
-	if os.RemoveAll(tmp) != nil {
-		return empty, ErrSnapshot
-	}
+	restored, err := scanManualTree(dest)
 	if err != nil {
 		return empty, err
 	}
@@ -197,6 +199,9 @@ func verifyManualPair(etc, archive string, key []byte, uci ManualUCIReport, rule
 	}
 	if !maps.Equal(restored, current) {
 		if !allowCache && manualCacheOnly(restored, current) {
+			if rules.cache && rules.capture.validAppend() && captureShutdownCache(dest, etc, restored, current, rules.capture) {
+				return manualPairReport(restored, uci.Files), nil
+			}
 			return empty, ErrManualCacheChanged
 		}
 		return empty, ErrManualTreeChanged
