@@ -94,8 +94,16 @@ func replayShutdownCursor(original []byte, advance netip.Prefix) (result []byte)
 		if pool == nil || choices == nil || tx.Size() <= 0 || tx.Size() > int64(len(original)) {
 			return ErrManualCacheChanged
 		}
-		if k, v := choices.Cursor().First(); len(k) == 0 || len(v) == 0 {
-			return ErrManualCacheChanged
+		// A cleared Fallback may sort before the menu pointing to it. Require
+		// an actual saved choice and never write to selected during replay.
+		cursor := choices.Cursor()
+		for k, v := cursor.First(); ; k, v = cursor.Next() {
+			if len(k) == 0 || v == nil {
+				return ErrManualCacheChanged
+			}
+			if len(v) != 0 {
+				break
+			}
 		}
 		key := []byte("key-offset-fake-ip")
 		ip, ok := netip.AddrFromSlice(pool.Get(key))

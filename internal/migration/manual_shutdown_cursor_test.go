@@ -9,6 +9,19 @@ import (
 	bolt "github.com/metacubex/bbolt"
 )
 
+func TestShutdownQuestionName(t *testing.T) {
+	for _, name := range []string{"ordinary.invalid", "_service._tcp.example.invalid", "trailing-.example.invalid", "-first.example.invalid", `escaped\.dot.example.invalid`} {
+		if !shutdownQuestionName([]byte(name)) {
+			t.Errorf("valid DNS question rejected: %q", name)
+		}
+	}
+	for _, name := range []string{"", ".", "x.", "A.example", "x..invalid", "key-offset-fake-ip", "key-cycle-fake-ip", "zero\x00.example", "bad\nname", `a\`, `\097.invalid`, fmt.Sprintf("%064d.invalid", 1), fmt.Sprintf("%0254d", 1)} {
+		if shutdownQuestionName([]byte(name)) {
+			t.Errorf("invalid DNS question accepted: %q", name)
+		}
+	}
+}
+
 func TestShutdownPoolEnd(t *testing.T) {
 	ip := func(n byte) netip.Addr { return netip.AddrFrom4([4]byte{198, 18, 0, n}) }
 	host := func(n byte) []byte { return []byte(fmt.Sprintf("host-%d.example.invalid", n)) }
@@ -85,6 +98,50 @@ func TestShutdownPoolEnd(t *testing.T) {
 				return err
 			}
 			return b.Put([]byte("another"), []byte("second"))
+		}, 0},
+		{"empty archived answer", network, 4, 6, func(b *bolt.Bucket) error {
+			if err := b.Delete(host(5)); err != nil {
+				return err
+			}
+			return b.Put(ip(5).AsSlice(), []byte{})
+		}, 6},
+		{"empty tail", network, 4, 6, func(b *bolt.Bucket) error {
+			if err := b.Delete(host(6)); err != nil {
+				return err
+			}
+			return b.Put(ip(6).AsSlice(), []byte{})
+		}, 6},
+		{"empty with stale reverse", network, 4, 6, func(b *bolt.Bucket) error {
+			return b.Put(ip(5).AsSlice(), []byte{})
+		}, 0},
+		{"empty at wrong key", network, 4, 6, func(b *bolt.Bucket) error {
+			return b.Put([]byte("foreign"), []byte{})
+		}, 0},
+		{"empty after gap", network, 4, 6, func(b *bolt.Bucket) error {
+			return b.Put(ip(8).AsSlice(), []byte{})
+		}, 0},
+		{"empty before start", network, 4, 6, func(b *bolt.Bucket) error {
+			return b.Put(ip(3).AsSlice(), []byte{})
+		}, 0},
+		{"only empty addresses", network, 4, 6, func(b *bolt.Bucket) error {
+			for i := byte(4); i <= 6; i++ {
+				if err := b.Delete(host(i)); err != nil {
+					return err
+				}
+				if err := b.Put(ip(i).AsSlice(), []byte{}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, 0},
+		{"embedded empty label", network, 4, 6, func(b *bolt.Bucket) error {
+			if err := b.Delete(host(6)); err != nil {
+				return err
+			}
+			if err := b.Put(ip(6).AsSlice(), []byte("a..b")); err != nil {
+				return err
+			}
+			return b.Put([]byte("a..b"), ip(6).AsSlice())
 		}, 0},
 		{"nested bucket", network, 4, 6, func(b *bolt.Bucket) error {
 			_, err := b.CreateBucket([]byte("nested"))

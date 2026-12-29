@@ -38,22 +38,26 @@ func stageManualRoutes(root, sourceDir, dest string, feeds NikkiSources104) (Inv
 	return stageManualRoutesWithSelection(root, sourceDir, dest, feeds, nil)
 }
 
-func stageManualRoutesWithSelection(root, sourceDir, dest string, feeds NikkiSources104, selection *manualSelection) (Inventory104, error) {
-	var empty Inventory104
+func manualRoutePolicy(root string) (*nikkiPolicy104, error) {
 	if root == "/etc" || !privateDir(root) || !bootDir104(filepath.Join(root, "nikki")) || !bootDir104(filepath.Join(root, "nikki/run")) {
-		return empty, ErrSnapshot
+		return nil, ErrSnapshot
 	}
 	data, err := runtimeRules104(filepath.Join(root, "nikki/run/config.yaml"))
 	if err != nil {
-		return empty, routeFailure("runtime_file", 0, 0)
+		return nil, routeFailure("runtime_file", 0, 0)
 	}
 	defer clear(data)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
 	if dec.Decode(&doc) != nil || dec.Decode(new(yaml.Node)) != io.EOF {
-		return empty, routeFailure("runtime_yaml", 0, 0)
+		return nil, routeFailure("runtime_yaml", 0, 0)
 	}
-	policy, err := parsePolicyWithLists(data, manualListReader(root), true)
+	return parsePolicyWithLists(data, manualListReader(root), true)
+}
+
+func stageManualRoutesWithSelection(root, sourceDir, dest string, feeds NikkiSources104, selection *manualSelection) (Inventory104, error) {
+	var empty Inventory104
+	policy, err := manualRoutePolicy(root)
 	if err != nil {
 		return empty, err
 	}

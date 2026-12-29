@@ -22,6 +22,8 @@ func ManualRecoveryCommand(args []string, out io.Writer) (int, bool) {
 		return 0, false
 	}
 	switch args[0] {
+	case "migrate-manual-pool":
+		return manualPoolCLI(args[1:], out, executeManualPool), true
 	case manualTrialCommand:
 		return manualTrialCLI(args[1:], out, executeManualTrial), true
 	case watchKeepCommand:

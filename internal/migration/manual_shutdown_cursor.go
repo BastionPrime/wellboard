@@ -6,11 +6,30 @@ import (
 	"strings"
 
 	bolt "github.com/metacubex/bbolt"
-	"github.com/wellboard/wellboard/internal/model"
+	"github.com/miekg/dns"
 )
 
-// Before the first wrap, the allocator starts at network+4. Every allocated
-// address has exactly two rows, but the cursor is written only at shutdown.
+// Cache keys are DNS question names, not routing-rule hostnames.
+func shutdownQuestionName(host []byte) bool {
+	if len(host) == 0 || len(host) > 253 || host[len(host)-1] == '.' {
+		return false
+	}
+	name := string(host)
+	if name == "key-offset-fake-ip" || name == "key-cycle-fake-ip" || name != strings.ToLower(name) {
+		return false
+	}
+	var wire [255]byte
+	fqdn := name + "."
+	n, err := dns.PackDomainName(fqdn, wire[:], 0, nil, false)
+	if err != nil || n <= 1 || n > len(wire) {
+		return false
+	}
+	decoded, end, err := dns.UnpackDomainName(wire[:n], 0)
+	return err == nil && end == n && decoded == fqdn
+}
+
+// A lookup of the DNS root stores IP -> "". Bolt rejects the empty reverse
+// key. Only such pre-existing slots in the sealed archive count as singletons.
 func shutdownPoolEnd(pool *bolt.Bucket, network netip.Prefix, saved netip.Addr) (netip.Addr, bool) {
 	var none netip.Addr
 	if pool == nil || !network.IsValid() || !network.Addr().Is4() || network.Bits() > 29 || !network.Contains(saved) ||
@@ -21,35 +40,45 @@ func shutdownPoolEnd(pool *bolt.Bucket, network netip.Prefix, saved netip.Addr) 
 	if saved.Less(pos) {
 		return none, false
 	}
-	rows := 0
+	rows, slots := 0, 0
 	if err := pool.ForEach(func(k, v []byte) error {
-		if len(k) == 0 || len(v) == 0 || rows >= 131071 {
+		if len(k) == 0 || v == nil || rows >= 131071 {
+			return ErrManualCacheChanged
+		}
+		if addr, ok := netip.AddrFromSlice(k); ok && network.Contains(addr) {
+			slots++
+		} else if len(v) == 0 {
 			return ErrManualCacheChanged
 		}
 		rows++
 		return nil
-	}); err != nil || rows < 3 || rows%2 != 1 {
+	}); err != nil || slots == 0 || rows <= slots+1 {
 		return none, false
 	}
-	for i := 0; i < rows/2; i++ {
+	accounted := 1 // key-offset-fake-ip
+	for i := 0; i < slots; i++ {
 		pos = pos.Next()
 		if !network.Contains(pos.Next()) || !pos.IsGlobalUnicast() {
 			return none, false
 		}
 		ip := pos.AsSlice()
 		host := pool.Get(ip)
-		if len(host) == 0 || len(host) > 253 || !bytes.Equal(pool.Get(host), ip) {
+		if host == nil {
 			return none, false
+		}
+		accounted++
+		if len(host) == 0 {
+			continue
 		}
 		if alias, ok := netip.AddrFromSlice(host); ok && network.Contains(alias) {
 			return none, false
 		}
-		name := string(host)
-		if name == "key-offset-fake-ip" || name == "key-cycle-fake-ip" || !model.ValidDomain(name) || name != strings.ToLower(name) {
+		if !shutdownQuestionName(host) || !bytes.Equal(pool.Get(host), ip) {
 			return none, false
 		}
+		accounted++
 	}
-	if !saved.Less(pos) {
+	if accounted != rows || !saved.Less(pos) {
 		return none, false
 	}
 	return pos, true

@@ -182,6 +182,15 @@ func (r *manualRefresh) check(next string, staged, published bool) error {
 	if err := r.sources.checkSources(); err != nil {
 		return err
 	}
+	return r.checkReservation(next, staged, published)
+}
+
+func (r *manualRefresh) checkReservation(next string, staged, published bool) error {
+	control := r.control.Name()
+	base := filepath.Dir(control)
+	if !keepBootSameDir(r.control, true) || !privateDir(base) || !r.files.valid() {
+		return ErrSnapshot
+	}
 	for _, name := range []string{ManualStartupPending, "wellboard/.startup-pending"} {
 		if !keepMissing(filepath.Join(r.sources.etc, name)) {
 			return ErrRollbackExists
