@@ -117,11 +117,24 @@ func TestShutdownHistoryAfterTrial(t *testing.T) {
 		t.Helper()
 		shutdownCacheOpen(t, cache, func(c *cachefile.CacheFile) {
 			p := c.FakeIpStore()
+			evicted := fmt.Sprintf("old-%02d.invalid", first)
+			if addr, found := p.GetByHost(evicted); !found || addr != ip(first) {
+				t.Fatal("missing original mapping")
+			}
 			for i := first; i <= last; i++ {
 				host := fmt.Sprintf("new-%d.invalid", i)
+				if i == last {
+					host = evicted
+				}
+				if _, found := p.GetByHost(host); found {
+					t.Fatal("a cache hit must not consume another address")
+				}
 				p.DelByIP(ip(i))
 				p.PutByIP(ip(i), host)
 				p.PutByHost(host, ip(i))
+			}
+			if addr, found := p.GetByHost(evicted); !found || addr != ip(last) {
+				t.Fatal("evicted name was not reassigned")
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"path/filepath"
@@ -26,13 +27,25 @@ func TestShutdownReuseCursor(t *testing.T) {
 		reused[i] = slots - 781 + 1 + i
 	}
 
+	const bpiSaved = slots - 755
+	var bpiReused [111]int
+	for i := range bpiReused {
+		bpiReused[i] = bpiSaved + 1 + i
+	}
+
 	for _, tc := range []struct {
 		name         string
 		replacements []int
+		reuse        map[int]int // Target slot -> slot holding the name in the previous snapshot.
+		invalidOrder bool
 		alter        func(*bolt.Bucket) error
 		merge        int // Number of initial writes to group in one transaction.
 	}{
 		{name: "BPI", replacements: reused[:]},
+		{name: "BPI forward name reuse", replacements: bpiReused[:], reuse: map[int]int{bpiSaved + 111: bpiSaved + 1}},
+		{name: "forward name reuse", replacements: []int{5, 6}, reuse: map[int]int{6: 5}},
+		{name: "backward name reuse", replacements: []int{5, 6}, reuse: map[int]int{5: 6}, invalidOrder: true},
+		{name: "name swap", replacements: []int{5, 6}, reuse: map[int]int{5: 6, 6: 5}, invalidOrder: true},
 		{name: "two replacements", replacements: []int{5, 6}},
 		{name: "gap in replacements", replacements: []int{5, 7}},
 		{name: "late start", replacements: []int{6, 7}},
@@ -62,11 +75,16 @@ func TestShutdownReuseCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			last, oldOffset, saved := 12, 3, 4
 			var want netip.Addr
+			selected, group := []byte("selected"), []byte("group-0")
+			bpiForward := tc.name == "BPI forward name reuse"
 			switch tc.name {
 			case "BPI":
 				last, oldOffset, saved = slots, slots-817, slots-781
 				want = ip(slots - 755)
-			case "two replacements":
+			case "BPI forward name reuse":
+				last, oldOffset, saved = slots, slots-781, bpiSaved
+				want = ip(saved + len(tc.replacements))
+			case "two replacements", "forward name reuse":
 				want = ip(6)
 			case "backward offset":
 				oldOffset = 6
@@ -79,6 +97,15 @@ func TestShutdownReuseCursor(t *testing.T) {
 			manualUCIMust(t, err)
 			defer func() { manualUCIMust(t, db.Close()) }()
 			manualUCIMust(t, db.Update(func(tx *bolt.Tx) error {
+				if bpiForward {
+					b, err := tx.CreateBucket(selected)
+					if err != nil {
+						return err
+					}
+					if err := b.Put(group, []byte("server-03")); err != nil {
+						return err
+					}
+				}
 				b, err := tx.CreateBucket(bucket)
 				if err != nil {
 					return err
@@ -109,9 +136,16 @@ func TestShutdownReuseCursor(t *testing.T) {
 			}}
 			for _, n := range tc.replacements {
 				addr, oldName, newName := ip(n).AsSlice(), host("old", n), host("new", n)
+				if source, ok := tc.reuse[n]; ok {
+					newName = host("old", source)
+				}
 				writes = append(writes, func(b *bolt.Bucket) error {
 					if err := b.Delete(addr); err != nil {
 						return err
+					}
+					// Preserve an already reassigned reverse key in the invalid-order fixtures.
+					if tc.invalidOrder && !bytes.Equal(b.Get(oldName), addr) {
+						return nil
 					}
 					return b.Delete(oldName)
 				}, func(b *bolt.Bucket) error {
@@ -136,10 +170,24 @@ func TestShutdownReuseCursor(t *testing.T) {
 				}))
 				writes, batch = writes[batch:], 1
 			}
+			if bpiForward {
+				manualUCIMust(t, db.Update(func(tx *bolt.Tx) error {
+					return tx.Bucket(selected).Put(group, []byte{})
+				}))
+				wantDiff = 335 // 1 offset + 111*3 replacement writes + 1 selected.
+			}
 
 			manualUCIMust(t, db.View(func(current *bolt.Tx) error {
 				if diff := current.ID() - previous.ID(); diff != wantDiff {
 					t.Fatalf("fixture tx diff = %d, want %d", diff, wantDiff)
+				}
+				if len(tc.reuse) != 0 {
+					for _, snapshot := range []*bolt.Tx{previous, current} {
+						tail, ok := shutdownPoolEnd(snapshot.Bucket(bucket), prefix, archivedPosition(snapshot))
+						if !ok || tail != ip(last) {
+							t.Fatalf("fixture tx %d: invalid paired pool or wrong tail (%v, %t), want %v", snapshot.ID(), tail, ok, ip(last))
+						}
+					}
 				}
 				network := prefix
 				if tc.name == "foreign prefix" {

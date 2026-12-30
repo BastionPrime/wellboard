@@ -6,7 +6,7 @@
 Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
 `make manifest` собирает по два ELF на архитектуру и записывает `dist/manifest.json`.
 В пакете `wellboard` — ссылка на `profile`: обработчик запускается отдельным процессом по прежнему пути `/usr/libexec/wellboard/profile`. `cmd/profile-helper` остаётся отдельной точкой входа для инструментов разработки.
-## WellBoard Client 1.0.5-r136 для Banana Pi BPI-R4
+## WellBoard Client 1.0.5-r137 для Banana Pi BPI-R4
 
 Это предварительная сборка для OpenWrt 25.12.6, mediatek/filogic,
 `aarch64_cortex-a53`. Интерфейс открывается в LuCI → Службы → WellBoard.
@@ -20,7 +20,7 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 Просто остановить службу недостаточно. Установщик не переносит подписки,
 правила и активные подключения. Не удаляйте действующие пакеты ради проверки.
 
-В RC136 отдельная программа восстановления (recovery) переносит из резервной
+В RC137 отдельная программа восстановления (recovery) переносит из резервной
 копии Nikki и WellBoard подписки, серверы и поддерживаемые правила в отдельный
 профиль. Для чтения UCI нужны `ucode` и `ucode-mod-uci`. Если цель правила
 неоднозначна или выбор группы нельзя подтвердить, перенос останавливается.
@@ -64,8 +64,11 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 После возврата к Nikki за текущей позицией могут оставаться старые адреса.
 Чтобы отличить их от новых, recovery сравнивает свежую копию с архивом
 последнего закрытого перехода. Повторно занятые адреса должны идти подряд
-сразу за сохранённой позицией. Если уже была успешная проба, recovery
-также сверяет запись об остановке и точную позицию после возврата.
+сразу за сохранённой позицией. Если доменное имя получило другой адрес,
+recovery проверяет, что прежний адрес этого имени уже был освобождён
+ранее в той же последовательности. При пропуске адреса или обмене двух
+имён местами такая последовательность не подтверждается. После успешной
+пробы recovery также сверяет запись об остановке и позицию после возврата.
 Сохраните предыдущий архив вместе с его ключами и журналом до завершения
 перехода. Для предварительной проверки в `/tmp` должно хватать места на
 распаковку обеих копий. При `backup_space_unavailable` проверьте свободную
@@ -77,7 +80,7 @@ Recovery сверяет результат побайтно с базой ост
 невозможно воспроизвести или она не помещается в защищённый журнал,
 проверка прерывает переход до замены пакетов.
 
-Для этой операции нужен `wellboard-recovery-1.0.5-r136-aarch64_cortex-a53`
+Для этой операции нужен `wellboard-recovery-1.0.5-r137-aarch64_cortex-a53`
 из того же предварительного выпуска. Он привязан к конкретным трём APK и
 `flock-2.41.5-r1.apk` из репозитория OpenWrt 25.12.6 для `aarch64_cortex-a53`
 (SHA256 `09baeb293e12f7bbae97a431a5ebf0da623dbc62e1920f19cb5476a20414c474`).
@@ -88,7 +91,7 @@ Recovery сверяет результат побайтно с базой ост
 путь к новому каталогу. Результат — `$NEW_OUTPUT/profile`:
 
 ```sh
-python3 scripts/build-recovery.py 1.0.5-r136 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
+python3 scripts/build-recovery.py 1.0.5-r137 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
 ```
 
 Режим предназначен для прежнего WellBoard, установленного вручную, и
@@ -215,7 +218,7 @@ WellBoard и указанный выше `flock`. Это разные закры
 3. В этом каталоге от имени `root` запустите проверку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r136-aarch64_cortex-a53.sh --check
+sh ./install-wellboard-1.0.5-r137-aarch64_cortex-a53.sh --check
 ```
 
 Проверка не устанавливает пакеты. Она сверяет архитектуру, версии и
@@ -227,7 +230,7 @@ nftables/TProxy и свободное место на общем корнево�
 Только если проверка прошла, запустите установку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r136-aarch64_cortex-a53.sh --install
+sh ./install-wellboard-1.0.5-r137-aarch64_cortex-a53.sh --install
 ```
 
 Скрипт повторяет проверки и устанавливает три пакета одной командой `apk`.
@@ -246,7 +249,7 @@ arch=aarch64_cortex-a53
 make verify-versions
 ./scripts/cross-compile.sh "$arch"
 for pkg in wellboard-core wellboard luci-app-wellboard; do
-  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 136 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 137 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
 done
 ```
 

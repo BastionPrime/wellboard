@@ -36,8 +36,16 @@ func shutdownReuseCursor(previous, current *bolt.Tx, prefix netip.Prefix) (netip
 		if bytes.Equal(a, b) {
 			continue
 		}
-		if ip != pos.Next() || len(a) == 0 || len(b) == 0 || old.Get(b) != nil || now.Get(a) != nil {
+		if ip != pos.Next() || len(a) == 0 || len(b) == 0 {
 			return none, false
+		}
+		// Both snapshots have verified reverse mappings. A previous name can
+		// miss Lookup only after its old slot was evicted earlier in this run.
+		if prior := old.Get(b); prior != nil {
+			from, ok := netip.AddrFromSlice(prior)
+			if !ok || !from.Is4() || !saved.Less(from) || !from.Less(ip) {
+				return none, false
+			}
 		}
 		pos = ip
 		count++
