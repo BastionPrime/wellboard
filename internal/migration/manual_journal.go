@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wellboard/wellboard/internal/backup"
@@ -22,7 +23,9 @@ type manualJournal struct {
 	Services                                           ManualServicePlan
 	Root, Backup, Slot, Archive, Scratch, Kit, Receipt string
 	ProgramSHA, ControllerSHA, Pin                     string
-	TrackShutdown                                      bool `json:",omitempty"`
+	TrackShutdown                                      bool   `json:",omitempty"`
+	Hold                                               string `json:",omitempty"`
+	NikkiPage                                          string `json:",omitempty"`
 }
 
 func (j manualJournal) valid(keyDir string) bool {
@@ -43,7 +46,10 @@ func (j manualJournal) validRecord(keyDir, product string) bool {
 	if product == serviceProduct {
 		return j.Services.Valid() && j == (manualJournal{Services: j.Services})
 	}
-	return product == journalProduct && j.valid(keyDir) && (!j.TrackShutdown || j.Services.WellBoard)
+	if j.Hold != "" && !manualHoldArgs(append([]string{"add"}, strings.Split(j.Hold, " ")...), "add") {
+		return false
+	}
+	return product == journalProduct && j.valid(keyDir) && validNikkiPage(j.NikkiPage) && (!j.TrackShutdown || j.Services.WellBoard)
 }
 
 func openManualJournal[T manualRecord](path, keyDir string, key []byte, product string) (T, error) {
@@ -201,5 +207,14 @@ func rollbackManualJournal(root, keyDir string, stopped func() error, firewall f
 	if err != nil {
 		return err
 	}
-	return rollbackBoundManual(root, j.Backup, j.Slot, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Scratch, j.Kit, j.Receipt, j.Pin, guard, firewall)
+	if firewall == nil {
+		return ErrSnapshot
+	}
+	restore := func(check func() error) error {
+		if err := firewall(check); err != nil {
+			return err
+		}
+		return j.restoreNikkiPage(keyDir, check)
+	}
+	return rollbackBoundManual(root, j.Backup, j.Slot, j.ProgramSHA, j.ControllerSHA, j.Archive, keyDir, j.Scratch, j.Kit, j.Receipt, j.Pin, j.Hold, guard, restore)
 }

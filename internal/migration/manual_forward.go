@@ -35,10 +35,10 @@ func runManualForwardAPK(root, kit, candidateDir, base string, args ...string) (
 		args = args[1:]
 	}
 	installing := slices.Equal(args, add)
-	if !installing && !slices.Equal(args, del) {
+	if !installing && !slices.Equal(args, del) && !manualHoldArgs(args, "add") {
 		return nil, ErrAPKSolver
 	}
-	if base != root && (!simulate || !installing || filepath.Dir(base) != "/tmp" || !strings.HasPrefix(filepath.Base(base), "wb-apk-preview-") || !privateDir(base)) {
+	if base != root && (!simulate || filepath.Dir(base) != "/tmp" || !strings.HasPrefix(filepath.Base(base), "wb-apk-preview-") || !privateDir(base)) {
 		return nil, ErrAPKSolver
 	}
 	if err := checkManualKit(kit, manualKit()); err != nil {
@@ -90,6 +90,11 @@ func installActiveManual(control string, record manualActive, j manualJournal, c
 	if err != nil {
 		return err
 	}
+	baseline.hold = j.Hold
+	hold, err := manualHoldFor(baseline)
+	if err != nil || hold != baseline.hold {
+		return ErrAPKInventory
+	}
 	verify := func(phase string) error {
 		if err := guard(); err != nil {
 			return err
@@ -107,6 +112,11 @@ func installActiveManual(control string, record manualActive, j manualJournal, c
 		if err := verifyParkedSettings(j, record.KeyDir); err != nil {
 			return err
 		}
+		if phase == "original" || phase == "held" {
+			if err := j.checkNikkiPage(); err != nil {
+				return err
+			}
+		}
 		return guard()
 	}
 	if err := verify("original"); err != nil {
@@ -118,8 +128,15 @@ func installActiveManual(control string, record manualActive, j manualJournal, c
 		}
 		if args[0] != "--simulate" {
 			phase := "original"
-			if args[0] == "add" {
+			switch {
+			case manualHoldArgs(args, "add"):
+				if strings.Join(args[1:], " ") != baseline.hold {
+					return nil, ErrAPKSolver
+				}
+			case args[0] == "add":
 				phase = "removed"
+			case baseline.hold != "":
+				phase = "held"
 			}
 			if err := verify(phase); err != nil {
 				return nil, err
@@ -223,7 +240,7 @@ func installManualPackages(root, kit, candidateDir string, baseline manualState,
 	if err := previewManualAdd(baseline, add, candidate, run); err != nil {
 		return err
 	}
-	reverse := []string{"-X", filepath.Join(kit, "packages.adb"), "add", "nikki", "luci-app-nikki", "luci-i18n-nikki-ru", "mihomo-alpha"}
+	reverse := manualReinstallArgs(kit)
 	if err := previewManualReinstall(baseline, reverse, func(base string, args ...string) ([]byte, error) {
 		if err := check(); err != nil {
 			return nil, err
@@ -232,26 +249,42 @@ func installManualPackages(root, kit, candidateDir string, baseline manualState,
 	}); err != nil {
 		return err
 	}
-	for _, step := range []struct {
+	_, holds, err := manualHeldState(baseline)
+	if err != nil {
+		return err
+	}
+	type stepPlan struct {
 		before, after, action string
 		args                  []string
 		pkgs                  []package104
-	}{
+	}
+	steps := []stepPlan{
 		{"original", "removed", "Purging", del, indexedPackages()},
 		{"removed", "candidate", "Installing", add, candidate},
-	} {
+	}
+	if len(holds) != 0 {
+		steps[0].before = "held"
+		steps = slices.Insert(steps, 0, stepPlan{"original", "held", "", append([]string{"add"}, holds...), nil})
+	}
+	for _, step := range steps {
+		matches := func(plan []byte) bool {
+			if step.after == "held" {
+				return manualHoldPlanMatches(plan, holds, false)
+			}
+			return manualPlanMatches(plan, step.action, step.pkgs)
+		}
 		if err := verify(step.before); err != nil {
 			return err
 		}
 		plan, err := run(root, append([]string{"--simulate"}, step.args...)...)
-		if err != nil || !manualPlanMatches(plan, step.action, step.pkgs) {
+		if err != nil || !matches(plan) {
 			return ErrAPKSolver
 		}
 		if err := verify(step.before); err != nil {
 			return err
 		}
 		actual, err := run(root, step.args...)
-		if err != nil || !manualPlanMatches(actual, step.action, step.pkgs) {
+		if err != nil || !matches(actual) {
 			if err == nil {
 				err = ErrAPKSolver
 			}

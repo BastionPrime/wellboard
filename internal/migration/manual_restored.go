@@ -71,6 +71,9 @@ func verifyRestoredManual(root, control string, stopped func() error) (string, e
 	if err := check(); err != nil {
 		return "", err
 	}
+	if err := j.checkNikkiPage(); err != nil {
+		return "", err
+	}
 	if _, err := inspectManualProgram(root, j.Backup, j.ProgramSHA, j.ControllerSHA); err != nil {
 		return "", err
 	}

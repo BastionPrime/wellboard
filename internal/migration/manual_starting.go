@@ -236,6 +236,9 @@ func completeRestoredManual(root, control, name, expectedID string, check, stopp
 		if err != nil || store.Digest(raw) != j.Pin {
 			return ErrAPKInventory
 		}
+		if err := j.checkNikkiPage(); err != nil {
+			return err
+		}
 		if _, err := inspectManualProgram(root, j.Backup, j.ProgramSHA, j.ControllerSHA); err != nil {
 			return err
 		}

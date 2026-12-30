@@ -320,6 +320,9 @@ func stopPreparedManualWithSteps(
 	if !req.history.valid() {
 		return empty, ErrManualTreeChanged
 	}
+	if err := journal.checkNikkiPage(); err != nil {
+		return empty, err
+	}
 	if err := stop(before, authorized); err != nil {
 		return empty, err
 	}

@@ -20,12 +20,13 @@ func manualAPKArgs(root, kit, base string, args ...string) ([]string, error) {
 	if simulate {
 		args = args[1:]
 	}
-	add := slices.Equal(args, []string{"-X", filepath.Join(kit, "packages.adb"), "add", "nikki", "luci-app-nikki", "luci-i18n-nikki-ru", "mihomo-alpha"})
+	add := slices.Equal(args, manualReinstallArgs(kit))
 	del := slices.Equal(args, []string{"del", "luci-app-wellboard", "wellboard", "wellboard-core", "flock"})
-	if !add && !del {
+	release := manualHoldArgs(args, "del")
+	if !add && !del && !release {
 		return nil, ErrAPKSolver
 	}
-	if base != root && (!simulate || !add || filepath.Dir(base) != "/tmp" || !strings.HasPrefix(filepath.Base(base), "wb-apk-preview-") || !privateDir(base)) {
+	if base != root && (!simulate || (!add && !release) || filepath.Dir(base) != "/tmp" || !strings.HasPrefix(filepath.Base(base), "wb-apk-preview-") || !privateDir(base)) {
 		return nil, ErrAPKSolver
 	}
 	options := manualAPKOptions(base)
@@ -60,7 +61,7 @@ func runManualAPK(root, kit, base string, args ...string) ([]byte, error) {
 	return runAPK104(ctx, options)
 }
 
-func rollbackBoundManual(root, backupDir, slot, programSHA, controllerSHA, archiveDir, keyDir, scratch, kit, receipt, pin string, stopped func() error, firewall func(func() error) error) error {
+func rollbackBoundManual(root, backupDir, slot, programSHA, controllerSHA, archiveDir, keyDir, scratch, kit, receipt, pin, hold string, stopped func() error, firewall func(func() error) error) error {
 	if stopped == nil || stopped() != nil {
 		return ErrSnapshot
 	}
@@ -73,6 +74,10 @@ func rollbackBoundManual(root, backupDir, slot, programSHA, controllerSHA, archi
 	}
 	baseline, err := readManualReceipt(receipt, pin, binding)
 	if err != nil {
+		return err
+	}
+	baseline.hold = hold
+	if _, _, err := manualHeldState(baseline); err != nil {
 		return err
 	}
 	candidate, records, err := manualBuildPins()
@@ -106,7 +111,10 @@ func rollbackBoundManual(root, backupDir, slot, programSHA, controllerSHA, archi
 			if err := stopped(); err != nil {
 				return nil, err
 			}
-			if base == root && len(args) > 0 && args[0] == "del" {
+			if base == root && slices.Equal(args, manualReinstallArgs(kit)) && !keepMissing(filepath.Join(root, nikkiPageDir, "app.js")) {
+				return nil, ErrAPKConfigConflict
+			}
+			if base == root && slices.Equal(args, []string{"del", "luci-app-wellboard", "wellboard", "wellboard-core", "flock"}) {
 				if err := parkTrialUCI(root, keyDir, pin, stopped); err != nil {
 					return nil, err
 				}

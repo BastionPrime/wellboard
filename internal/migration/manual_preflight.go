@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/wellboard/wellboard/internal/model"
+	"github.com/wellboard/wellboard/internal/store"
 	"golang.org/x/sys/unix"
 )
 
@@ -128,8 +129,31 @@ func checkManualInstall(req manualBindRequest, candidate string, read func() (Se
 			}
 			req.profileBinding = binding
 		}
-		if _, err := encodeManualReceipt(state, binding); err != nil {
+		page, err := captureNikkiPage(req.root)
+		if err != nil {
 			return err
+		}
+		raw, err := encodeManualReceipt(state, binding)
+		if err != nil {
+			return err
+		}
+		if err := previewManualTransition(req.root, req.kit, candidate, state, check); err != nil {
+			return err
+		}
+		current, err := readManualState(req.root)
+		if err != nil {
+			return err
+		}
+		confirmed, err := encodeManualReceipt(current, binding)
+		if err != nil || store.Digest(confirmed) != store.Digest(raw) {
+			return ErrAPKInventory
+		}
+		if again, err := captureNikkiPage(req.root); err != nil || again != page || !keepMissing(filepath.Join(key, nikkiPageStage)) {
+			return ErrAPKConfigConflict
+		}
+		if req.root == "/" {
+			req.packagePin = store.Digest(raw)
+			req.pagePin = store.Digest([]byte(page))
 		}
 		if err := VerifyManualCandidateKit(candidate); err != nil {
 			return err

@@ -170,6 +170,7 @@ func manualPending(path string) (bool, error) {
 type manualState struct {
 	arch, world, db  []byte
 	nikki, wellboard bool
+	hold             string
 }
 
 func readManualPackageState(root string) (manualState, error) {

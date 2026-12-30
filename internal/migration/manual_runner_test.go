@@ -27,6 +27,8 @@ func TestManualAPKArgs(t *testing.T) {
 		{"delete", root, del}, {"simulate delete", root, simulate(del)},
 		{"add", root, add}, {"simulate add", root, simulate(add)},
 		{"preview add", preview, simulate(add)},
+		{"release holds", root, append([]string{"del"}, manualHoldNames()...)},
+		{"preview release", preview, simulate([]string{"del", "curl", "yq"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := manualAPKArgs(root, kit, tc.base, tc.args...)
@@ -69,6 +71,12 @@ func TestManualAPKArgs(t *testing.T) {
 		args                  []string
 	}{
 		{"foreign base", root, kit, foreign, simulate(add)},
+		{"hold mutation on preview", root, kit, preview, []string{"del", "curl"}},
+		{"duplicate hold", root, kit, root, []string{"del", "curl", "curl"}},
+		{"foreign hold", root, kit, root, []string{"del", "curl", "ip-full"}},
+		{"versioned hold", root, kit, root, []string{"del", "curl>=1"}},
+		{"unsorted holds", root, kit, root, []string{"del", "yq", "curl"}},
+		{"hold in rollback direction", root, kit, root, []string{"add", "curl"}},
 		{"preview mutation", root, kit, preview, add},
 		{"preview delete", root, kit, preview, simulate(del)},
 		{"preview delete mutation", root, kit, preview, del},

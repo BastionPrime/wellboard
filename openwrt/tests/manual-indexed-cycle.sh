@@ -4,16 +4,46 @@ set -eu
 [ "$(id -u)" = 65534 ]
 [ "$(stat -f -c %T /tmp)" = tmpfs ]
 [ "$(stat -c %a /tmp)" = 700 ]
-case "$1" in installed|conflict|interrupted|stopping|stopped-both) ;; *) exit 2 ;; esac
+case "$1" in
+    installed|conflict|interrupted|stopping|stopped-both) ;;
+    held-before|held-return|released) [ "${WB_TEST_APK_HOLDS:-}" = 1 ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 cd /tmp
 umask 022
 mkdir -m 700 root kit
 cp /kit/*.apk /packages.adb kit/
+# The swap runners extract the two unindented mkpkg commands verbatim.
 /sbin/apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle curl firewall4 ip-full kmod-inet-diag kmod-nft-socket kmod-nft-tproxy kmod-tun libc librt jq yq luci-base kmod-nft-nat nftables-json rpcd uhttpd-mod-ubus ucode ucode-mod-uci' -o platform.apk
 /sbin/apk mkpkg -I name:kmod-dummy -I version:6.12.112-r1 -I arch:aarch64_cortex-a53 -o dummy.apk
 op(){ owapk --root /tmp/root --root-tmpfs=no --arch aarch64_cortex-a53 --no-network --repositories-file /dev/null --allow-untrusted --no-scripts --no-commit-hooks --no-logfile "$@"; }
-op add --usermode --initdb ./platform.apk ./dummy.apk
+if [ "${WB_TEST_APK_HOLDS:-}" = 1 ]; then
+    /sbin/apk mkpkg -I name:test-only-platform -I version:1.0-r0 -I arch:aarch64_cortex-a53 -I 'provides:ca-bundle firewall4 ip-full kmod-inet-diag kmod-nft-tproxy kmod-tun libc librt jq luci-base kmod-nft-nat nftables-json rpcd uhttpd-mod-ubus ucode ucode-mod-uci' -o platform-holds.apk
+    /sbin/apk mkpkg -I name:curl -I version:1.0-r0 -I arch:aarch64_cortex-a53 -o curl.apk
+    /sbin/apk mkpkg -I name:yq -I version:1.0-r0 -I arch:aarch64_cortex-a53 -o yq.apk
+    /sbin/apk mkpkg -I name:kmod-nft-socket -I version:6.12.112-r1 -I arch:aarch64_cortex-a53 -I depends:kmod-nf-socket -o kmod-nft-socket.apk
+    /sbin/apk mkpkg -I name:kmod-nf-socket -I version:6.12.112-r1 -I arch:aarch64_cortex-a53 -o kmod-nf-socket.apk
+    op add --usermode --initdb ./platform-holds.apk ./dummy.apk ./curl.apk ./yq.apk ./kmod-nft-socket.apk ./kmod-nf-socket.apk
+else
+    op add --usermode --initdb ./platform.apk ./dummy.apk
+fi
 op -X /tmp/kit/packages.adb add nikki luci-app-nikki luci-i18n-nikki-ru mihomo-alpha
+if [ "${WB_TEST_APK_HOLDS:-}" = 1 ]; then
+    op del curl yq kmod-dummy kmod-nft-socket kmod-nf-socket
+    for pkg in curl yq kmod-dummy kmod-nft-socket kmod-nf-socket; do
+        if ! awk -v pkg="$pkg" '
+            { name = $0; sub(/^!/, "", name); sub(/[@<>=~].*$/, "", name) }
+            name == pkg { exit 1 }
+        ' root/etc/apk/world; then
+            printf >&2 'APK holds fixture: expected no world entry for %s\n' "$pkg"
+            exit 1
+        fi
+        if [ "$(grep -Fxc "P:$pkg" root/lib/apk/db/installed)" != 1 ]; then
+            printf >&2 'APK holds fixture: expected one installed entry for %s\n' "$pkg"
+            exit 1
+        fi
+    done
+fi
 mkdir -p root/bin root/usr/bin root/etc/rc.d root/etc/init.d root/etc/nikki/run root/etc/nikki/subscriptions root/etc/wellboard/templates
 cp /bin/busybox root/bin/busybox
 ln -s ../../bin/busybox root/usr/bin/flock
@@ -27,7 +57,15 @@ printf "config subscription 'first'\n option name 'test'\n option url 'https://o
 printf "config wellboard 'main'\n option enabled '0'\n" >root/etc/config/wellboard
 chmod 600 root/etc/config/nikki root/etc/config/nikki.apk-new root/etc/nikki/run/config.yaml
 chmod 644 root/etc/config/wellboard root/etc/wellboard/state.json
+if [ "${WB_TEST_APK_HOLDS:-}" = 1 ]; then
+    mkdir -m 700 apk-before
+    cp root/etc/apk/world root/lib/apk/db/installed apk-before/
+fi
 WB_TEST_INDEXED_CYCLE="$1" /roundtrip -test.run '^TestManualProgramReturn$/^read-only_inventory$/^indexed_cycle$' -test.v
+if [ "${WB_TEST_APK_HOLDS:-}" = 1 ]; then
+    cmp apk-before/world root/etc/apk/world
+    cmp apk-before/installed root/lib/apk/db/installed
+fi
 [ "$(readlink root/usr/bin/flock)" = ../../bin/busybox ]
 [ -L root/etc/rc.d/S99wellboard ]
 [ -L root/etc/rc.d/K10wellboard ]

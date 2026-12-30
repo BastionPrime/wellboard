@@ -73,11 +73,12 @@ func inspectManualJournalInventory(keyDir string, j manualJournal, candidate []p
 	if err != nil {
 		return empty, err
 	}
+	baseline.hold = j.Hold
 	phase, err := manualPackagePhase(baseline, before, candidate, records)
 	if err != nil {
 		return empty, err
 	}
-	if phase == "original" && !bootDir104(filepath.Join(j.Root, "etc/config")) {
+	if (phase == "original" || phase == "held") && !bootDir104(filepath.Join(j.Root, "etc/config")) {
 		return empty, ErrAPKInventory
 	}
 	if err := checkManualKit(j.Kit, manualKit()); err != nil {

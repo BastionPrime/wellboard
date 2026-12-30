@@ -72,6 +72,10 @@ func TestManualShutdownCycle(t *testing.T) {
 				manualUCIMust(t, os.MkdirAll(filepath.Dir(path), 0700))
 				manualUCIMust(t, os.WriteFile(path, data, 0600))
 			}
+			nikkiPage := filepath.Join(root, "www/luci-static/resources/view/nikki/app.js")
+			manualUCIMust(t, os.MkdirAll(filepath.Dir(nikkiPage), 0755))
+			manualUCIMust(t, os.WriteFile(nikkiPage, []byte("// Synthetic Nikki LuCI page.\n"), 0644))
+			manualUCIMust(t, os.Chmod(nikkiPage, 0644))
 			log := filepath.Join(etc, legacyManagerLog)
 			manualUCIMust(t, os.WriteFile(log, []byte(legacyLogStart), 0644))
 			manualUCIMust(t, os.Chmod(log, 0644))

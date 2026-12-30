@@ -5,12 +5,13 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/wellboard/wellboard/internal/store"
 	"golang.org/x/sys/unix"
 )
 
 type manualBindRequest struct {
 	candidate                                     string
-	profileBinding                                string
+	profileBinding, packagePin, pagePin           string
 	root, control, id, backup, slot, scratch, kit string
 	programSHA, controllerSHA                     string
 	services                                      ManualServicePlan
@@ -93,11 +94,25 @@ func stageManualStop(req manualBindRequest, stable func() error) (manualJournal,
 		if req.root == "/" && (req.profileBinding == "" || req.profileBinding != binding) {
 			return ErrManualTreeChanged
 		}
+		if req.root == "/" {
+			raw, err := encodeManualReceipt(state, binding)
+			if err != nil || store.Digest(raw) != req.packagePin {
+				return ErrAPKInventory
+			}
+		}
+		page, err := captureNikkiPage(req.root)
+		if err != nil || req.root == "/" && store.Digest([]byte(page)) != req.pagePin || !keepMissing(filepath.Join(key, nikkiPageStage)) {
+			return ErrAPKConfigConflict
+		}
+		hold, err := manualHoldFor(state)
+		if err != nil {
+			return err
+		}
 		pin, err := ensureManualReceipt(receipt, state, binding)
 		if err != nil {
 			return err
 		}
-		j := manualJournal{Candidate: req.candidate, Services: req.services, Root: req.root, Backup: req.backup, Slot: req.slot, Archive: archive, Scratch: req.scratch, Kit: req.kit, Receipt: receipt, ProgramSHA: req.programSHA, ControllerSHA: req.controllerSHA, Pin: pin, TrackShutdown: req.services.WellBoard}
+		j := manualJournal{Candidate: req.candidate, Services: req.services, Root: req.root, Backup: req.backup, Slot: req.slot, Archive: archive, Scratch: req.scratch, Kit: req.kit, Receipt: receipt, ProgramSHA: req.programSHA, ControllerSHA: req.controllerSHA, Pin: pin, TrackShutdown: req.services.WellBoard, Hold: hold, NikkiPage: page}
 		if !keepMissing(filepath.Join(key, shutdownFile)) {
 			return ErrRollbackExists
 		}
@@ -117,6 +132,9 @@ func stageManualStop(req manualBindRequest, stable func() error) (manualJournal,
 			}
 			if b != binding {
 				return ErrSnapshot
+			}
+			if err := j.checkNikkiPage(); err != nil {
+				return err
 			}
 			got, err := ensureManualReceipt(receipt, current, b)
 			if err != nil || got != pin {

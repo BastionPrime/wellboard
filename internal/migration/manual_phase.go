@@ -20,13 +20,23 @@ func manualPackagePhase(baseline, cur manualState, candidate []package104, recor
 	if err != nil || flock {
 		return "", ErrAPKInventory
 	}
-	if bytes.Equal(cur.db, baseline.db) && bytes.Equal(cur.world, baseline.world) {
-		return "original", nil
+	held, names, err := manualHeldState(baseline)
+	if err != nil {
+		return "", err
+	}
+	if bytes.Equal(cur.db, baseline.db) {
+		if bytes.Equal(cur.world, baseline.world) {
+			return "original", nil
+		}
+		if len(names) != 0 && bytes.Equal(cur.world, held.world) {
+			return "held", nil
+		}
+		return "", ErrAPKInventory
 	}
 	if len(cur.db) == 0 || cur.db[len(cur.db)-1] != '\n' || len(cur.world) == 0 || cur.world[len(cur.world)-1] != '\n' || bytes.ContainsAny(cur.db, "\x00\r") || bytes.ContainsAny(cur.world, "\x00\r") {
 		return "", ErrAPKInventory
 	}
-	removed, engine, err := manualRemovedState(baseline)
+	removed, engine, err := manualRemovedState(held)
 	if err != nil {
 		return "", err
 	}
@@ -108,6 +118,10 @@ func restoreManualPackages(root, kit string, baseline manualState, candidate []p
 		}
 		return manualPackagePhase(baseline, cur, candidate, records)
 	}
+	_, holds, err := manualHeldState(baseline)
+	if err != nil {
+		return err
+	}
 	state, err := phase()
 	if err != nil {
 		return err
@@ -117,18 +131,31 @@ func restoreManualPackages(root, kit string, baseline manualState, candidate []p
 			return err
 		}
 		expected, action, pkgs := "original", "Installing", indexedPackages()
-		args := []string{"-X", filepath.Join(kit, "packages.adb"), "add", "nikki", "luci-app-nikki", "luci-i18n-nikki-ru", "mihomo-alpha"}
-		if state == "candidate" {
+		args := manualReinstallArgs(kit)
+		switch state {
+		case "candidate":
 			if err := previewManualReinstall(baseline, args, run); err != nil {
 				return err
 			}
 			expected, action, pkgs = "removed", "Purging", candidate
 			args = []string{"del", "luci-app-wellboard", "wellboard", "wellboard-core", "flock"}
-		} else if state != "removed" {
+		case "removed":
+			if len(holds) != 0 {
+				expected = "held"
+			}
+		case "held":
+			args = append([]string{"del"}, holds...)
+		default:
 			return ErrAPKInventory
 		}
+		matches := func(plan []byte) bool {
+			if state == "held" {
+				return manualHoldPlanMatches(plan, holds, true)
+			}
+			return manualPlanMatches(plan, action, pkgs)
+		}
 		plan, err := run(root, append([]string{"--simulate"}, args...)...)
-		if err != nil || !manualPlanMatches(plan, action, pkgs) {
+		if err != nil || !matches(plan) {
 			return ErrAPKSolver
 		}
 		if err := checkManualKit(kit, manualKit()); err != nil {
@@ -141,7 +168,7 @@ func restoreManualPackages(root, kit string, baseline manualState, candidate []p
 		if err != nil {
 			return err
 		}
-		if !manualPlanMatches(actual, action, pkgs) {
+		if !matches(actual) {
 			return ErrAPKSolver
 		}
 		state, err = phase()
@@ -177,14 +204,31 @@ func manualRemovedState(baseline manualState) (manualState, package104, error) {
 	return manualState{db: retained.Bytes(), world: world.Bytes(), arch: baseline.arch}, engine, nil
 }
 
-func previewManualReinstall(baseline manualState, args []string, run func(string, ...string) ([]byte, error)) (result error) {
+func manualReinstallArgs(kit string) []string {
+	return []string{"-X", filepath.Join(kit, "packages.adb"), "add", "nikki", "luci-app-nikki", "luci-i18n-nikki-ru", "mihomo-alpha"}
+}
+
+func previewManualReinstall(baseline manualState, args []string, run func(string, ...string) ([]byte, error)) error {
 	return previewManualAdd(baseline, args, indexedPackages(), run)
 }
 
-func previewManualAdd(baseline manualState, args []string, expected []package104, run func(string, ...string) ([]byte, error)) (result error) {
-	removed, _, err := manualRemovedState(baseline)
+func previewManualAdd(baseline manualState, args []string, expected []package104, run func(string, ...string) ([]byte, error)) error {
+	held, _, err := manualHeldState(baseline)
 	if err != nil {
 		return err
+	}
+	removed, _, err := manualRemovedState(held)
+	if err != nil {
+		return err
+	}
+	return previewManualPlan(removed, args, run, func(plan []byte) bool {
+		return manualPlanMatches(plan, "Installing", expected)
+	})
+}
+
+func previewManualPlan(state manualState, args []string, run func(string, ...string) ([]byte, error), matches func([]byte) bool) (result error) {
+	if run == nil || matches == nil || len(args) == 0 {
+		return ErrAPKSolver
 	}
 	tmp, err := os.MkdirTemp("/tmp", "wb-apk-preview-*")
 	if err != nil {
@@ -198,15 +242,19 @@ func previewManualAdd(baseline manualState, args []string, expected []package104
 	if !privateDir(tmp) {
 		return ErrAPKSolver
 	}
-	for name, data := range map[string][]byte{"etc/apk/arch": removed.arch, "etc/apk/world": removed.world, "lib/apk/db/installed": removed.db} {
+	for name, data := range map[string][]byte{"etc/apk/arch": state.arch, "etc/apk/world": state.world, "lib/apk/db/installed": state.db} {
 		path := filepath.Join(tmp, name)
 		if os.MkdirAll(filepath.Dir(path), 0700) != nil || write104(path, data) != nil {
 			return ErrAPKSolver
 		}
 	}
 	plan, err := run(tmp, append([]string{"--simulate"}, args...)...)
-	if err != nil || !manualPlanMatches(plan, "Installing", expected) {
+	if err != nil || !matches(plan) {
 		return ErrAPKSolver
+	}
+	after, err := readManualPackageState(tmp)
+	if err != nil || !bytes.Equal(state.db, after.db) || !bytes.Equal(state.world, after.world) || !bytes.Equal(state.arch, after.arch) {
+		return ErrAPKInventory
 	}
 	return nil
 }

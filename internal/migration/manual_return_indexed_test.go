@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -77,6 +78,45 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 	}
 	baseline, err := readManualState(root)
 	manualUCIMust(t, err)
+	withHolds := os.Getenv("WB_TEST_APK_HOLDS") == "1"
+	baseline.hold, err = manualHoldFor(baseline)
+	manualUCIMust(t, err)
+	if (withHolds && baseline.hold != strings.Join(manualHoldNames(), " ")) || (!withHolds && baseline.hold != "") {
+		t.Fatal("unexpected dependency fixture")
+	}
+	const nikkiPage = root + "/www/luci-static/resources/view/nikki/app.js"
+	const factoryPageSHA = "9f0d53432f6f7ca7cc32e2709b429c291a90f92358c7a3c87e585cf7b2665e47"
+	const neighborPage = root + "/www/luci-static/resources/view/nikki/wellboard-test-neighbor.js"
+	const neighborText = "// Synthetic neighboring LuCI file.\n"
+	readLuCIFile := func(path string) []byte {
+		t.Helper()
+		info, err := os.Lstat(path)
+		manualUCIMust(t, err)
+		if info.Mode() != 0644 {
+			t.Fatalf("%s: expected a regular file with mode 0644, got %v", path, info.Mode())
+		}
+		data, err := os.ReadFile(path)
+		manualUCIMust(t, err)
+		return data
+	}
+	wantPage := readLuCIFile(nikkiPage)
+	if got := store.Digest(wantPage); got != factoryPageSHA {
+		t.Fatalf("unexpected factory Nikki LuCI page SHA256: %s", got)
+	}
+	if withHolds {
+		wantPage = append(wantPage, "\n// Synthetic Nikki LuCI customization for rollback testing.\n"...)
+		manualUCIMust(t, os.WriteFile(nikkiPage, wantPage, 0644))
+		manualUCIMust(t, os.Chmod(nikkiPage, 0644))
+		manualUCINotCreated(t, neighborPage)
+		manualUCIMust(t, os.WriteFile(neighborPage, []byte(neighborText), 0644))
+		manualUCIMust(t, os.Chmod(neighborPage, 0644))
+	}
+	checkNikkiPage := func(phase string) {
+		t.Helper()
+		if !bytes.Equal(readLuCIFile(nikkiPage), wantPage) {
+			t.Fatalf("%s: Nikki LuCI page differs from the original fixture", phase)
+		}
+	}
 	const firstSubscription = etc + "/nikki/subscriptions/first.yaml"
 	const secondSubscription = etc + "/nikki/subscriptions/second.yaml"
 	firstData, err := os.ReadFile(firstSubscription)
@@ -892,8 +932,19 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		{true, "--simulate add"},
 		{true, "add"},
 	}
+	cutBefore := cycle == "held-before"
+	if withHolds {
+		steps = slices.Insert(steps, 1, steps[3], steps[4])
+		if cutBefore {
+			steps = steps[:3]
+		}
+	}
+	if journal.Hold != baseline.hold {
+		t.Fatal("journal does not bind the previewed dependencies")
+	}
 	forwardCalls := 0
 	addFailure := errors.New("synthetic candidate add failure after purge")
+	holdFailure := errors.New("synthetic loss of the initial hold response")
 	err = installActiveManual(control, installRecord, journal, newKit, stopped, func(base string, args ...string) ([]byte, error) {
 		if forwardCalls >= len(steps) || len(args) == 0 {
 			t.Fatalf("unexpected forward APK invocation: %s %v", base, args)
@@ -907,25 +958,34 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		if (base == root) != want.live || verb != want.verb {
 			t.Fatalf("forward APK step %d: got %s %v, want %s (live=%t)", forwardCalls, base, args, want.verb, want.live)
 		}
-		if conflict && verb == "add" {
+		if conflict && verb == "add" && !manualHoldArgs(args, "add") {
 			return nil, addFailure
+		}
+		if withHolds && verb == "del" {
+			journalCheck("held")
+			checkNikkiPage("held")
+			t.Log("verified pending dependency hold")
 		}
 		out, err := runManualForwardAPK(root, journal.Kit, newKit, base, args...)
 		if err != nil {
 			t.Logf("forward apk: %s", out)
+		} else if cutBefore && manualHoldArgs(args, "add") {
+			return nil, holdFailure
+		} else if verb == "del" {
+			manualUCINotCreated(t, nikkiPage)
 		}
 		return out, err
 	})
-	if conflict && (!errors.Is(err, addFailure) || errors.Is(err, ErrAPKInventory)) {
+	if conflict && !errors.Is(err, addFailure) || cutBefore && !errors.Is(err, holdFailure) || errors.Is(err, ErrAPKInventory) {
 		t.Fatalf("unexpected post-failure phase: %v", err)
 	}
-	if conflict != (err != nil) || forwardCalls != len(steps) {
+	if (conflict || cutBefore) != (err != nil) || forwardCalls != len(steps) {
 		t.Fatalf("unexpected forward transition after %d steps: %v", forwardCalls, err)
 	}
 	cur, err := readManualPackageState(root)
 	manualUCIMust(t, err)
 	for _, pkg := range []string{"wellboard", "wellboard-core", "luci-app-wellboard", "flock"} {
-		if bytes.Contains(cur.db, []byte("P:"+pkg+"\n")) == conflict {
+		if bytes.Contains(cur.db, []byte("P:"+pkg+"\n")) == (conflict || cutBefore) {
 			t.Fatalf("wrong candidate state: %s", pkg)
 		}
 	}
@@ -933,8 +993,16 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 	phase := "candidate"
 	if conflict {
 		phase = "removed"
+	} else if cutBefore {
+		phase = "held"
 	}
 	journalCheck(phase)
+	if cutBefore {
+		checkNikkiPage(phase)
+		t.Log("lost response after initial dependency hold")
+	} else {
+		manualUCINotCreated(t, nikkiPage)
+	}
 	if cycle == "installed" {
 		dbPath := filepath.Join(root, "lib/apk/db/installed")
 		dbBefore, err := os.Lstat(dbPath)
@@ -1102,8 +1170,8 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		t.Log("published trial before disconnect")
 	}
 	t.Log("verified forward package transition")
-	interrupted := os.Getenv("WB_TEST_INDEXED_CYCLE") == "interrupted"
-	failure := errors.New("simulated interruption after candidate removal")
+	cutAfter := map[string]int{"interrupted": 1, "held-return": 2, "released": 3}[cycle]
+	failure := errors.New("simulated interruption after rollback transaction")
 	candidate, records, err := manualBuildPins()
 	manualUCIMust(t, err)
 	calls := 0
@@ -1116,17 +1184,18 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		if args[0] != "--simulate" {
 			calls++
 		}
-		if args[0] == "del" {
+		if args[0] == "del" && !manualHoldArgs(args, "del") {
+			manualUCINotCreated(t, nikkiPage)
 			if _, err := os.Lstat(filepath.Join(root, "usr/share/wellboard")); !os.IsNotExist(err) {
 				return nil, errors.New("expected apk to remove shared directory")
 			}
-			if interrupted {
-				return nil, failure
-			}
+		}
+		if args[0] != "--simulate" && calls == cutAfter {
+			return nil, failure
 		}
 		return out, nil
 	}
-	if !conflict {
+	if !conflict && !cutBefore {
 		previews := 0
 		refuse := func(base string, args ...string) ([]byte, error) {
 			if base == root || len(args) == 0 || args[0] != "--simulate" {
@@ -1142,16 +1211,16 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 	restore := func() error {
 		return restoreManualPackages(root, "/tmp/kit", baseline, candidate, records, stopped, execute)
 	}
-	if interrupted {
+	if cutAfter != 0 {
 		if err := rollbackManualInstall(root, backup, "/tmp/slot", psha, csha, archive, keys, "/tmp/scratch", baseline, stopped, restore, checkFixtureFirewall); !errors.Is(err, failure) {
 			t.Fatalf("interruption: %v", err)
 		}
 		for _, link := range manualProgramLinks {
 			manualUCINotCreated(t, filepath.Join(root, link))
 		}
-	}
-	if interrupted {
-		journalCheck("removed")
+		afterCut := []string{"", "removed", "held", "original"}[cutAfter]
+		journalCheck(afterCut)
+		t.Logf("lost rollback response in phase %s", afterCut)
 	}
 	baseline = manualState{}
 	invalid := "0" + pin[1:]
@@ -1160,7 +1229,7 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 	}
 	pre, err := readManualPackageState(root)
 	manualUCIMust(t, err)
-	if rollbackBoundManual(root, backup, "/tmp/slot", psha, csha, archive, keys, "/tmp/scratch", "/tmp/kit", receipt, invalid, stopped, checkFixtureFirewall) == nil {
+	if rollbackBoundManual(root, backup, "/tmp/slot", psha, csha, archive, keys, "/tmp/scratch", "/tmp/kit", receipt, invalid, journal.Hold, stopped, checkFixtureFirewall) == nil {
 		t.Fatal("wrong receipt accepted")
 	}
 	exe, err := os.Executable()
@@ -1391,6 +1460,13 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 			}
 		}
 		journalCheck("original")
+		checkNikkiPage("rollback")
+		if withHolds {
+			if !bytes.Equal(readLuCIFile(neighborPage), []byte(neighborText)) {
+				t.Fatalf("rollback %d: neighboring LuCI file changed", attempt)
+			}
+			t.Log("verified custom Nikki LuCI page")
+		}
 		for i, name := range []string{"lib/apk/db/installed", "etc/apk/world", "etc/apk/arch"} {
 			info, err := os.Lstat(filepath.Join(root, name))
 			manualUCIMust(t, err)
@@ -1431,7 +1507,7 @@ func testManualInstallCycle(t *testing.T, backup, psha, csha string) {
 		if _, err := inspectManual(root, "/tmp/kit", manualKit()); err != nil {
 			t.Fatal(err)
 		}
-		if interrupted && calls != 1 {
+		if calls != cutAfter {
 			t.Fatal("wrong interruption point")
 		}
 		t.Logf("rollback %d: %d files, %d links, %d UCI, %d data", attempt, report.Files, report.Links, restored.UCIFiles, restored.DataFiles)
