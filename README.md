@@ -6,7 +6,7 @@
 Procd и redirect адаптированы из [OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki/tree/2f47af550bc2562f103b4966f494e456b0e0b931/nikki/files) (GPL-3.0).
 `make manifest` собирает по два ELF на архитектуру и записывает `dist/manifest.json`.
 В пакете `wellboard` — ссылка на `profile`: обработчик запускается отдельным процессом по прежнему пути `/usr/libexec/wellboard/profile`. `cmd/profile-helper` остаётся отдельной точкой входа для инструментов разработки.
-## WellBoard Client 1.0.5-r139 для Banana Pi BPI-R4
+## WellBoard Client 1.0.5-r140 для Banana Pi BPI-R4
 
 Это предварительная сборка для OpenWrt 25.12.6, mediatek/filogic,
 `aarch64_cortex-a53`. Интерфейс открывается в LuCI → Службы → WellBoard.
@@ -20,7 +20,7 @@ Procd и redirect адаптированы из [OpenWrt-nikki](https://github.c
 Просто остановить службу недостаточно. Установщик не переносит подписки,
 правила и активные подключения. Не удаляйте действующие пакеты ради проверки.
 
-В RC139 отдельная программа восстановления (recovery) переносит из резервной
+В RC140 отдельная программа восстановления (recovery) переносит из резервной
 копии Nikki и WellBoard подписки, серверы и поддерживаемые правила в отдельный
 профиль. Для чтения UCI нужны `ucode` и `ucode-mod-uci`. Если цель правила
 неоднозначна или выбор группы нельзя подтвердить, перенос останавливается.
@@ -100,7 +100,7 @@ recovery сохраняет её в зашифрованном журнале (�
 Если файл изменился ещё раз и отличается от обеих версий, восстановление
 останавливается, чтобы сохранить чужую правку.
 
-Для этой операции нужен `wellboard-recovery-1.0.5-r139-aarch64_cortex-a53`
+Для этой операции нужен `wellboard-recovery-1.0.5-r140-aarch64_cortex-a53`
 из того же предварительного выпуска. Он привязан к конкретным трём APK и
 `flock-2.41.5-r1.apk` из репозитория OpenWrt 25.12.6 для `aarch64_cortex-a53`
 (SHA256 `09baeb293e12f7bbae97a431a5ebf0da623dbc62e1920f19cb5476a20414c474`).
@@ -111,7 +111,7 @@ recovery сохраняет её в зашифрованном журнале (�
 путь к новому каталогу. Результат — `$NEW_OUTPUT/profile`:
 
 ```sh
-python3 scripts/build-recovery.py 1.0.5-r139 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
+python3 scripts/build-recovery.py 1.0.5-r140 "$DIST" "$NEW_OUTPUT" --manual-flock "$FLOCK_APK"
 ```
 
 Режим предназначен для прежнего WellBoard, установленного вручную, и
@@ -256,7 +256,7 @@ WellBoard и указанный выше `flock`. Это разные закры
 3. В этом каталоге от имени `root` запустите проверку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r139-aarch64_cortex-a53.sh --check
+sh ./install-wellboard-1.0.5-r140-aarch64_cortex-a53.sh --check
 ```
 
 Проверка не устанавливает пакеты. Она сверяет архитектуру, версии и
@@ -268,7 +268,7 @@ nftables/TProxy и свободное место на общем корнево�
 Только если проверка прошла, запустите установку:
 
 ```sh
-sh ./install-wellboard-1.0.5-r139-aarch64_cortex-a53.sh --install
+sh ./install-wellboard-1.0.5-r140-aarch64_cortex-a53.sh --install
 ```
 
 Скрипт повторяет проверки и устанавливает три пакета одной командой `apk`.
@@ -287,13 +287,20 @@ arch=aarch64_cortex-a53
 make verify-versions
 ./scripts/cross-compile.sh "$arch"
 for pkg in wellboard-core wellboard luci-app-wellboard; do
-  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 139 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
+  scripts/package-apk.sh "$pkg" "$(cat VERSION)" 140 "$arch" ".build/$pkg-$arch" ".build/profile-$arch"
 done
 ```
 
 После упаковки в `dist/` появятся три APK и скрипт установки.
 
 ### Настройка после установки
+
+Если на роутере включена фильтрация мостов (`br_netfilter`), Client повторно
+связывает перехваченные TCP- и UDP-пакеты с прозрачным сокетом при передаче
+из моста в IP-стек. Системные параметры фильтрации мостов менять не требуется.
+Для прямого обмена устройств в одной подсети одного LAN-моста действуют проверки
+привязки адресов и правила межсетевого экрана OpenWrt. При смене адреса по DHCP
+переход на новую привязку проходит под защитой от подмены адреса.
 
 Автоперехват выключен. До включения `wellboard.main.enabled` нужны
 `/etc/wellboard/network.json` (план начальной защиты v1, см. `openwrt/tests/plan.json`),

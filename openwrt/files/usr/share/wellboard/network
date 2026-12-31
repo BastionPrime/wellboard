@@ -84,7 +84,33 @@ wan() {
         .mtu as $mtu | {name:.ifname,index:.ifindex,mtu:.mtu,up:((.flags|index("UP")!=null) and .operstate!="DOWN" and .operstate!="LOWERLAYERDOWN"),
          addr:[.addr_info[]|select(.scope=="global" and (.tentative|not) and (.dadfailed|not) and (.deprecated|not) and (.family!="inet6" or $mtu>=1280))|.local]} end'
 }
+# Missing early-boot inventory must never turn into a general LAN exemption.
+lan_bridges() {
+    local links
+    [ -d /proc/sys/net/bridge ] || { echo '[]'; return; }
+    links=$(ip -j -d addr show type bridge 2>/dev/null) || return 1
+    printf '%s\n' "$links" | jq -L "$lib" -ces --slurpfile plan "$plan" '
+        include "names";
+        select(length==1 and (.[0]|type=="array")) | .[0] |
+        [ .[] | select(.linkinfo.info_kind=="bridge" and .link_type=="ether") |
+          select(.ifname as $n | $plan[0].lan|index($n)!=null) |
+          select((.address|mac) and .address!="00:00:00:00:00:00" and
+                 (.address[1:2] | IN("0","2","4","6","8","a","c","e"))) |
+          {name:.ifname,mac:.address,networks:
+            ([.addr_info[] | select(.scope=="global" and (.tentative|not) and (.dadfailed|not) and
+                (.noprefixroute|not) and (.peer==null) and (.prefixlen|type=="number" and floor==.)) |
+              if .family=="inet" and (.prefixlen>=8 and .prefixlen<=30) and
+                 (.local|type=="string" and length<=15 and (split(".")|length==4 and
+                  all(.[]; length>0 and length<=3 and (explode|all(.[];digit)) and tonumber<=255)))
+              then {family:"ip",prefix:(.local+"/"+(.prefixlen|tostring))}
+              elif .family=="inet6" and (.prefixlen>=32 and .prefixlen<=126) and
+                   (.local|type=="string" and length<=39 and contains(":") and
+                    (explode|all(.[];digit or .==58 or (.>=97 and .<=102))))
+              then {family:"ip6",prefix:(.local+"/"+(.prefixlen|tostring))}
+              else empty end] | unique)} ] | sort_by(.name)'
+}
 render() {
+    local bridges
     tables=$(nft list tables)
     # Keep shutdown and cleanup available even if another interceptor started later.
     if [ "${2:-}" != cleanup ] && printf '%s\n' "$tables" | grep -Eq '^table (inet|ip|ip6) nikki$'; then
@@ -99,11 +125,12 @@ render() {
         if jq -e '.wan2!=null' "$plan" >/dev/null; then two=$(wan wan2); fi
         if [ "$one" != null ] && [ "$one" = "$two" ]; then fail 'WAN overlap'; fi
     fi
+    bridges=$(lan_bridges) || bridges='[]'
     if [ "$1" = false ]; then
-        jq -r --argjson observe true --argjson guard false --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
+        jq -r --argjson bridges "$bridges" --argjson observe true --argjson guard false --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
         if nft -c -f "$state/batch" 2>/dev/null; then return 0; fi
     fi
-    jq -r --argjson observe false --argjson guard "$1" --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
+    jq -r --argjson bridges "$bridges" --argjson observe false --argjson guard "$1" --argjson one "$one" --argjson two "$two" -f "$lib/rules.jq" "$plan" >"$state/batch"
     nft -c -f "$state/batch"
 }
 
@@ -470,8 +497,9 @@ EOF
          else keys==["network","sha256"] end) and
         (.network|type=="object" and has("profile_id") and ($kind=="rebind" or has("device_guards")) and (has("contract")|not)) and
         (.sha256|sha))' "$work/request" >"$work/parsed" || fail 'invalid device guard request'
-    jq --stream -es --slurpfile parsed "$work/parsed" '
-        (map(select(length==2))|sort)==([$parsed[0]|tostream|select(length==2)]|sort)' "$work/request" >/dev/null || fail 'duplicate device guard request keys'
+    # jq 1.7 --stream -s can emit a second batch at EOF for compact JSON.
+    jq --stream -en --slurpfile parsed "$work/parsed" '
+        ([inputs|select(length==2)]|sort)==([$parsed[0]|tostream|select(length==2)]|sort)' "$work/request" >/dev/null || fail 'duplicate device guard request keys'
     jq -e '.network' "$work/parsed" >"$work/network"
     load "$work/network"
     cp "$plan" "$work/desired"

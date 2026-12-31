@@ -219,7 +219,13 @@ run hold
 refuse ensure-device-guards "$tmp/ensure"
 grep -qx guard "$WB_RUN/phase"
 seed_active
-ensure
+compact=$(jq -c . "$tmp/ensure")
+printf '%s' "$compact" >"$tmp/compact"
+printf '%s' "$(printf '%s' "$compact" | sed 's/"ipv4":/"ipv4":"192.168.1.107","ipv4":/')" >"$tmp/repeated"
+refuse ensure-device-guards "$tmp/repeated"
+grep -q 'duplicate device guard request keys' "$tmp/error"
+cmp "$tmp/table" "$tmp/original-table"
+run ensure-device-guards "$tmp/compact"
 grep -qx active "$WB_RUN/phase"
 grep -q '^jump device_guard$' "$tmp/table"
 jq -e '.contract.device_guards[0].ipv4=="192.168.1.107"' "$WB_RUN/current" >/dev/null

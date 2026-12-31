@@ -19,6 +19,45 @@ def mesh:
 def intercept($port;$match):
   "\($match) tproxy to :\($port) meta mark set meta mark | 0x10000 counter accept",
   "\($match) counter drop";
+# br_netfilter runs IP prerouting on the bridge, then local delivery can
+# orphan the transparent socket. Reattach only an already tracked LAN flow
+# marked by ingress. Register at NF_IP{,6}_PRI_FIRST before ip_sabotage_in
+# skips the second traversal. The ordinary first pass has no conntrack yet.
+def bridge_reentry:
+  "chain bridge_reentry { type filter hook prerouting priority -2147483648; policy accept;",
+  "meta mark & 0xf0000 != 0x10000 return",
+  "iifname != { \(.lan|names) } return",
+  "meta iifkind \"bridge\" ct direction original ct state { new, established } jump bridge_socket",
+  "}",
+  "chain bridge_socket {",
+  "ct status dnat counter drop",
+  "fib daddr type { broadcast, multicast, local } counter drop",
+  "ip6 daddr { fe80::/10, ff00::/8 } counter drop",
+  "meta mark & 0xff == 0x64 counter drop",
+  (if (.ipv6|not) then "meta nfproto ipv6 counter drop" else empty end),
+  (if .dns!=0 then "meta l4proto { tcp, udp } th dport 53 counter drop" else empty end),
+  (if .redirect then "meta l4proto tcp counter drop" else empty end),
+  "meta l4proto { tcp, udp } tproxy to :\(.port) counter accept",
+  "counter drop",
+  "}";
+# A bridge passes switched frames through the IP hooks too. Keep checking
+# both ends, including the actual egress bridge, before yielding to fw4.
+def bridge_peers($forward):
+  . as $plan | ($ARGS.named.bridges // [])[] as $br |
+  select($plan.lan|index($br.name)!=null) |
+  ("iifname \($br.name|@json) meta iifkind \"bridge\" " +
+   (if $forward then "oifname \($br.name|@json) " else "" end) +
+   "meta mark & 0xf0000 == 0 meta mark & 0xff != 0x64 ") as $same |
+  (if $forward then
+    "\($same)ether daddr & 01:00:00:00:00:00 != 00:00:00:00:00:00 fib daddr type { broadcast, multicast } counter return"
+   else empty end),
+  ("\($same)ether daddr != \($br.mac) ether daddr & 01:00:00:00:00:00 == 00:00:00:00:00:00 ") as $peer |
+  "fib saddr . iif oif exists fib daddr . iif oif exists counter return" as $onlink |
+  (if $plan.ipv6 then
+     "\($peer)ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } icmpv6 code 0 ct state untracked \($onlink)"
+   else empty end),
+  ($br.networks[] | select(.family=="ip" or $plan.ipv6) |
+   "\($peer)\(.family) saddr \(.prefix) \(.family) daddr \(.prefix) ct status & dnat == 0 \($onlink)");
 # Adapted from OpenWrt-nikki 2f47af5 hijack.ut (GPL-3.0): classify
 # before dstnat, including established flows; only NAT the first packet.
 def natmark($match): "\($match) meta mark set meta mark | 0x30000 counter accept";
@@ -42,6 +81,7 @@ def pin($mark;$dev):
  "meta nfproto ipv\($family) meta mark & 0x20000 == 0x20000 meta l4proto \($transport) ct direction original ct state established update @\($transport)_path\($family) { ct original \($proto) saddr . ct original proto-src . ct original \($proto) daddr . ct original proto-dst . oifname }"),
  "}" else empty end),
 (if (.contract.device_guards // [] | length)>0 then device_guard_rules else empty end),
+(if $guard then empty else bridge_reentry end),
 "chain ingress { type filter hook prerouting priority -105; policy accept;",
 "iifname != { \(.lan|names) } return",
 (if (.contract.device_guards // [] | length)>0 then "jump device_guard" else empty end),
@@ -54,6 +94,7 @@ bypass,
 "meta mark & 0xf0000 == 0 meta \(mesh) return",
 "meta mark & 0xff == 0x64 counter drop",
 "meta mark & 0xf0000 != 0 counter drop",
+bridge_peers(false),
 (if $guard or (.ipv6|not) then "meta nfproto ipv6 counter drop" else empty end),
 (if $guard then "counter drop" else
    (if .dns!=0 then natmark("meta l4proto { tcp, udp } th dport 53") else empty end),
@@ -74,6 +115,7 @@ bypass,
  else empty end),
 "chain shield { type filter hook forward priority -10; policy accept;",
 "iifname != { \(.lan|names) } return", bypass,
+bridge_peers(true),
 (if (.mesh|length)>0 then "meta \(mesh) oifname { \(.mesh|names) } return" else empty end), "counter drop", "}",
 "chain listener { type filter hook input priority -10; policy accept;",
 "meta mark & 0xf0000 == 0x10000 iifname { \(.lan|names) } socket transparent 1 return",
