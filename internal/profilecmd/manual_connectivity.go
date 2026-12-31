@@ -27,6 +27,7 @@ const (
 )
 
 var errManualInternet = errors.New("router connectivity not confirmed")
+var errManualProbeMiss = errors.Join(errManualInternet, errors.New("insufficient successful HTTPS probes"))
 
 func probeManualInternet(ctx context.Context, test func(context.Context, string) error) error {
 	if ctx == nil || test == nil || ctx.Err() != nil {
@@ -53,7 +54,10 @@ func probeManualInternet(ctx context.Context, test func(context.Context, string)
 			}
 		}
 	}
-	return errManualInternet
+	if ctx.Err() != nil {
+		return errManualInternet
+	}
+	return errManualProbeMiss
 }
 
 func manualProbeResponse(target string, resp *http.Response) bool {
@@ -212,57 +216,104 @@ func manualClientNamespace(gateway netip.Addr) bool {
 }
 
 func manualLANInternet(ctx context.Context, gateway netip.Addr) error {
-	if !gateway.Is4() || !gateway.IsPrivate() || !manualClientNamespace(gateway) {
+	if ctx == nil || ctx.Err() != nil || !gateway.Is4() || !gateway.IsPrivate() || !manualClientNamespace(gateway) {
 		return errManualInternet
 	}
 	lookup := func(c context.Context, host string, kind uint16) (dnsAnswer, error) {
 		return routerLookupAt(c, gateway, host, kind)
 	}
-	if err := probeManualInternet(ctx, func(c context.Context, address string) error { return manualHTTPS(c, address, lookup) }); err != nil {
-		return err
-	}
-	if !manualClientNamespace(gateway) {
+	err := probeManualInternet(ctx, func(c context.Context, address string) error { return manualHTTPS(c, address, lookup) })
+	if !manualClientNamespace(gateway) || ctx.Err() != nil {
 		return errManualInternet
 	}
-	return nil
+	return err
 }
 
 func checkManualConnectivity(ctx context.Context, want migration.ManualServicePlan, guard func() error, read func() (migration.ServicePIDs104, error), probe func(context.Context) error) error {
-	return checkConnectivityWindow(ctx, want, guard, read, probe)
+	_, err := checkConnectivityWindow(ctx, want, guard, read, probe)
+	return err
 }
 
 func checkManualPaths(ctx context.Context, want migration.ManualServicePlan, guard func() error, read func() (migration.ServicePIDs104, error), router, lan func(context.Context) error) error {
 	if ctx == nil || ctx.Err() != nil || router == nil || lan == nil || guard == nil || read == nil {
 		return errManualInternet
 	}
-	return checkConnectivityWindow(ctx, want, guard, read, router, lan)
+	_, err := checkConnectivityWindow(ctx, want, guard, read, router, lan)
+	return err
 }
 
-func checkConnectivityWindow(ctx context.Context, want migration.ManualServicePlan, guard func() error, read func() (migration.ServicePIDs104, error), probes ...func(context.Context) error) error {
+// Only checking.json may wait for a cold network. Keep the same service snapshot
+// across rounds and require both paths to pass in a single round.
+func checkRestoredPaths(ctx context.Context, want migration.ManualServicePlan, guard func() error, read func() (migration.ServicePIDs104, error), router, lan func(context.Context) error, delay time.Duration) error {
+	if ctx == nil || !want.Valid() || !want.Nikki || guard == nil || read == nil || router == nil || lan == nil || delay <= 0 {
+		return errSetupConflict
+	}
+	var initial migration.ServicePIDs104
+	pinned := false
+	stableRead := func() (migration.ServicePIDs104, error) {
+		current, err := read()
+		if err != nil {
+			return current, err
+		}
+		if !pinned {
+			initial, pinned = current, true
+		} else if current != initial {
+			return current, errSetupConflict
+		}
+		return current, nil
+	}
+	until := time.Now().Add(2 * time.Minute)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-30*time.Second).Before(until) {
+		until = deadline.Add(-30 * time.Second)
+	}
+	for round := 1; ; round++ {
+		retry, err := checkConnectivityWindow(ctx, want, guard, stableRead, router, lan)
+		if !retry || round >= 24 || ctx.Err() != nil || time.Until(until) <= delay {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(delay):
+			if !time.Now().Before(until) || ctx.Err() != nil {
+				return err
+			}
+		}
+	}
+}
+
+// A probe miss is retryable only if both service snapshots and every guard passed.
+func checkConnectivityWindow(ctx context.Context, want migration.ManualServicePlan, guard func() error, read func() (migration.ServicePIDs104, error), probes ...func(context.Context) error) (bool, error) {
 	if ctx == nil || ctx.Err() != nil || len(probes) == 0 {
-		return errManualInternet
+		return false, errManualInternet
 	}
 	var result error
+	retry := false
 	err := observeManualServices(want, guard, read, func() {
-		for _, probe := range probes {
+		for i, probe := range probes {
 			if probe == nil || ctx.Err() != nil || guard() != nil {
-				result = errManualInternet
+				result = atSwitchStep("path_guard", errManualInternet)
 				return
 			}
 			window, cancel := context.WithTimeout(ctx, 12*time.Second)
-			failure := probe(window) != nil || window.Err() != nil
+			probeErr := probe(window)
+			expired := window.Err() != nil
 			cancel()
-			if failure {
+			if probeErr != nil || expired {
+				retry = probeErr == errManualProbeMiss && !expired
 				result = errManualInternet
+				if len(probes) == 2 {
+					result = failedPath(i)
+				}
 				return
 			}
 		}
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if ctx.Err() != nil {
-		return errManualInternet
+		return false, errManualInternet
 	}
-	return result
+	return retry, result
 }

@@ -79,22 +79,23 @@ func TestManualTrialCLIReason(t *testing.T) {
 		before, returned           bool
 		trial, watch, confirmation error
 		code, reason               string
+		switchSite, returnSite     string
 	}{
-		{"cache", true, true, cache, ready, nil, "trial_unverified", "nikki_cache_only"},
-		{"wrapped", true, true, wrapped, ready, nil, "trial_unverified", "nikki_cache_only"},
-		{"joined after other error", true, true, errors.Join(private, wrapped), ready, nil, "trial_unverified", "nikki_cache_only"},
-		{"joined before other error", true, true, errors.Join(wrapped, private), ready, nil, "trial_unverified", "nikki_cache_only"},
-		{"joined pending is still unverified", true, true, errors.Join(errManualRollbackPending, cache), ready, nil, "trial_unverified", "nikki_cache_only"},
-		{"unknown", true, true, errors.Join(errManualRollbackPending, private), ready, nil, "trial_unverified", ""},
-		{"same text", true, true, errors.New(cache.Error()), ready, nil, "trial_unverified", ""},
-		{"before", false, false, cache, ready, nil, "preflight_failed", ""},
-		{"watch failed", true, false, cache, errors.Join(ready, private), nil, "return_unverified", ""},
-		{"confirmation failed", true, false, cache, ready, private, "return_unverified", ""},
-		{"uncertain return", true, false, cache, ready, errors.Join(errManualInternet, migration.ErrSnapshotPublished), "return_state_uncertain", ""},
-		{"cache only in watcher", true, false, private, errors.Join(ready, cache), nil, "return_unverified", ""},
-		{"cache only in confirmation", true, false, private, ready, cache, "return_unverified", ""},
-		{"trial network priority", true, true, errors.Join(cache, errManualNetwork), ready, nil, "trial_network_changed", ""},
-		{"trial connectivity priority", true, true, errors.Join(errManualNetwork, cache, errManualInternet), ready, nil, "trial_connectivity_unverified", ""},
+		{"cache", true, true, cache, ready, nil, "trial_unverified", "nikki_cache_only", "", ""},
+		{"wrapped", true, true, wrapped, ready, nil, "trial_unverified", "nikki_cache_only", "", ""},
+		{"joined after other error", true, true, errors.Join(private, wrapped), ready, nil, "trial_unverified", "nikki_cache_only", "", ""},
+		{"joined before other error", true, true, errors.Join(wrapped, private), ready, nil, "trial_unverified", "nikki_cache_only", "", ""},
+		{"joined pending is still unverified", true, true, errors.Join(errManualRollbackPending, cache), ready, nil, "trial_unverified", "nikki_cache_only", "", ""},
+		{"unknown", true, true, errors.Join(errManualRollbackPending, private), ready, nil, "trial_unverified", "", "", ""},
+		{"same text", true, true, errors.New(cache.Error()), ready, nil, "trial_unverified", "", "", ""},
+		{"before", false, false, cache, ready, nil, "preflight_failed", "", "preflight_nikki_cache_only", ""},
+		{"watch failed", true, false, cache, errors.Join(ready, private), nil, "return_unverified", "", "nikki_cache_only", "watcher"},
+		{"confirmation failed", true, false, cache, ready, private, "return_unverified", "", "nikki_cache_only", "confirmation"},
+		{"uncertain return", true, false, cache, ready, errors.Join(errManualInternet, migration.ErrSnapshotPublished), "return_state_uncertain", "", "nikki_cache_only", "state_uncertain"},
+		{"cache only in watcher", true, false, private, errors.Join(ready, cache), nil, "return_unverified", "", "", "watcher"},
+		{"cache only in confirmation", true, false, private, ready, cache, "return_unverified", "", "", "confirmation"},
+		{"trial network priority", true, true, errors.Join(cache, errManualNetwork), ready, nil, "trial_network_changed", "", "", ""},
+		{"trial connectivity priority", true, true, errors.Join(errManualNetwork, cache, errManualInternet), ready, nil, "trial_connectivity_unverified", "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := finishManualTrial(manualTrialResult{BeforeVerified: tc.before}, tc.trial,
@@ -102,6 +103,12 @@ func TestManualTrialCLIReason(t *testing.T) {
 			var out bytes.Buffer
 			rc := manualTrialCLI(args, &out, func(migration.ManualInstallInput, netip.Addr) manualTrialResult { return result })
 			want := fmt.Sprintf(`{"error":%q,"before_verified":%t,"trial_verified":false,"return_verified":%t,"install_authorized":false`, tc.code, tc.before, tc.returned)
+			if tc.switchSite != "" {
+				want += fmt.Sprintf(`,"switch_failure":%q`, tc.switchSite)
+			}
+			if tc.returnSite != "" {
+				want += fmt.Sprintf(`,"return_failure":%q`, tc.returnSite)
+			}
 			if tc.reason != "" {
 				want += fmt.Sprintf(`,"reason":%q`, tc.reason)
 			}

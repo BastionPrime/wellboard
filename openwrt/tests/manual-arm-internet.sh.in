@@ -83,6 +83,12 @@ if [ -e /mnt/fail-active-lan ] || [ -L /mnt/fail-active-lan ]; then
     [ -f /mnt/fail-active-lan ] && [ ! -L /mnt/fail-active-lan ] && [ -f /mnt/trial-cli ] && [ ! -e /mnt/kill-active ] || exit 2
     if [ "$mode" = trial ]; then fail_lan=1; fi
 fi
+delay_lan=0
+if [ -e /mnt/delay-return-lan ] || [ -L /mnt/delay-return-lan ]; then
+    [ -f /mnt/delay-return-lan ] && [ ! -L /mnt/delay-return-lan ] && [ ! -s /mnt/delay-return-lan ] &&
+        [ -f /mnt/fail-active-lan ] && [ -f /mnt/internet-swap ] && [ "$keep" = 0 ] || exit 2
+    delay_lan=$fail_lan
+fi
 if [ -f /mnt/trial-cli ]; then
     [ -x /mnt/confirm-profile ] && [ ! -e /mnt/combined ] || exit 1
     case "$mode" in
@@ -351,8 +357,58 @@ wait_active() {
         sleep 1
     done
 }
+delay_return_probe() {
+    local checking=/root/wb-recovery/control/checking.json deadline start seconds clients
+    stage=trial-return-miss
+    deadline=$(($(trial_uptime) + 12*60 + 30))
+    while [ ! -s "$checking" ]; do
+        [ -d "/proc/$controller" ] && [ "$(trial_uptime)" -lt "$deadline" ] || exit 1
+        sleep 1
+    done
+    deadline=$(($(trial_uptime) + 180))
+    while :; do
+        same_controller
+        [ "$(trial_uptime)" -lt "$deadline" ] && [ "$checking" -ef "/proc/$$/fd/8" ] || exit 1
+        snapshot "$work/first-miss"
+        if jq -e --slurpfile b "$work/denied" '.rejected>=($b[0].rejected+3) and .router_syn>=($b[0].router_syn+2)' "$work/first-miss" >/dev/null; then break; fi
+        sleep 1
+    done
+    stage=trial-return-delay
+    start=$(trial_uptime)
+    # Hold the block beyond a complete 12-second probe window. Release it
+    # between workers, after a subsequent round has also reached the LAN.
+    sleep 14
+    snapshot "$work/held"
+    while :; do
+        same_controller
+        [ "$(trial_uptime)" -lt "$deadline" ] && [ "$checking" -ef "/proc/$$/fd/8" ] || exit 1
+        snapshot "$work/delayed"
+        if jq -e --slurpfile b "$work/held" '.rejected>$b[0].rejected' "$work/delayed" >/dev/null; then
+            clients=$(ip netns pids wbclient)
+            if [ -z "$clients" ]; then
+                snapshot "$work/delayed"
+                break
+            fi
+        fi
+        sleep 1
+    done
+    [ ! -L "$checking" ] && [ "$checking" -ef "/proc/$$/fd/8" ] || exit 1
+    cmp "$work/active" "$checking"
+    [ -z "$(ls -d /root/wb-recovery/control/closed-* 2>/dev/null || true)" ]
+    same_controller
+    seconds=$(($(trial_uptime) - start))
+    nft flush chain inet "$proof" reject_probe
+    jq -ner --slurpfile b "$work/denied" --slurpfile a "$work/delayed" --slurpfile f "$work/first-miss" --argjson seconds "$seconds" '
+        $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
+        select($seconds>=13 and $seconds<180 and $after.router_syn>=($f[0].router_syn+2)) |
+        ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
+        select(all(.[]; .>=0) and .router_syn>=2 and .rejected>=3 and .lan_syn==0 and
+               .ingress_syn==.rejected and .forwarded_syn==.rejected and .delivered_syn==0 and
+               .direct_syn==0 and .escaped==0 and .wan_syn==.plain_syn and .plain_syn==.router_syn) |
+        "ARM_TRIAL_RETURN_DELAY router=\(.router_syn) lan=\(.lan_syn) rejected=\(.rejected) seconds=\($seconds) checking=1"'
+}
 check_lan_outage() {
-    local control=/root/wb-recovery/control deadline keyhash closed status=0
+    local control=/root/wb-recovery/control deadline keyhash closed status=0 baseline="$work/denied"
     stage=trial-lan-denied
     same_controller
     [ "$(process_start "$watcher" "$controller")" = "$watcher_start" ]
@@ -374,6 +430,9 @@ flush chain inet $proof fail_window
 flush chain inet $proof fail_direct
 flush chain inet $proof fail_audit
 NFT
+    if [ "$delay_lan" = 1 ]; then
+        nft "add rule inet $proof reject_probe iifname wb-lan oifname wb-wan ip saddr 192.168.1.22 tcp dport 443 tcp flags & (syn | ack) == syn counter name rejected reject with tcp reset"
+    fi
     snapshot "$work/denied"
     jq -ner --slurpfile b "$work/legacy" --slurpfile a "$work/denied" '
         $b[0] as $before | $a[0] as $after |
@@ -386,10 +445,14 @@ NFT
             jq -cr '"ARM WAN counts "+tostring' "$work/denied" >&2
             exit 1
         }
+    if [ "$delay_lan" = 1 ]; then
+        delay_return_probe
+        baseline="$work/delayed"
+    fi
     stage=trial-lan-result
     wait "$controller" || status=$?
     [ ! -s "$work/err" ]
-    if ! jq -se --argjson rc "$status" '$rc==1 and .==[{error:"trial_connectivity_unverified",before_verified:true,trial_verified:false,return_verified:true,install_authorized:false}]' "$work/reply" >/dev/null; then
+    if ! jq -se --argjson rc "$status" '$rc==1 and .==[{error:"trial_connectivity_unverified",before_verified:true,trial_verified:false,return_verified:true,install_authorized:false,switch_failure:"active_lan"}]' "$work/reply" >/dev/null; then
         echo "ARM WAN trial unexpected LAN failure response rc=$status" >&2
         exit 1
     fi
@@ -400,7 +463,7 @@ NFT
     exec 8<&-
     check_policy
     snapshot "$work/after"
-    jq -ner --slurpfile b "$work/denied" --slurpfile a "$work/after" '
+    jq -ner --slurpfile b "$baseline" --slurpfile a "$work/after" '
         $b[0] as $before | $a[0] as $after | select(($before|keys)==($after|keys)) |
         ($after|to_entries|map({key:.key,value:(.value-$before[.key])})|from_entries) |
         select(.router_syn>=2 and .lan_syn>=2 and .ingress_syn==.lan_syn and .forwarded_syn==.lan_syn and
@@ -543,9 +606,9 @@ if [ "$mode" = trial-blocked ] || [ "$mode" = trial ]; then
     if ! jq -se --arg mode "$mode" --arg id "$id" --argjson rc "$status" --argjson keep "$keep" '
         if $keep==1 then
             if $mode=="trial" then $rc==0 and .==[{backup_id:$id,before_verified:true,trial_verified:true,return_verified:false,install_authorized:true,installed:true}]
-            else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false,installed:false}] end
+            else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false,switch_failure:"before_lan",installed:false}] end
         elif $mode=="trial" then $rc==0 and .==[{backup_id:$id,before_verified:true,trial_verified:true,return_verified:true,install_authorized:false}]
-        else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false}] end' "$work/reply" >/dev/null; then
+        else $rc==1 and .==[{error:"before_connectivity_unverified",before_verified:false,trial_verified:false,return_verified:false,install_authorized:false,switch_failure:"before_lan"}] end' "$work/reply" >/dev/null; then
         result=$(jq -sr 'if length==1 then .[0].error else "unknown" end' "$work/reply" 2>/dev/null || true)
         case "$result" in invalid|invalid_environment|busy|preflight_failed|before_connectivity_unverified|trial_unverified|trial_network_changed|trial_connectivity_unverified|return_unverified|return_state_uncertain|return_connectivity_unverified|vpn_exit_unverified|install_rolled_back|install_state_uncertain) ;; *) result=unknown;; esac
         echo "ARM WAN trial rc=$status result=$result" >&2

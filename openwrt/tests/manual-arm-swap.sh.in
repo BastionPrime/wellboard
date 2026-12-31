@@ -513,6 +513,9 @@ fi
 if [ -e /mnt/fail-active-lan ] || [ -L /mnt/fail-active-lan ]; then
  [ -f /mnt/fail-active-lan ] && [ ! -L /mnt/fail-active-lan ] && [ -f /mnt/trial-cli ] && [ ! -e /mnt/kill-active ] || exit 1
 fi
+if [ -e /mnt/delay-return-lan ] || [ -L /mnt/delay-return-lan ]; then
+ [ -f /mnt/delay-return-lan ] && [ ! -L /mnt/delay-return-lan ] && [ ! -s /mnt/delay-return-lan ] && [ -f /mnt/fail-active-lan ] || exit 1
+fi
 if [ -f /mnt/trial-cli ]; then
  [ "$online" = 1 ] && [ -f /mnt/internet-swap ] && [ ! -e /mnt/combined ] && [ -x /mnt/confirm-profile ] || exit 1
  [ ! -e /mnt/installer-preflight-only ] && [ ! -e /mnt/watch-process ] || exit 1

@@ -110,6 +110,10 @@ func TestTrialActivePaths(t *testing.T) {
 				lan = nil
 			}
 			err := checkTrialActivePaths(ctx, inspect, router, lan)
+			if mode == "bad plan" && switchFailure(true, err) != "active_plan_before" ||
+				(mode == "drift" || mode == "guard lost") && switchFailure(true, err) != "active_plan_after" {
+				t.Fatal("missing routing check stage")
+			}
 			want := "IRLI"
 			switch mode {
 			case "bad plan":

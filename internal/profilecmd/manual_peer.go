@@ -1,12 +1,15 @@
 package profilecmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +21,8 @@ import (
 const manualPeerNS = "wbclient"
 const manualPeerPort = "wbprobe"
 const manualPeerResult = "wb-lan-verified\n"
+const manualPeerMiss = "wb-lan-probe-miss\n"
+const manualPeerMissExit = 42
 
 type manualPeer struct {
 	bridge                                    string
@@ -150,6 +155,56 @@ func readManualPeer(ctx context.Context, gateway netip.Addr) (manualPeer, error)
 	return p, ctx.Err()
 }
 
+type manualReturnPeer struct {
+	manualPeer
+	client netip.Prefix
+}
+
+func (p manualPeer) returnPeer(raw []byte) (manualReturnPeer, error) {
+	var links []struct {
+		Index int    `json:"ifindex"`
+		Name  string `json:"ifname"`
+		Flags []string
+		Addrs []struct {
+			Family, Local, Scope string
+			Bits                 int `json:"prefixlen"`
+		} `json:"addr_info"`
+	}
+	if len(raw) > 1<<20 || json.Unmarshal(raw, &links) != nil || len(links) != 1 || !manualHostPrefix(p.gateway) {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	link := links[0]
+	if p.clientIndex <= 1 || link.Index != p.clientIndex || link.Name != manualPeerNS || !slices.Contains(link.Flags, "UP") || !slices.Contains(link.Flags, "LOWER_UP") || len(link.Addrs) != 1 {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	a := link.Addrs[0]
+	addr, err := netip.ParseAddr(a.Local)
+	if err != nil || a.Family != "inet" || a.Scope != "global" || a.Bits != p.gateway.Bits() || !p.gateway.Contains(addr) || addr == p.gateway.Addr() {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	prefix := netip.PrefixFrom(addr, a.Bits)
+	if !manualHostPrefix(prefix) {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	return manualReturnPeer{p, prefix}, nil
+}
+
+func readManualReturnPeer(ctx context.Context, gateway netip.Addr, ns *os.File) (manualReturnPeer, error) {
+	var fs unix.Statfs_t
+	if ctx == nil || ctx.Err() != nil || ns == nil || unix.Fstatfs(int(ns.Fd()), &fs) != nil || fs.Type != unix.NSFS_MAGIC || sameManualFile("/proc/self/ns/net", ns) {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	p, err := readManualPeer(ctx, gateway)
+	if err != nil || !manualPeerFilesOK() || !sameManualFile(manualPeerPath, ns) {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	raw, err := trialCommand(ctx, "/sbin/ip", "-n", manualPeerNS, "-j", "-4", "addr", "show", "dev", manualPeerNS).Output()
+	if err != nil || ctx.Err() != nil || !manualPeerFilesOK() || !sameManualFile(manualPeerPath, ns) {
+		return manualReturnPeer{}, errSetupConflict
+	}
+	return p.returnPeer(raw)
+}
+
 func sameManualFile(path string, file *os.File) bool {
 	a, e := os.Stat(path)
 	b, err := file.Stat()
@@ -200,15 +255,49 @@ func probeManualPeer(ctx context.Context, gateway netip.Addr) error {
 	cmd := trialCommand(ctx, "/sbin/ip", "netns", "exec", manualPeerNS, "/proc/self/fd/3", manualPeerCommand, before.gateway.String(), strconv.Itoa(before.clientIndex), strconv.Itoa(before.portIndex))
 	cmd.Dir = "/"
 	cmd.ExtraFiles = []*os.File{exe, ns}
-	out, err := cmd.Output()
-	if err != nil || string(out) != manualPeerResult || ctx.Err() != nil {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, runErr := cmd.Output()
+	result := manualPeerOutcome(runErr, out, stderr.Bytes())
+	if result == errManualInternet || ctx.Err() != nil {
 		return errManualInternet
 	}
 	after, err := readManualPeer(ctx, gateway)
-	if err != nil || before != after || !manualPeerFilesOK() || !sameManualFile(manualPeerPath, ns) {
+	if err != nil || before != after || !manualPeerFilesOK() || !sameManualFile(manualPeerPath, ns) || ctx.Err() != nil {
 		return errManualInternet
 	}
-	return ctx.Err()
+	return result
+}
+
+func manualPeerExit(err error, out io.Writer) int {
+	if out == nil {
+		return 1
+	}
+	code, marker := 0, manualPeerResult
+	switch err {
+	case nil:
+	case errManualProbeMiss:
+		code, marker = manualPeerMissExit, manualPeerMiss
+	default:
+		return 1
+	}
+	if n, err := io.WriteString(out, marker); err != nil || n != len(marker) {
+		return 1
+	}
+	return code
+}
+
+func manualPeerOutcome(err error, out, stderr []byte) error {
+	if len(stderr) != 0 {
+		return errManualInternet
+	}
+	if err == nil && string(out) == manualPeerResult {
+		return nil
+	}
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == manualPeerMissExit && string(out) == manualPeerMiss {
+		return errManualProbeMiss
+	}
+	return errManualInternet
 }
 
 func runManualPeer(args []string) error {
@@ -271,9 +360,12 @@ func runManualPeer(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 11*time.Second)
 	defer cancel()
-	if !check() || manualLANInternet(ctx, gateway.Addr()) != nil || !check() || ctx.Err() != nil {
+	if !check() {
 		return errManualInternet
 	}
-	_, err = os.Stdout.WriteString(manualPeerResult)
-	return err
+	probeErr := manualLANInternet(ctx, gateway.Addr())
+	if !check() || ctx.Err() != nil {
+		return errManualInternet
+	}
+	return probeErr
 }

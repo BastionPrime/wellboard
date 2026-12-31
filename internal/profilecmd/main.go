@@ -65,41 +65,10 @@ func Main(version string) {
 		var stats manualCompileStats
 		projection, err := manualInstallPreflight(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6], os.Args[7], &stats)
 		if err != nil {
-			code := "invalid_install_inventory"
-			switch {
-			case errors.Is(err, errManualBusy):
-				code = "busy"
-			case errors.Is(err, migration.ErrManualRefreshInterrupted):
-				code = "backup_refresh_incomplete"
-			case errors.Is(err, migration.ErrRollbackExists):
-				code = "recovery_pending"
-			case errors.Is(err, migration.ErrAPKSolver):
-				code = "apk_unsupported"
-			case errors.Is(err, migration.ErrAPKKit):
-				code = "invalid_package_kit"
-			case errors.Is(err, migration.ErrNikkiRules104):
-				code = "invalid_import_routes"
-			case errors.Is(err, migration.ErrNikkiSources104):
-				code = "invalid_import_sources"
-			case errors.Is(err, errManualNetwork):
-				code = "network_unavailable_or_changed"
-			case errors.Is(err, migration.ErrUpgradeSpace104):
-				code = "backup_space_unavailable"
-			case errors.Is(err, migration.ErrManualStopArchive):
-				code = "archive_unverified"
-			case errors.Is(err, migration.ErrManualTreeChanged), errors.Is(err, migration.ErrManualUCIChanged):
-				code = "backup_source_changed"
-			}
+			code, detail := manualInstallFailure(err)
 			reply := map[string]any{"error": code, "install_authorized": false}
-			if code == "backup_source_changed" {
-				switch {
-				case errors.Is(err, migration.ErrManualUCIChanged):
-					reply["reason"] = "uci_changed"
-				case errors.Is(err, migration.ErrManualCacheChanged):
-					reply["reason"] = "nikki_cache_only"
-				default:
-					reply["reason"] = "data_changed"
-				}
+			if detail != "" {
+				reply["reason"] = detail
 			}
 			if stats.Phase != "" {
 				reply["compile"] = stats

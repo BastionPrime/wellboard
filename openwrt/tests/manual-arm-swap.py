@@ -1,8 +1,10 @@
 """Test frozen r131 APKs in a disposable ARM guest, offline by default."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -88,7 +90,7 @@ WATCH_PROCESS_EXTRA = tuple(f'internal/migration/manual_{name}.go' for name in (
     'preflight', 'return', 'return_data')) + tuple(
     f'internal/profilecmd/manual_{name}.go' for name in (
         'keep', 'keep_start', 'keep_rpc', 'keep_return', 'trial_paths', 'peer', 'connectivity', 'confirm',
-        'trial_stop', 'trial_cli'))
+        'trial_stop', 'trial_cli', 'trial_start', 'trial_probe', 'recovery', 'switch_diagnostic'))
 WATCH_PROCESS_SOURCES = WATCH_PROCESS_BASE + WATCH_PROCESS_EXTRA
 KEEP_BOOT_EVENTS = ['ARM_KEEP_REBOOTED', 'ARM_KEEP_SERVICES_OK', 'ARM_KEEP_ROUTER_OK',
                     'ARM_KEEP_LAN_OK', 'ARM_KEEP_BOOT_PASS']
@@ -101,7 +103,7 @@ VPN_EXIT_EVENTS = ['ARM_VPN_EXIT_READY', 'ARM_VPN_EXIT_DENIED', 'ARM_VPN_EXIT_RE
 
 def expected_events(kill_active, internet_preflight, internet, installer_preflight=False, clean=False,
                     confirm=False, watch_process=False, trial_cli=False, *, fail_active_lan=False, keep_cli=False,
-                    return_installed=False, fail_vpn_exit=False):
+                    return_installed=False, fail_vpn_exit=False, delay_return_lan=False):
     if trial_cli:
         events = ['ARM_SWAP_LEGACY_READY', 'ARM_TRIAL_PREPARED', 'ARM_TRIAL_CONSENT_REFUSED',
                   'ARM_TRIAL_BLOCKED', 'ARM_TRIAL_UNTOUCHED']
@@ -109,7 +111,10 @@ def expected_events(kill_active, internet_preflight, internet, installer_preflig
             return events + ['ARM_TRIAL_VERIFIED', 'ARM_KEEP_INSTALLED', 'ARM_KEEP_BOOT_READY',
                              'ARM_SWAP_PASS'] + KEEP_BOOT_EVENTS + (RETURN_INSTALLED_EVENTS if return_installed else [])
         if fail_active_lan:
-            return events + ['ARM_TRIAL_LAN_DENIED', 'ARM_TRIAL_LAN_RETURN', 'ARM_TRIAL_LAN_RESULT',
+            events.append('ARM_TRIAL_LAN_DENIED')
+            if delay_return_lan:
+                events.append('ARM_TRIAL_RETURN_DELAY')
+            return events + ['ARM_TRIAL_LAN_RETURN', 'ARM_TRIAL_LAN_RESULT',
                              'ARM_SWAP_RECOVERED', 'ARM_SWAP_CLOSED', 'ARM_SWAP_PASS']
         if kill_active:
             return events + ['ARM_TRIAL_ACTIVE', 'ARM_TRIAL_KILLED', 'ARM_TRIAL_CHECKING',
@@ -365,7 +370,8 @@ def build(root, scratch, source, staged_dist, kit, installer_preflight=False):
 
 class StageLog:
     def __init__(self, trial_kill=False, *, fail_active_lan=False, keep_cli=False, return_installed=False,
-                 fail_vpn_exit=False):
+                 fail_vpn_exit=False, delay_return_lan=False):
+        self.delay_return_lan = delay_return_lan
         self.pending = ''
         self.events = []
         self.trial_kill = trial_kill
@@ -458,6 +464,16 @@ class StageLog:
                             'invalid trial checking evidence')
                 self.events.append(name)
                 print(evidence, flush=True)
+            elif marker and marker[1] == 'ARM_TRIAL_RETURN_DELAY':
+                require(self.delay_return_lan and self.fail_active_lan and self.result_at is None
+                        and self.events[-1:] == ['ARM_TRIAL_LAN_DENIED'], 'unexpected trial return delay')
+                match = re.fullmatch(r'ARM_TRIAL_RETURN_DELAY router=([0-9]{1,5}) lan=0 rejected=([0-9]{1,5}) '
+                                     r'seconds=([1-9][0-9]{1,2}) checking=1', evidence)
+                require(match, 'malformed trial return delay')
+                router, rejected, seconds = map(int, match.groups())
+                require(router >= 2 and rejected >= 3 and 13 <= seconds < 180, 'invalid trial return delay')
+                self.events.append(marker[1])
+                print(evidence, flush=True)
             elif self.fail_active_lan and marker and marker[1] in (
                     'ARM_TRIAL_LAN_DENIED', 'ARM_TRIAL_LAN_RETURN', 'ARM_TRIAL_LAN_RESULT'):
                 name = marker[1]
@@ -549,9 +565,79 @@ class StageLog:
         sys.stdout.flush()
 
 
+BRIDGE_LABEL = 'wellboard.arm.trial'
+BRIDGE_ICC = 'com.docker.network.bridge.enable_icc'
+
+
+def guest_subnet():
+    ids = sp.check_output(['docker', 'network', 'ls', '-q', '--no-trunc'], text=True, timeout=10).split()
+    require(ids and all(re.fullmatch('[a-f0-9]{64}', ident) for ident in ids), 'invalid network inventory')
+    configs = sp.check_output(['docker', 'network', 'inspect', '--format', '{{json .IPAM.Config}}', *ids],
+                              text=True, timeout=20).splitlines()
+    require(len(configs) == len(ids), 'incomplete network inventory')
+    used = [ipaddress.ip_network(entry['Subnet'], strict=False) for line in configs
+            for entry in (json.loads(line) or []) if entry.get('Subnet') and ':' not in entry['Subnet']]
+    routes = json.loads(sp.check_output(['ip', '-j', '-4', 'route', 'show', 'table', 'all'], timeout=10))
+    used.extend(ipaddress.ip_network(route['dst'], strict=False) for route in routes
+                if route.get('dst') and route['dst'] != 'default')
+    for subnet in ipaddress.ip_network('172.31.0.0/16').subnets(new_prefix=29):
+        if not any(subnet.overlaps(other) for other in used):
+            return str(subnet)
+    raise ValueError('no free ARM guest subnet')
+
+
+@contextmanager
+def isolated_bridge_network():
+    name = 'wb-arm-swap-net-' + uuid.uuid4().hex[:12]
+    subnet = guest_subnet()
+    label = BRIDGE_LABEL + '=' + name
+
+    def owned_networks():
+        return sp.check_output(['docker', 'network', 'ls', '-q', '--no-trunc', '--filter', 'label=' + label],
+                               text=True, timeout=10).split()
+
+    def inspect(ident):
+        require(re.fullmatch('[a-f0-9]{64}', ident), 'invalid ARM network ID')
+        net, = json.loads(sp.check_output(['docker', 'network', 'inspect', ident], timeout=10))
+        require(net['Id'] == ident and net['Name'] == name and (net.get('Labels') or {}).get(BRIDGE_LABEL) == name
+                and net['Driver'] == 'bridge' and net['Scope'] == 'local' and net['Containers'] == {},
+                'ARM bridge identity or membership changed')
+        return net
+
+    require(not owned_networks(), 'ARM bridge label already in use')
+    ident = None
+    try:
+        ident = sp.check_output(['docker', 'network', 'create', '--driver', 'bridge', '--ipv6=false',
+                                 '--subnet', subnet, '--label', label, '--opt', BRIDGE_ICC + '=false', name],
+                                text=True, timeout=45).strip()
+        net = inspect(ident)
+        require(net['Internal'] is False and net['EnableIPv6'] is False and net['Options'].get(BRIDGE_ICC) == 'false'
+                and [item['Subnet'] for item in net['IPAM']['Config']] == [subnet]
+                and (Path('/sys/class/net/br-' + ident[:12]) / 'bridge').is_dir(), 'ARM bridge unavailable')
+        print('QA bridge ready:', ident[:12], flush=True)
+        yield ident
+    finally:
+        if ident is None:
+            # Docker can create the bridge before a timeout interrupts its reply.
+            found = owned_networks()
+            require(len(found) <= 1, 'ambiguous ARM network creation')
+            ident = found[0] if found else None
+        if ident is not None:
+            inspect(ident)
+            sp.run(['docker', 'network', 'rm', ident], stdout=sp.DEVNULL, check=True, timeout=25)
+            require(not owned_networks() and not Path('/sys/class/net/br-' + ident[:12]).exists(),
+                    'ARM bridge cleanup incomplete')
+            print('QA bridge removed:', ident[:12], flush=True)
+
+
 def run_guest(runtime, root, image, kill_active, internet_preflight=False, internet=False,
               installer_preflight=False, clean=False, confirm=False, watch_process=False, trial_cli=False,
-              *, fail_active_lan=False, keep_cli=False, return_installed=False, fail_vpn_exit=False, sequence=False):
+              *, fail_active_lan=False, keep_cli=False, return_installed=False, fail_vpn_exit=False, sequence=False,
+              isolated_bridge=False, delay_return_lan=False):
+    require(not delay_return_lan or (internet and trial_cli and fail_active_lan and confirm and not any((
+                kill_active, watch_process, internet_preflight, installer_preflight, clean, keep_cli,
+                return_installed, fail_vpn_exit, sequence))), 'delayed return requires the active LAN failure trial')
+    require(not isolated_bridge or internet_preflight or internet, 'isolated bridge requires WAN mode')
     require(not sequence or return_installed, 'sequence requires an installed return')
     require(not fail_vpn_exit or (watch_process and confirm and not any((internet, internet_preflight,
                 installer_preflight, clean, trial_cli, kill_active, fail_active_lan, keep_cli, return_installed))),
@@ -594,17 +680,25 @@ def run_guest(runtime, root, image, kill_active, internet_preflight=False, inter
         args[args.index('-drive'):args.index('-drive')] = [
             '-drive', 'file=/vm/rootfs,format=raw,if=none,id=bpi,readonly=on',
             '-device', 'virtio-blk-device,drive=bpi']
-    guest = pexpect.spawn('docker', args, encoding='utf-8', codec_errors='replace', timeout=90)
     trial_kill = trial_cli and kill_active
     log = StageLog(trial_kill, fail_active_lan=fail_active_lan, keep_cli=keep_cli,
-                   return_installed=return_installed, fail_vpn_exit=fail_vpn_exit)
+                   return_installed=return_installed, fail_vpn_exit=fail_vpn_exit, delay_return_lan=delay_return_lan)
     expected = expected_events(kill_active, internet_preflight, internet, installer_preflight, clean, confirm,
                                watch_process, trial_cli, fail_active_lan=fail_active_lan, keep_cli=keep_cli,
-                               return_installed=return_installed, fail_vpn_exit=fail_vpn_exit)
+                               return_installed=return_installed, fail_vpn_exit=fail_vpn_exit,
+                               delay_return_lan=delay_return_lan)
     if sequence:
         pos = expected.index('ARM_TRIAL_VERIFIED')
         expected = expected[:pos] + PRIOR_EVENTS + expected[pos:]
         log.prior = True
+    with isolated_bridge_network() if isolated_bridge else nullcontext(network) as selected:
+        args[args.index('--network') + 1] = selected
+        run_console(name, args, log, expected, internet_preflight or installer_preflight or clean, sequence)
+
+
+def run_console(name, args, log, expected, short, sequence):
+    keep_cli, return_installed = log.keep_cli, log.return_installed
+    guest = pexpect.spawn('docker', args, encoding='utf-8', codec_errors='replace', timeout=90)
     guest.logfile_read = log
     try:
         def enter_console():
@@ -615,7 +709,6 @@ def run_guest(runtime, root, image, kill_active, internet_preflight=False, inter
         enter_console()
         mount = 'mount -t ext4 -o ro,noload,nodev,nosuid,exec /dev/vda /mnt'
         guest.sendline(f'sleep 8; {mount} && sh /mnt/setup.sh; echo ARM_SWAP_RESULT:$?')
-        short = internet_preflight or installer_preflight or clean
         guest.expect(r'(?m)^ARM_SWAP_RESULT:(\d+)\r*\n', timeout=420 if short else (4800 if sequence else 2850))
         code = guest.match.group(1)
         if keep_cli:
@@ -644,7 +737,7 @@ def run_guest(runtime, root, image, kill_active, internet_preflight=False, inter
         if return_installed:
             require(return_code == '0' and log.return_result_at == len(expected),
                     f'invalid return result; rc={return_code}, markers: {log.events}')
-        require(not (trial_kill or fail_active_lan or fail_vpn_exit) or log.result_at == len(expected),
+        require(not (log.trial_kill or log.fail_active_lan or log.fail_vpn_exit) or log.result_at == len(expected),
                 'guest result before complete trial evidence')
         require(code == '0' and log.events == expected,
                 f'guest rc={code}, missing markers: {sorted(set(expected) - set(log.events))}, sequence: {log.events}')
@@ -722,6 +815,8 @@ def main():
                         help='Check permanent CLI installation and services after guest reboot')
     ap.add_argument('--return-installed', action='store_true',
                     help='After verifying the reboot in keep mode, return to Nikki in the same guest')
+    ap.add_argument('--delay-return-lan', action='store_true',
+                    help='With --fail-active-lan, delay LAN recovery until the same controller retries both paths')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--internet-preflight-only', action='store_true',
                       help='Give the disposable guest user-mode WAN for DNS and verified HTTPS; stop before APK swap')
@@ -739,7 +834,11 @@ def main():
     ap.add_argument('--confirm-helper', type=Path, help='Release-bound ARM64 recovery profile for the watcher or return checks')
     ap.add_argument('--confirm-sha', help='Expected SHA256 of the confirmation helper')
     ap.add_argument('--trial-then-keep', action='store_true', help='Verify temporary return and a new backup on the same guest before installation')
+    ap.add_argument('--isolated-bridge', action='store_true',
+                    help='Create and remove a private Docker bridge for this WAN guest')
     opts = ap.parse_args()
+    if opts.isolated_bridge and not (opts.internet or opts.internet_preflight_only):
+        ap.error('--isolated-bridge requires --internet or --internet-preflight-only')
     if opts.trial_then_keep and not opts.return_installed:
         ap.error('--trial-then-keep requires --return-installed')
     confirm = opts.confirm_helper is not None or opts.confirm_sha is not None
@@ -750,6 +849,8 @@ def main():
             opts.internet, opts.internet_preflight_only, opts.installer_preflight_only, opts.clean_install,
             opts.trial_cli, opts.return_installed, opts.watch_source_sha is not None))):
         ap.error('--fail-vpn-exit requires the offline combined swap, --watch-process-sha and a pinned helper')
+    if opts.delay_return_lan and not opts.fail_active_lan:
+        ap.error('--delay-return-lan requires --fail-active-lan')
     if opts.fail_active_lan and not (opts.internet and opts.trial_cli and confirm):
         ap.error('--fail-active-lan requires --internet, --trial-cli, --confirm-helper and --confirm-sha')
     if opts.keep_cli and not (opts.internet and opts.trial_cli and confirm):
@@ -850,6 +951,8 @@ def main():
             (kit/marker).touch()
         if opts.fail_active_lan:
             (kit/'fail-active-lan').touch()
+        if opts.delay_return_lan:
+            (kit/'delay-return-lan').touch()
         if opts.fail_vpn_exit:
             (kit/'fail-vpn-exit').touch()
         print('Preparing pinned ARM64 test binaries', flush=True)
@@ -879,7 +982,8 @@ def main():
         run_guest(runtime, root_image, image, opts.kill_active, opts.internet_preflight_only, opts.internet,
                   opts.installer_preflight_only, confirm=confirm, watch_process=watch_process, trial_cli=opts.trial_cli,
                   fail_active_lan=opts.fail_active_lan, keep_cli=opts.keep_cli, return_installed=opts.return_installed,
-                  fail_vpn_exit=opts.fail_vpn_exit, sequence=opts.trial_then_keep)
+                  fail_vpn_exit=opts.fail_vpn_exit, sequence=opts.trial_then_keep, isolated_bridge=opts.isolated_bridge,
+                  delay_return_lan=opts.delay_return_lan)
 
 
 if __name__ == '__main__':

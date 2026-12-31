@@ -62,14 +62,14 @@ func finishManualInstall(result manualTrialResult, trialErr error, wait, confirm
 	}
 	if outcome == errManualInstalled {
 		if trialErr != nil || !result.BeforeVerified || !result.TrialVerified || result.ReturnVerified || result.Error != "" {
-			return manualTrialResult{Error: "install_state_uncertain"}
+			return manualTrialResult{Error: "install_state_uncertain", SwitchFailure: switchFailure(result.BeforeVerified, trialErr)}
 		}
 		result.InstallAuthorized = true
 		return result
 	}
 	if result.BeforeVerified && outcome != errManualAwaitingProbes {
 		result.Error = "install_state_uncertain"
-		return result
+		return result.failedReturn(trialErr, "watcher")
 	}
 	result = finishManualTrial(result, trialErr, func(context.Context) error { return outcome }, confirm)
 	if result.ReturnVerified {

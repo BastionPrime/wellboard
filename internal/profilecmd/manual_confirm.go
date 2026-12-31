@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wellboard/wellboard/internal/migration"
+	"golang.org/x/sys/unix"
 )
 
 const manualConfirmCommand = "migrate-manual-confirm-return"
@@ -53,10 +54,7 @@ func ManualRecoveryCommand(args []string, out io.Writer) (int, bool) {
 	case manualConfirmCommand:
 		return manualConfirmCLI(args[1:], out, confirmManualReturn), true
 	case manualPeerCommand:
-		if runManualPeer(args[1:]) != nil {
-			return 1, true
-		}
-		return 0, true
+		return manualPeerExit(runManualPeer(args[1:]), out), true
 	default:
 		return 0, false
 	}
@@ -143,9 +141,36 @@ func confirmManualReturn(ctx context.Context, id string, gateway netip.Addr) err
 				}
 				return checkManualResumeLAN(ctx, want)
 			}
-			return checkManualPaths(ctx, want, guard, runningServices104, manualRouterInternet, func(c context.Context) error {
+			if err := guard(); err != nil {
+				return err
+			}
+			if !manualPeerFilesOK() {
+				return errManualInternet
+			}
+			ns, err := os.OpenFile(manualPeerPath, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+			if err != nil {
+				return errManualInternet
+			}
+			defer ns.Close()
+			peer, err := readManualReturnPeer(ctx, gateway, ns)
+			if err != nil {
+				return errManualInternet
+			}
+			stable := func() error {
+				if err := guard(); err != nil {
+					return err
+				}
+				current, err := readManualReturnPeer(ctx, gateway, ns)
+				if err != nil || current != peer {
+					return errSetupConflict
+				}
+				return nil
+			}
+			return checkRestoredPaths(ctx, want, stable, func() (migration.ServicePIDs104, error) {
+				return runningServicesContext104(ctx)
+			}, manualRouterInternet, func(c context.Context) error {
 				return probeManualPeer(c, gateway)
-			})
+			}, 5*time.Second)
 		})
 		closed = err == nil
 		return err

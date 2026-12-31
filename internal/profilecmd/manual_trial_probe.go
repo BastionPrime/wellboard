@@ -48,12 +48,12 @@ func runManualTrialProbe(parent context.Context, limit time.Duration, guard func
 	}
 	before, err := verify()
 	if err != nil {
-		return err
+		return atSwitchStep("probe_before", err)
 	}
 	probeErr := probe(ctx)
 	after, err := verify()
 	if err == nil && after != before {
 		err = errSetupConflict
 	}
-	return errors.Join(probeErr, err)
+	return errors.Join(probeErr, atSwitchStep("probe_after", err))
 }

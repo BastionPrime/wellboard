@@ -43,53 +43,53 @@ type trialStart struct {
 
 func (s trialStart) run() error {
 	if err := s.guard(); err != nil {
-		return err
+		return atSwitchStep("start_guard", err)
 	}
 	var expected string
 	authorize := func() error {
 		if err := s.stopped(); err != nil {
-			return err
+			return atSwitchStep("start_authorize", err)
 		}
 		sha, err := s.identity(false)
 		if err != nil {
-			return err
+			return atSwitchStep("start_authorize", err)
 		}
 		if len(sha) != 64 || expected != "" {
-			return errSetupConflict
+			return atSwitchStep("start_authorize", errSetupConflict)
 		}
 		expected = sha
-		return s.guard()
+		return atSwitchStep("start_guard", s.guard())
 	}
 	if err := s.launch(authorize); err != nil {
-		return err
+		return atSwitchStep("start_command", err)
 	}
 	if expected == "" {
-		return errSetupConflict
+		return atSwitchStep("start_authorize", errSetupConflict)
 	}
 	if err := s.guard(); err != nil {
-		return err
+		return atSwitchStep("start_guard", err)
 	}
 	actual, err := s.runtime()
 	if err != nil {
-		return err
+		return atSwitchStep("start_runtime", err)
 	}
 	if actual.revision != 1 || actual.digest != expected {
-		return errSetupConflict
+		return atSwitchStep("start_manifest", errSetupConflict)
 	}
 	sha, err := s.identity(true)
 	if err != nil {
-		return err
+		return atSwitchStep("start_profile", err)
 	}
 	if sha != expected {
-		return errSetupConflict
+		return atSwitchStep("start_profile", errSetupConflict)
 	}
 	if err := s.active(); err != nil {
-		return err
+		return atSwitchStep("start_uci", err)
 	}
 	if err := s.guard(); err != nil {
-		return err
+		return atSwitchStep("start_guard", err)
 	}
-	return s.handoff()
+	return atSwitchStep("start_handoff", s.handoff())
 }
 
 var trialStageName = regexp.MustCompile(`^trial\.[a-zA-Z0-9]{6}$`)

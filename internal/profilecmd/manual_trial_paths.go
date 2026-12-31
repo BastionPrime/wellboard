@@ -62,9 +62,9 @@ func checkTrialActivePaths(ctx context.Context, inspect func(context.Context) (s
 	}
 	plan, err := inspect(ctx)
 	if err != nil || plan == "" {
-		return errManualNetwork
+		return atSwitchStep("plan_before", errManualNetwork)
 	}
-	for _, probe := range []func(context.Context) error{router, lan} {
+	for i, probe := range []func(context.Context) error{router, lan} {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -72,11 +72,11 @@ func checkTrialActivePaths(ctx context.Context, inspect func(context.Context) (s
 		failed := probe(window) != nil || window.Err() != nil
 		cancel()
 		if failed {
-			return errManualInternet
+			return failedPath(i)
 		}
 	}
 	if after, err := inspect(ctx); err != nil || after != plan {
-		return errManualNetwork
+		return atSwitchStep("plan_after", errManualNetwork)
 	}
 	return ctx.Err()
 }

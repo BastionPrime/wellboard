@@ -149,7 +149,7 @@ func runWatchedSwitch(ctx context.Context, input migration.ManualInstallInput, b
 	}
 	watch, err := startManualWatchFor(input.ID, keep != nil)
 	if err != nil {
-		return nil, err
+		return nil, atSwitchStep("watch_start", err)
 	}
 	defer watch.Close()
 	ready := func(id string) error {

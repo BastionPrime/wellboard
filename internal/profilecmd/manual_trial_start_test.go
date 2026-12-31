@@ -73,6 +73,15 @@ func TestManualTrialStart(t *testing.T) {
 				},
 			}
 			err := s.run()
+			wantStep := map[string]string{
+				"unarmed": "start_guard", "lost-before": "start_guard", "lost-after": "start_guard", "lost-final": "start_guard",
+				"busy": "start_authorize", "prepared": "start_authorize", "no-auth": "start_authorize", "crash": "start_command",
+				"commit": "start_profile", "changed-profile": "start_profile", "other-manifest": "start_manifest",
+				"revision": "start_manifest", "uci": "start_uci", "no-manager": "start_runtime",
+			}[mode]
+			if got := switchFailure(true, err); got != wantStep {
+				t.Errorf("start failure %q, want %q", got, wantStep)
+			}
 			want := 1
 			switch mode {
 			case "unarmed", "lost-before", "busy", "prepared", "no-auth":

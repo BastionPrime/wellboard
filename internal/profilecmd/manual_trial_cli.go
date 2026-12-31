@@ -25,6 +25,8 @@ type manualTrialResult struct {
 	TrialVerified     bool   `json:"trial_verified"`
 	ReturnVerified    bool   `json:"return_verified"`
 	InstallAuthorized bool   `json:"install_authorized"`
+	SwitchFailure     string `json:"switch_failure,omitempty"`
+	ReturnFailure     string `json:"return_failure,omitempty"`
 	reason            string
 }
 
@@ -167,11 +169,12 @@ func finishManualTrial(result manualTrialResult, trialErr error, wait, confirm f
 		default:
 			result.Error = "preflight_failed"
 		}
+		result.SwitchFailure = switchFailure(false, trialErr)
 		return result
 	}
 	if watchErr != errManualAwaitingProbes {
 		result.Error = "return_unverified"
-		return result
+		return result.failedReturn(trialErr, "watcher")
 	}
 	check, stop := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer stop()
@@ -186,6 +189,9 @@ func finishManualTrial(result manualTrialResult, trialErr error, wait, confirm f
 	default:
 		result.ReturnVerified = true
 		if !result.TrialVerified || trialErr != errManualRollbackPending {
+			if failureSite(trialErr) != "" {
+				result.SwitchFailure = switchFailure(true, trialErr)
+			}
 			result.Error = "trial_unverified"
 			if errors.Is(trialErr, errManualInternet) {
 				result.Error = "trial_connectivity_unverified"
@@ -195,6 +201,7 @@ func finishManualTrial(result manualTrialResult, trialErr error, wait, confirm f
 				result.reason = "nikki_cache_only"
 			}
 		}
+		return result
 	}
-	return result
+	return result.failedReturn(trialErr, returnFailure(err))
 }

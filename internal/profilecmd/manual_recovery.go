@@ -102,6 +102,39 @@ func manualPreflightCode(err error) string {
 	}
 }
 
+func manualInstallFailure(err error) (code, reason string) {
+	switch {
+	case errors.Is(err, errManualBusy):
+		return "busy", ""
+	case errors.Is(err, migration.ErrManualRefreshInterrupted):
+		return "backup_refresh_incomplete", ""
+	case errors.Is(err, migration.ErrRollbackExists):
+		return "recovery_pending", ""
+	case errors.Is(err, migration.ErrAPKSolver):
+		return "apk_unsupported", ""
+	case errors.Is(err, migration.ErrAPKKit):
+		return "invalid_package_kit", ""
+	case errors.Is(err, migration.ErrNikkiRules104):
+		return "invalid_import_routes", ""
+	case errors.Is(err, migration.ErrNikkiSources104):
+		return "invalid_import_sources", ""
+	case errors.Is(err, errManualNetwork):
+		return "network_unavailable_or_changed", ""
+	case errors.Is(err, migration.ErrUpgradeSpace104):
+		return "backup_space_unavailable", ""
+	case errors.Is(err, migration.ErrManualStopArchive):
+		return "archive_unverified", ""
+	case errors.Is(err, migration.ErrManualUCIChanged):
+		return "backup_source_changed", "uci_changed"
+	case errors.Is(err, migration.ErrManualCacheChanged):
+		return "backup_source_changed", "nikki_cache_only"
+	case errors.Is(err, migration.ErrManualTreeChanged):
+		return "backup_source_changed", "data_changed"
+	default:
+		return "invalid_install_inventory", ""
+	}
+}
+
 func manualBackup(expected string) (migration.ManualBackupReport, error) {
 	var report migration.ManualBackupReport
 	if os.Getuid() != 0 || os.Geteuid() != 0 {

@@ -97,6 +97,16 @@ func TestManualTrialProbe(t *testing.T) {
 			if !errors.Is(err, tc.want) || calls != tc.calls {
 				t.Fatalf("got %v with %d calls; want %v with %d", err, calls, tc.want, tc.calls)
 			}
+			switch tc.name {
+			case "pre guard", "runtime SHA mismatch", "guard lost during first runtime":
+				if switchFailure(true, err) != "probe_before" {
+					t.Fatal("missing first runtime check failure")
+				}
+			case "post guard", "core replaced", "manager replaced", "manifest changed", "guard lost during second runtime":
+				if switchFailure(true, err) != "probe_after" {
+					t.Fatal("missing second runtime check failure")
+				}
+			}
 			var wantOrder []string
 			switch tc.name {
 			case "stable", "probe error", "guard lost during second runtime":

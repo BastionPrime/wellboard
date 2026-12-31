@@ -43,7 +43,7 @@ def transcript(kill=False, online=True):
 class TestGuest(unittest.TestCase):
     def exercise(self, lines, *, status='0', online=True, kill=False, preflight=False, installer=False,
                  clean=False, confirm=False, watch_process=False, trial_cli=False, fail_active_lan=False,
-                 result_at=None, fail_vpn_exit=False):
+                 result_at=None, fail_vpn_exit=False, isolated_bridge=False, delay_return_lan=False):
         with patch.object(swap.pexpect, 'spawn') as spawn, \
                 patch.object(swap.sp, 'check_output', return_value=''), \
                 patch.object(swap.sp, 'run') as command, contextlib.redirect_stdout(io.StringIO()):
@@ -60,10 +60,12 @@ class TestGuest(unittest.TestCase):
 
             guest.sendline.side_effect = console
             swap.run_guest('/runtime', '/os', '/kit', kill, preflight, online, installer, clean, confirm,
-                           watch_process, trial_cli, fail_active_lan=fail_active_lan, fail_vpn_exit=fail_vpn_exit)
+                           watch_process, trial_cli, fail_active_lan=fail_active_lan, fail_vpn_exit=fail_vpn_exit,
+                           isolated_bridge=isolated_bridge, delay_return_lan=delay_return_lan)
             command.assert_not_called()
             guest.close.assert_called_once_with(force=True)
-            args = spawn.call_args.args[1]
+            executable, args = spawn.call_args.args
+            self.assertEqual((executable, args[0]), ('docker', 'run'))
             self.assertIn('--read-only', args)
             self.assertIn('-no-reboot', args)
             self.assertIn('--cap-drop=ALL', args)
@@ -157,6 +159,50 @@ class TestGuest(unittest.TestCase):
                 self.exercise(transcript(kill, False), kill=kill)
             with self.assertRaises(ValueError):
                 self.exercise(transcript(kill), kill=not kill)
+
+    def test_isolated_bridge_cli_requires_wan_before_io(self):
+        base = ['swap', '/work', '--isolated-bridge']
+        for extra in ([], ['--installer-preflight-only'], ['--clean-install']):
+            with self.subTest(extra=extra), patch.object(sys, 'argv', base + extra), \
+                    patch.object(swap.Path, 'cwd') as cwd, patch.object(swap, 'verify') as verify, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                swap.main()
+            self.assertEqual(exc.exception.code, 2)
+            cwd.assert_not_called()
+            verify.assert_not_called()
+
+    def test_isolated_bridge_cli_accepts_both_wan_modes(self):
+        root = Path(swap.__file__).parents[2]
+        for mode in ('--internet', '--internet-preflight-only'):
+            with self.subTest(mode=mode), patch.object(sys, 'argv', ['swap', '/work', '--isolated-bridge', mode]), \
+                    patch.object(swap.Path, 'cwd', return_value=root), patch.object(swap.Path, 'is_dir', return_value=True), \
+                    patch.object(swap.Path, 'resolve', autospec=True, side_effect=lambda path: path), \
+                    patch.object(swap, 'verify', side_effect=ValueError('accepted')) as verify, \
+                    self.assertRaisesRegex(ValueError, 'accepted'):
+                swap.main()
+            verify.assert_called_once_with(Path('/work/arm188/runtime/qemu'), swap.QEMU_SHA)
+
+    def test_isolated_bridge_uses_full_network_id(self):
+        network_id = 'b'*64
+        with patch.object(swap, 'isolated_bridge_network') as network:
+            network.return_value.__enter__.return_value = network_id
+            args = self.exercise(transcript(), online=True, isolated_bridge=True)
+        network.assert_called_once_with()
+        self.assertEqual(args.count('--network'), 1)
+        self.assertEqual(args[args.index('--network')+1], network_id)
+
+    def test_isolated_bridge_exits_on_spawn_failure(self):
+        error = RuntimeError('spawn failed')
+        with patch.object(swap, 'isolated_bridge_network') as network, \
+                patch.object(swap.sp, 'check_output', return_value=''), patch.object(swap.sp, 'run'), \
+                patch.object(swap.pexpect, 'spawn', side_effect=error) as spawn, \
+                self.assertRaisesRegex(RuntimeError, 'spawn failed'):
+            network.return_value.__enter__.return_value = 'b'*64
+            swap.run_guest('/runtime', '/os', '/kit', False, internet=True, isolated_bridge=True)
+        spawn.assert_called_once()
+        exit_context = network.return_value.__exit__
+        exit_context.assert_called_once()
+        self.assertEqual(exit_context.call_args.args[:2], (RuntimeError, error))
 
     def test_installer_preflight_is_offline_and_cannot_start_a_swap(self):
         paths = ['ARM_RECOVERED_ROUTER_OK', 'ARM_RECOVERED_LAN_OK']
@@ -267,10 +313,11 @@ class TestGuest(unittest.TestCase):
                 for root in (live, staged):
                     (root/name).parent.mkdir(exist_ok=True, parents=True)
                     (root/name).write_text(name if root == live else 'old')
-            self.assertEqual(len(set(swap.WATCH_PROCESS_SOURCES)), 29)
+            self.assertEqual(len(set(swap.WATCH_PROCESS_SOURCES)), 33)
             for name in ('preflight', 'return', 'return_data'):
                 self.assertIn(f'internal/migration/manual_{name}.go', swap.WATCH_PROCESS_SOURCES)
-            self.assertIn('internal/profilecmd/manual_trial_stop.go', swap.WATCH_PROCESS_SOURCES)
+            for name in ('trial_stop', 'trial_start', 'trial_probe', 'recovery', 'switch_diagnostic'):
+                self.assertIn(f'internal/profilecmd/manual_{name}.go', swap.WATCH_PROCESS_SOURCES)
             sha, _ = swap.watch_process_digest(live)
             for name in swap.WATCH_PROCESS_SOURCES:
                 (live/name).write_text('changed')
@@ -585,6 +632,115 @@ class TestGuest(unittest.TestCase):
                 patch.object(swap.Path, 'cwd', side_effect=ValueError('arguments accepted')), \
                 self.assertRaisesRegex(ValueError, 'arguments accepted'):
             swap.main()
+
+    def test_delayed_lan_return_requires_complete_ordered_evidence(self):
+        events = self.trial_lan_failure_transcript()
+        events.insert(6, 'ARM_TRIAL_RETURN_DELAY router=3 lan=0 rejected=7 seconds=14 checking=1')
+        opts = dict(confirm=True, trial_cli=True, fail_active_lan=True, delay_return_lan=True)
+        self.exercise(events, **opts)
+        for i, line in enumerate(events):
+            variants = [('missing', events[:i] + events[i+1:]),
+                        ('duplicate', events[:i] + [line] + events[i:])]
+            if i + 1 < len(events):
+                variants.append(('swapped', events[:i] + events[i:i+2][::-1] + events[i+2:]))
+            for change, wrong in variants:
+                with self.subTest(line=line, change=change), self.assertRaises(ValueError):
+                    self.exercise(wrong, **opts)
+        for i, old, new in ((5, 'delivered=3', 'delivered=2'), (5, 'escaped=0', 'escaped=1'),
+                            (7, 'rejected=0', 'rejected=1'),
+                            (8, 'return_verified=true', 'return_verified=false'),
+                            (8, 'install_authorized=false', 'install_authorized=true')):
+            with self.subTest(value=new), self.assertRaises(ValueError):
+                self.exercise(events[:i] + [events[i].replace(old, new)] + events[i+1:], **opts)
+        with self.assertRaisesRegex(ValueError, 'guest result before complete trial evidence'):
+            self.exercise(events, result_at=len(events)-1, **opts)
+        with self.assertRaisesRegex(ValueError, 'duplicate guest result'):
+            self.exercise(events + ['ARM_SWAP_RESULT:0'], **opts)
+        with self.assertRaisesRegex(ValueError, 'guest rc=1'):
+            self.exercise(events, status='1', **opts)
+
+    def test_delayed_lan_return_checks_exact_marker_and_bounds(self):
+        events = self.trial_lan_failure_transcript()
+        opts = dict(confirm=True, trial_cli=True, fail_active_lan=True, delay_return_lan=True)
+        line = 'ARM_TRIAL_RETURN_DELAY router=3 lan=0 rejected=7 seconds=14 checking=1'
+        for router, rejected, seconds in (('2', '99999', '13'), ('99999', '3', '179'),
+                                          ('00002', '00003', '99'), ('3', '7', '100')):
+            marker = f'ARM_TRIAL_RETURN_DELAY router={router} lan=0 rejected={rejected} seconds={seconds} checking=1'
+            with self.subTest(marker=marker):
+                self.exercise(events[:6] + [marker] + events[6:], **opts)
+        for old, values in (
+                ('router=3', ('router=1', 'router=00001', 'router=100000', 'router=+3', 'router=-3', 'router=\u0663')),
+                ('rejected=7', ('rejected=2', 'rejected=00002', 'rejected=100000', 'rejected=+7', 'rejected=-7',
+                                'rejected=\u0667')),
+                ('seconds=14', ('seconds=12', 'seconds=180', 'seconds=014', 'seconds=+14', 'seconds=-14',
+                                'seconds=\u0661\u0664')),
+                ('lan=0', ('lan=1', 'lan=00')), ('checking=1', ('checking=0', 'checking=01'))):
+            for new in values:
+                with self.subTest(value=new), self.assertRaises(ValueError):
+                    self.exercise(events[:6] + [line.replace(old, new)] + events[6:], **opts)
+        for wrong in (' ' + line, line + ' ', 'trial.go:10: ' + line, line + ' extra=1',
+                      line.replace(' ', '\r ', 1), line.replace(' ', '  ', 1), line.rsplit(' ', 1)[0],
+                      line.split()[0], line.replace('lan=0 rejected=7', 'rejected=7 lan=0')):
+            with self.subTest(malformed=wrong), self.assertRaises(ValueError):
+                self.exercise(events[:6] + [wrong] + events[6:], **opts)
+
+    def test_return_delay_marker_is_rejected_in_other_modes(self):
+        marker = 'ARM_TRIAL_RETURN_DELAY router=3 lan=0 rejected=7 seconds=14 checking=1'
+        trial = ['ARM_SWAP_LEGACY_READY', 'ARM_TRIAL_PREPARED', 'ARM_TRIAL_CONSENT_REFUSED',
+                 'ARM_TRIAL_BLOCKED router=3 lan=0 rejected=7', 'ARM_TRIAL_UNTOUCHED',
+                 'ARM_TRIAL_VERIFIED router=9 forwarded=6 delivered=3 direct=3 rejected=0',
+                 'ARM_SWAP_RECOVERED', 'ARM_SWAP_CLOSED', 'ARM_SWAP_PASS']
+        for events, i, opts in (
+                (self.trial_lan_failure_transcript(), 6, dict(confirm=True, trial_cli=True, fail_active_lan=True)),
+                (self.trial_kill_transcript(), 8, dict(confirm=True, trial_cli=True, kill=True)),
+                (trial, 6, dict(confirm=True, trial_cli=True)),
+                (transcript(), 6, {}),
+                (transcript(online=False), 6, dict(online=False))):
+            with self.subTest(options=opts):
+                self.exercise(events, **opts)
+                with self.assertRaises(ValueError):
+                    self.exercise(events[:i] + [marker] + events[i:], **opts)
+
+    def test_delayed_lan_return_rejects_incompatible_guest_modes_before_spawn(self):
+        opts = dict(kill_active=False, internet=True, confirm=True, trial_cli=True,
+                    fail_active_lan=True, delay_return_lan=True)
+        for invalid in ({'fail_active_lan': False}, {'internet': False}, {'confirm': False}, {'trial_cli': False},
+                        {'kill_active': True}, {'watch_process': True}, {'internet_preflight': True},
+                        {'installer_preflight': True}, {'clean': True}, {'keep_cli': True},
+                        {'return_installed': True}, {'fail_vpn_exit': True}, {'sequence': True}):
+            with self.subTest(options=invalid), patch.object(swap.pexpect, 'spawn') as spawn:
+                with self.assertRaises(ValueError):
+                    swap.run_guest('/runtime', '/os', '/kit', **(opts | invalid))
+                spawn.assert_not_called()
+
+    def test_delayed_lan_return_cli_requires_full_active_lan_failure_mode(self):
+        wan = ['--internet']
+        trial = ['--trial-cli']
+        failure = ['--fail-active-lan']
+        helper = ['--confirm-helper', '/tmp/profile']
+        digest = ['--confirm-sha', 'a'*64]
+        required = (wan, trial, failure, helper, digest)
+        valid = wan + trial + failure + helper + digest
+        incomplete = [[arg for part in required if part != omitted for arg in part] for omitted in required]
+        for extra in ([], *incomplete,
+                      wan + trial + failure + ['--confirm-helper', 'relative'] + digest,
+                      wan + trial + failure + helper + ['--confirm-sha', 'a'*63],
+                      *(valid + flags for flags in (
+                          ['--kill-active'], ['--keep-cli'], ['--return-installed'], ['--trial-then-keep'],
+                          ['--fail-vpn-exit'], ['--watch-source-sha', 'b'*64], ['--watch-process-sha', 'b'*64],
+                          ['--internet-preflight-only'], ['--installer-preflight-only'], ['--clean-install']))):
+            args = ['swap', '/tmp', '--delay-return-lan', *extra]
+            with self.subTest(extra=extra), patch.object(swap.sys, 'argv', args), \
+                    patch.object(swap.Path, 'cwd', side_effect=AssertionError('unexpected workspace access')), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                swap.main()
+            self.assertEqual(exc.exception.code, 2)
+        for extra in (valid, valid + ['--isolated-bridge']):
+            args = ['swap', '/tmp', '--delay-return-lan', *extra]
+            with self.subTest(extra=extra), patch.object(swap.sys, 'argv', args), \
+                    patch.object(swap.Path, 'cwd', side_effect=ValueError('arguments accepted')), \
+                    self.assertRaisesRegex(ValueError, 'arguments accepted'):
+                swap.main()
 
     def test_keep_cli_reboots_once_and_requires_both_ordered_phases(self):
         first = ['ARM_SWAP_LEGACY_READY', 'ARM_TRIAL_PREPARED', 'ARM_TRIAL_CONSENT_REFUSED',
