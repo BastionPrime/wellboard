@@ -114,9 +114,9 @@ func verifiedTrialSources(dir string, tree manualTree, profileDigest string) (ma
 	return pins, true
 }
 
-// Only the first manager bootstrap can add files to a sealed trial. Keep them
-// intact on rollback, including a profile object written before the journal.
-func beforeTrialBootstrap(dir string, tree manualTree) (manualTree, bool) {
+// Reconstruct the sealed input in memory. Keep the manager's first profile,
+// journal and any validated subscription identity intact on rollback.
+func beforeTrialBootstrap(root, dir string, tree manualTree) (manualTree, bool) {
 	read := func(name string, limit int64) ([]byte, bool) {
 		item := tree["wellboard/"+name]
 		if item.Mode != 0600 || item.Size <= 0 || item.Size > limit {
@@ -182,6 +182,12 @@ func beforeTrialBootstrap(dir string, tree manualTree) (manualTree, bool) {
 		return nil, false
 	}
 	delete(original, "wellboard/"+journal)
+	if item, exists := tree["wellboard/hwid"]; exists {
+		if !scheduledTrialHWID(root, dir, profile, item) {
+			return nil, false
+		}
+		delete(original, "wellboard/hwid")
+	}
 	return original, true
 }
 
@@ -306,7 +312,7 @@ func verifyPublishedTrial(root, keyDir, pin string, running bool, coreSHA *strin
 	original := live
 	if running {
 		var ok bool
-		original, ok = beforeTrialBootstrap(filepath.Join(root, "etc/wellboard"), live)
+		original, ok = beforeTrialBootstrap(root, filepath.Join(root, "etc/wellboard"), live)
 		if !ok {
 			return ErrManualTreeChanged
 		}
@@ -384,13 +390,16 @@ func exchangeManualTrial(root, keyDir, pin string, publish bool, guard func() er
 			return err == nil && hmac.Equal(tag, want)
 		}
 		matches := func(dir string, tree manualTree) bool {
+			if publish {
+				return authentic(tree)
+			}
+			if !matchTrialReturnIdentity(dir, keyDir, pin, tree) {
+				return false
+			}
 			if authentic(tree) {
 				return true
 			}
-			if publish {
-				return false
-			}
-			original, ok := beforeTrialBootstrap(dir, tree)
+			original, ok := beforeTrialBootstrap(root, dir, tree)
 			return ok && authentic(original)
 		}
 		switch {

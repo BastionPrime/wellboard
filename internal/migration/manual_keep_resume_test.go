@@ -7,13 +7,21 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wellboard/wellboard/internal/model"
 )
 
 // Model the handoff guard having reverted the startup decision before the
 // watcher removed the live links. The operator has enabled the same profile.
 func interruptedKeepFixture(t *testing.T) (root, control, key, sha string, input ManualInstallInput) {
 	t.Helper()
-	root, control, id, key, sha := keepReturnWithLinks(t, map[string]string{"S99nikki": "../init.d/nikki", "K10nikki": "../init.d/nikki"})
+	return interruptedKeepProfile(t, nil)
+}
+
+func interruptedKeepProfile(t *testing.T, prepare func(string, *model.Profile)) (root, control, key, sha string, input ManualInstallInput) {
+	t.Helper()
+	links := map[string]string{"S99nikki": "../init.d/nikki", "K10nikki": "../init.d/nikki"}
+	root, control, id, key, sha := keepReturnWithProfile(t, links, prepare)
 	j, err := readManualJournal(key)
 	manualUCIMust(t, err)
 	input = ManualInstallInput{ID: id, Backup: j.Backup, ProgramSHA: j.ProgramSHA, ControllerSHA: j.ControllerSHA, Kit: j.Kit, Candidate: j.Candidate}
@@ -88,7 +96,7 @@ func TestResumeKeepAndReturn(t *testing.T) {
 	manualUCIMust(t, err)
 	j, err := readManualJournal(key)
 	manualUCIMust(t, err)
-	if _, err := readKeepApproval(proof, rec, j.Pin, strings.Repeat("f", 64), false); err == nil {
+	if _, err := readKeepApproval(proof, rec, j.Pin, strings.Repeat("f", 64), "", false); err == nil {
 		t.Fatal("approved different core")
 	}
 	w, err := beginManualInstalledReturn(root, control, input.ID, keepBootOK, sha, keepReturnVerifyFixture, sync104)

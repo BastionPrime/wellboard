@@ -17,10 +17,11 @@ const resumeKeepProduct = "wellboard-manual-resume-install-v1"
 // startup inhibitor or infer approval from the existence of rc.d anchors.
 type resumeKeepDecision struct {
 	Journal, Pin, Core string
+	HWID               string `json:",omitempty"`
 }
 
 func (d resumeKeepDecision) validRecord(_ string, product string) bool {
-	return product == resumeKeepProduct && validReceiptHash(d.Journal) && validReceiptHash(d.Pin) && validReceiptHash(d.Core)
+	return product == resumeKeepProduct && validReceiptHash(d.Journal) && validReceiptHash(d.Pin) && validReceiptHash(d.Core) && (d.HWID == "" || validReceiptHash(d.HWID))
 }
 
 func manualKeepJournal(root, control, id, key string) (manualJournal, error) {
@@ -56,7 +57,7 @@ func sameKeepApproval(f *os.File, want string) bool {
 	return err == nil && got == want
 }
 
-func readKeepApproval(f *os.File, rec manualActive, pin, sha string, resumedOnly bool) (string, error) {
+func readKeepApproval(f *os.File, rec manualActive, pin, sha, identity string, resumedOnly bool) (string, error) {
 	if f == nil || filepath.Dir(f.Name()) != rec.KeyDir || !keepSameFile(f, f.Name()) {
 		return "", ErrSnapshot
 	}
@@ -66,7 +67,7 @@ func readKeepApproval(f *os.File, rec manualActive, pin, sha string, resumedOnly
 	}
 	if _, e := manualKeepReturnApproval(f); e != nil || resumedOnly {
 		got, err := readManualRecord[resumeKeepDecision](rec.KeyDir, resumeKeepProduct, filepath.Base(f.Name()))
-		if err != nil || got != (resumeKeepDecision{Journal: rec.Journal, Pin: pin, Core: sha}) {
+		if err != nil || got.Journal != rec.Journal || got.Pin != pin || got.Core != sha || (got.HWID != "" && got.HWID != identity) {
 			return "", ErrSnapshot
 		}
 	}
@@ -168,6 +169,10 @@ func resumeManualInstall(root, control string, input ManualInstallInput, liveSHA
 		}
 		anchors[name] = a
 	}
+	identity, err := pinTrialHWID(filepath.Join(etc, "wellboard"))
+	if err != nil {
+		return err
+	}
 	approval := filepath.Join(key, ManualApproval)
 	var proof *os.File
 	var digest string
@@ -182,7 +187,7 @@ func resumeManualInstall(root, control string, input ManualInstallInput, liveSHA
 		if err != nil {
 			return err
 		}
-		digest, err = readKeepApproval(proof, rec, j.Pin, liveSHA, true)
+		digest, err = readKeepApproval(proof, rec, j.Pin, liveSHA, identity.digest, true)
 		return err
 	}
 	if !keepMissing(approval) {
@@ -192,6 +197,9 @@ func resumeManualInstall(root, control string, input ManualInstallInput, liveSHA
 	}
 	// Use the reverse return order. Only the last link can start the daemons.
 	state := func() (int, error) {
+		if !identity.valid() {
+			return 0, ErrManualTreeChanged
+		}
 		if !keepBootSameDir(ctl, true) || !keepSameFile(mark, mark.Name()) || !pins.valid() || !refreshMarker(filepath.Join(control, "prepared"), input.ID) || !keepMissing(filepath.Join(control, "retired-"+input.ID)) {
 			return 0, ErrSnapshot
 		}
@@ -289,7 +297,7 @@ func resumeManualInstall(root, control string, input ManualInstallInput, liveSHA
 		}
 	}()
 	if proof == nil {
-		decision := resumeKeepDecision{Journal: rec.Journal, Pin: j.Pin, Core: liveSHA}
+		decision := resumeKeepDecision{Journal: rec.Journal, Pin: j.Pin, Core: liveSHA, HWID: identity.digest}
 		if err := writeManualRecord(key, decision, resumeKeepProduct, ManualApproval, syncDir, func() error { return guard(0) }); err != nil {
 			return err
 		}

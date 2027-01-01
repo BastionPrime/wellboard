@@ -19,6 +19,11 @@ func keepReturnFixture(t *testing.T) (root, control, id, key, sha string) {
 
 func keepReturnWithLinks(t *testing.T, links map[string]string) (root, control, id, key, sha string) {
 	t.Helper()
+	return keepReturnWithProfile(t, links, nil)
+}
+
+func keepReturnWithProfile(t *testing.T, links map[string]string, prepare func(string, *model.Profile)) (root, control, id, key, sha string) {
+	t.Helper()
 	root, control, id, key, j := manualConfirmFixture(t, "")
 	j.Candidate = filepath.Join(filepath.Dir(control), "candidate")
 	manualUCIMust(t, os.Mkdir(j.Candidate, 0700))
@@ -40,6 +45,9 @@ func keepReturnWithLinks(t *testing.T, links map[string]string) (root, control, 
 		manualUCIMust(t, os.MkdirAll(dir, 0700))
 	}
 	p := model.Profile{ID: "initial", SchemaVersion: 1, Revision: 1, DefaultAction: model.RouteAction{Kind: "DIRECT"}}
+	if prepare != nil {
+		prepare(source, &p)
+	}
 	raw, err := json.Marshal(p)
 	manualUCIMust(t, err)
 	var fields map[string]json.RawMessage

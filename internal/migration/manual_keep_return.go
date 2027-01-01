@@ -191,7 +191,11 @@ func beginManualInstalledReturn(root, control, id string, check func() error, li
 	if err != nil {
 		return nil, err
 	}
-	proofBytes, err := readKeepApproval(proof, rec, j.Pin, liveSHA, false)
+	identity, err := pinTrialHWID(filepath.Join(etc, "wellboard"))
+	if err != nil {
+		return nil, err
+	}
+	proofBytes, err := readKeepApproval(proof, rec, j.Pin, liveSHA, identity.digest, false)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +211,7 @@ func beginManualInstalledReturn(root, control, id string, check func() error, li
 			!keepSameFile(mark, filepath.Join(control, marker)) || !keepSameFile(proof, filepath.Join(key, approval)) {
 			return 0, ErrSnapshot
 		}
-		if !sameKeepApproval(proof, proofBytes) {
+		if !sameKeepApproval(proof, proofBytes) || !identity.valid() {
 			return 0, ErrSnapshot
 		}
 		if cur, err := readManualMarker(control, marker); err != nil || cur != rec {

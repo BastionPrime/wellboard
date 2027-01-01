@@ -290,12 +290,19 @@ func ManualInstalledSHA(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	identity, err := pinTrialHWID("/etc/wellboard")
+	if err != nil {
+		return "", err
+	}
 	var sha string
 	if err := verifyRunningTrial("/", key, j.Pin, &sha); err != nil {
 		return "", err
 	}
-	if _, err := readKeepApproval(f, rec, j.Pin, sha, false); err != nil {
+	if _, err := readKeepApproval(f, rec, j.Pin, sha, identity.digest, false); err != nil {
 		return "", err
+	}
+	if !identity.valid() {
+		return "", ErrManualTreeChanged
 	}
 	return sha, CheckTrialUCI(false)
 }
