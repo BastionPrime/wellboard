@@ -37,7 +37,16 @@ func parseManualTrial(args []string) (migration.ManualInstallInput, netip.Addr, 
 func parseManualSwitch(args []string, consent string) (migration.ManualInstallInput, netip.Addr, bool) {
 	var input migration.ManualInstallInput
 	var zero netip.Addr
-	if len(args) != 8 || !validWatchID(args[0]) || args[7] != consent+args[0] {
+	if len(args) != 8 || args[7] != consent+args[0] {
+		return input, zero, false
+	}
+	return parseManualSwitchFields(args[:7])
+}
+
+func parseManualSwitchFields(args []string) (migration.ManualInstallInput, netip.Addr, bool) {
+	var input migration.ManualInstallInput
+	var zero netip.Addr
+	if len(args) != 7 || !validWatchID(args[0]) {
 		return input, zero, false
 	}
 	gateway, err := netip.ParseAddr(args[6])

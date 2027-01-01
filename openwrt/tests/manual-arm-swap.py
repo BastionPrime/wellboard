@@ -87,9 +87,9 @@ WATCH_PROCESS_BASE = ('internal/migration/manual_starting.go', 'internal/profile
                       'internal/profilecmd/manual_stop_test.go')
 WATCH_PROCESS_EXTRA = tuple(f'internal/migration/manual_{name}.go' for name in (
     'active', 'backup', 'bind', 'restored', 'stopping', 'keep', 'keep_boot', 'keep_return', 'journal_check',
-    'preflight', 'return', 'return_data')) + tuple(
+    'preflight', 'return', 'return_data', 'keep_resume')) + tuple(
     f'internal/profilecmd/manual_{name}.go' for name in (
-        'keep', 'keep_start', 'keep_rpc', 'keep_return', 'trial_paths', 'peer', 'connectivity', 'confirm',
+        'keep', 'keep_start', 'keep_rpc', 'keep_return', 'keep_resume', 'trial_paths', 'peer', 'connectivity', 'confirm',
         'trial_stop', 'trial_cli', 'trial_start', 'trial_probe', 'recovery', 'switch_diagnostic'))
 WATCH_PROCESS_SOURCES = WATCH_PROCESS_BASE + WATCH_PROCESS_EXTRA
 KEEP_BOOT_EVENTS = ['ARM_KEEP_REBOOTED', 'ARM_KEEP_SERVICES_OK', 'ARM_KEEP_ROUTER_OK',

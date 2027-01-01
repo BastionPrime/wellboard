@@ -34,6 +34,11 @@ func ManualRecoveryCommand(args []string, out io.Writer) (int, bool) {
 		return manualWatchExit(runManualWatchFor(args[1], true)), true
 	case "migrate-manual-install":
 		return manualInstallCLI(args[1:], out, executeManualInstall), true
+	case manualResumeInstallCommand:
+		if migration.CandidateProbe104 == "" {
+			return 0, false
+		}
+		return manualResumeInstallCLI(args[1:], out, executeManualResumeInstall), true
 	case "migrate-manual-verify-installed":
 		return manualVerifyInstalledCLI(args[1:], out, verifyManualInstalled), true
 	case manualReturnInstalledCommand:

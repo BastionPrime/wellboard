@@ -285,13 +285,16 @@ func ManualInstalledSHA(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f.Close()
-	j, err := readManualJournal(key)
-	if err != nil || j.Root != "/" || j.Candidate == "" || !j.Services.Nikki {
-		return "", ErrSnapshot
+	defer f.Close()
+	j, err := manualKeepJournal("/", control, id, key)
+	if err != nil {
+		return "", err
 	}
 	var sha string
 	if err := verifyRunningTrial("/", key, j.Pin, &sha); err != nil {
+		return "", err
+	}
+	if _, err := readKeepApproval(f, rec, j.Pin, sha, false); err != nil {
 		return "", err
 	}
 	return sha, CheckTrialUCI(false)

@@ -187,23 +187,13 @@ func beginManualInstalledReturn(root, control, id string, check func() error, li
 		return nil, err
 	}
 	defer proof.Close()
-	proofBytes, err := manualKeepReturnApproval(proof)
+	j, err := manualKeepJournal(root, control, id, key)
 	if err != nil {
 		return nil, err
 	}
-	j, err := readManualJournal(key)
-	slot, scratch := manualInstallDirs(control, id)
-	if err != nil || j.Root != root || j.Archive != filepath.Join(base, "wb-archive-"+id) || j.Receipt != filepath.Join(base, "wb-receipt-"+id) || j.Slot != slot || j.Scratch != scratch || !j.Services.Nikki || j.Candidate == "" ||
-		!manualReceiptLayout(root, j.Receipt, j.Backup, j.Slot, j.Archive, key, j.Scratch, j.Kit, j.Candidate) ||
-		!manualReceiptPath(root, control, j.Receipt, j.Backup, j.Slot, j.Archive, key, j.Scratch, j.Kit, j.Candidate) {
-		return nil, ErrSnapshot
-	}
-	if root == "/" {
-		for _, dir := range []string{j.Backup, j.Kit, j.Candidate} {
-			if filepath.Dir(dir) != "/root" || !manualBackupPath("/root", dir) {
-				return nil, ErrSnapshot
-			}
-		}
+	proofBytes, err := readKeepApproval(proof, rec, j.Pin, liveSHA, false)
+	if err != nil {
+		return nil, err
 	}
 	changed := approval == receipt
 	defer func() {
@@ -217,7 +207,7 @@ func beginManualInstalledReturn(root, control, id string, check func() error, li
 			!keepSameFile(mark, filepath.Join(control, marker)) || !keepSameFile(proof, filepath.Join(key, approval)) {
 			return 0, ErrSnapshot
 		}
-		if raw, err := manualKeepReturnApproval(proof); err != nil || raw != proofBytes {
+		if !sameKeepApproval(proof, proofBytes) {
 			return 0, ErrSnapshot
 		}
 		if cur, err := readManualMarker(control, marker); err != nil || cur != rec {

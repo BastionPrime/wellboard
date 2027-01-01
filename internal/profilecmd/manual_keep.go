@@ -116,15 +116,8 @@ func promoteManual(ctx context.Context, input migration.ManualInstallInput, gate
 	if err := stable(); err != nil {
 		return err
 	}
-	client := coreclient.NewWithPeerCheck(trialRuntimeDir+"/core.sock", func(c *net.UnixConn) error {
-		pid, e := trialSocketPID(c)
-		if e != nil || pid != want.core {
-			return errSetupConflict
-		}
-		return nil
-	})
-	if err := client.ProbeExits(ctx, want.revision); err != nil {
-		return errManualExitUnavailable
+	if err := probeManualPrimaryExits(ctx, want); err != nil {
+		return err
 	}
 	if err := stable(); err != nil {
 		return err
@@ -138,6 +131,20 @@ func promoteManual(ctx context.Context, input migration.ManualInstallInput, gate
 		}
 		return start.disarm()
 	}, start.commit)
+}
+
+func probeManualPrimaryExits(ctx context.Context, want active104) error {
+	client := coreclient.NewWithPeerCheck(trialRuntimeDir+"/core.sock", func(c *net.UnixConn) error {
+		pid, err := trialSocketPID(c)
+		if err != nil || pid != want.core {
+			return errSetupConflict
+		}
+		return nil
+	})
+	if err := client.ProbeExits(ctx, want.revision); err != nil {
+		return errManualExitUnavailable
+	}
+	return nil
 }
 
 func manualVerifyInstalledCLI(args []string, out io.Writer, verify func(string, netip.Addr) error) int {

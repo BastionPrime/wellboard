@@ -313,10 +313,10 @@ class TestGuest(unittest.TestCase):
                 for root in (live, staged):
                     (root/name).parent.mkdir(exist_ok=True, parents=True)
                     (root/name).write_text(name if root == live else 'old')
-            self.assertEqual(len(set(swap.WATCH_PROCESS_SOURCES)), 33)
-            for name in ('preflight', 'return', 'return_data'):
+            self.assertEqual(len(set(swap.WATCH_PROCESS_SOURCES)), 35)
+            for name in ('preflight', 'return', 'return_data', 'keep_resume'):
                 self.assertIn(f'internal/migration/manual_{name}.go', swap.WATCH_PROCESS_SOURCES)
-            for name in ('trial_stop', 'trial_start', 'trial_probe', 'recovery', 'switch_diagnostic'):
+            for name in ('trial_stop', 'trial_start', 'trial_probe', 'recovery', 'switch_diagnostic', 'keep_resume'):
                 self.assertIn(f'internal/profilecmd/manual_{name}.go', swap.WATCH_PROCESS_SOURCES)
             sha, _ = swap.watch_process_digest(live)
             for name in swap.WATCH_PROCESS_SOURCES:
